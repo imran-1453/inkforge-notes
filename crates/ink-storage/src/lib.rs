@@ -1,6 +1,6 @@
 //! Local SQLite (`meta.sqlite` WAL + FTS5 + LexoRank), procedural paper templates & encrypted vault.
 //!
-//! Owned by Dev B (Friend). See `docs/specs/05_document_format_storage_and_undo.md` (`T-027`..`T-028`).
+//! Owned by Dev B (Süleyman). See `docs/specs/05_document_format_storage_and_undo.md` (`T-027`..`T-028`).
 
 /// Exact ISO 216 paper dimensions in PostScript points (1 pt = 1/72 inch, zero 1-pt MediaBox bug).
 #[derive(Debug, Clone, Copy, PartialEq)]

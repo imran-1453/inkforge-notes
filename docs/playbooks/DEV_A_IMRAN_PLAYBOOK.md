@@ -1,22 +1,48 @@
-# InkForge Notes — Dev A (İmran) Antigravity Uygulama Playbook'u (`T-001` – `T-023`)
+# InkForge Notes — Dev A (İmran) Antigravity `/swarm` Uygulama Playbook'u (`T-001` – `T-023`)
 
-> **Sahibi:** **Dev A (İmran)** — Çizim Fiziği, Sinyal İşleme, Fırça/Silgi Geometrisi, Windows Canlı Laboratuvarı (`ink-sandbox`), Sıfır-Kopya C-ABI (`ink-ffi`), Metal 3 Render Motoru ve iPadOS Dokunma/Çoklu Pencere Kabuğu.
+> **Sahibi:** **Dev A (İmran / `@imran`)** — Çizim Fiziği, 240 Hz Sinyal İşleme, Fırça/Silgi Geometrisi, Windows Canlı Laboratuvarı (`ink-sandbox`), Sıfır-Kopya C-ABI (`ink-ffi`), Metal 3 Render Motoru ve iPadOS Dokunma/Çoklu Pencere Kabuğu.
 >
-> **Münhasır Dizinlerin (`.agents/rules/ownership.md`):**
-> `crates/ink-math/`, `crates/ink-brushes/`, `crates/ink-eraser/`, `crates/ink-sandbox/`, `crates/ink-ffi/`, `apple/InkForgeApp/Canvas/`, `apple/InkForgeApp/Metal/`, `apple/InkForgeApp/Input/`
-> *(Paylaşımlı sözleşme: `crates/ink-contracts/` & `docs/CONTRACTS.md` — her iki geliştirici onayı gerekir.)*
+> **Eş Geliştirici:** **Dev B (Süleyman / `@suleyman`)** — Belge Formatı, Depolama, PDF/Office, CRDT, Bulut, Ses, OCR, AI & Çalışma Ekosistemi (`T-024`–`T-042`, dallar: `feat/suleyman-*`, rehber: [`DEV_B_SULEYMAN_PLAYBOOK.md`](./DEV_B_SULEYMAN_PLAYBOOK.md)).
+>
+> **Münhasır Dizinlerin ([`.agents/rules/ownership.md`](../../.agents/rules/ownership.md)):**
+> `crates/ink-math/`, `crates/ink-brushes/`, `crates/ink-eraser/`, `crates/ink-sandbox/`, `crates/ink-ffi/` *(sıcak yol `hot_path.rs`)*, `apple/InkForgeApp/Canvas/`, `apple/InkForgeApp/Metal/`, `apple/InkForgeApp/Input/`
+> *(Paylaşımlı sözleşme: `crates/ink-contracts/` & [`docs/CONTRACTS.md`](../CONTRACTS.md) — hem İmran hem Süleyman onayı gerekir.)*
 
 ---
 
-## Hızlı Kullanım Kuralları (Her Görevden Önce 30 Saniye)
+## Tek Tık Günlük Başlangıç (İmran PC'ye Oturduğunda Kopyala-Yapıştır)
 
-1. `git checkout main && git pull --rebase origin main` çalıştır ve [`docs/HANDOFF_LOG.md`](../HANDOFF_LOG.md) son girdisini oku.
-2. Aşağıdaki listeden sıradaki görevin **Bağımlılık Kontrolü** yeşil mi bak.
-3. İlgili görevin **Kopyala-Yapıştır Antigravity Başlangıç Promptu** kutusunu olduğu gibi kopyalayıp kendi Antigravity sohbetine yapıştır.
-4. Antigravity görev kodunu, testleri, [`docs/TASKBOARD.md`](../TASKBOARD.md) ve [`docs/HANDOFF_LOG.md`](../HANDOFF_LOG.md) güncellemesini bitirince doğrulama komutunu çalıştır, PR aç ve Dev B'nin AI'ından inceleme iste.
-5. **İpucu:** Karmaşık geometri/shader görevlerinde (`T-005`, `T-011`, `T-015`, `T-023`) istersen promptu yapıştırmadan önce Antigravity'de `/plan` komutunu kullanabilir, uzun otonom doğrulama için `/goal` açabilirsin.
+PC'ye her oturduğunda manuel `git pull`, PR kontrolü veya handoff okuma yapmana gerek yok. Sadece aşağıdaki **tek satırlık `/swarm` komutunu** Antigravity sohbetine yapıştır — swarm otomatik olarak `main`'i çeker, **Süleyman (`@suleyman`)** tarafından açılmış bir PR varsa `pr-reviewer` ajanıyla [`docs/CONTRACTS.md`](../CONTRACTS.md) ve [`ownership.md`](../../.agents/rules/ownership.md) üzerinden inceleyip merge eder, ardından [`docs/TASKBOARD.md`](../TASKBOARD.md) üzerinden sıradaki kilidi açık görevini bu playbook'taki `/swarm` promptuyla hemen başlatır:
 
-### Dev A Sprint Haritası Özeti
+```text
+/swarm Günlük başlangıç senkronizasyonu (Dev A — İmran): Koordinatör `.agents/skills/swarm-handoff-sync/SKILL.md` ve `.agents/skills/swarm-task-execution/SKILL.md` skill'lerini yükle. 1) `git checkout main; git pull --rebase origin main` çalıştır, `docs/HANDOFF_LOG.md` (en üst 3 kayıt) ve `docs/TASKBOARD.md` oku, `gh pr list --state open` ile Süleyman'ın (`@suleyman`, `feat/suleyman-*`) açık PR'ı var mı kontrol et. 2) Süleyman'ın açık PR'ı varsa `gemini-4-neon-high` modeliyle `.agents/skills/pr-review/SKILL.md` ve `.agents/skills/verification-before-completion/SKILL.md` kullanan 1 `pr-reviewer` worker başlat; `docs/CONTRACTS.md` uyumu, `ownership.md` sınırları ve `cargo test` / CI geçişini doğrulayıp temizse onayla + squash-merge et (`gh pr review --approve` ve `gh pr merge --squash --delete-branch`), sorun varsa kesin satır bazlı review yorumu bırak ve `git pull --rebase origin main` çek. 3) Hemen ardından `docs/TASKBOARD.md`'de İmran'a (`T-001`..`T-023`) ait kilidi açık ilk `Todo` görevi tespit et ve `docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md` içindeki o göreve ait `/swarm` promptunu tüm worker'lar `gemini-4-neon-high` olacak şekilde doğrudan başlat!
+```
+
+> **Not:** Belirli bir görevi doğrudan çalıştırmak istediğinde aşağıdaki `T-001`–`T-023` bölümlerinden ilgili görevin **Kopyala-Yapıştır `/swarm` Başlangıç Promptu** kutusunu doğrudan yapıştırabilirsin.
+
+---
+
+## İmran'ın Swarm Ajanları İçin Çalışma Alanı Skill Haritası (6/6 Skill)
+
+Bu repoda `.agents/skills/` altında tanımlı **6 resmi skill** bulunur. Aşağıdaki tüm `/swarm` görev promptları, her worker rolünü tam olarak bu matrisle ve **`gemini-4-neon-high` (Gemini 4 Neon (High))** modeliyle sabitler:
+
+| # | Skill Dosyası | Hangi Worker Rolü Yükler? | Model | Görevdeki Rolü ve Zorunlu Çıktısı |
+|---|---|---|---|---|
+| 1 | [`.agents/skills/swarm-task-execution/SKILL.md`](../../.agents/skills/swarm-task-execution/SKILL.md) | **Coordinator** | `gemini-4-neon-high` | Görevi sıfır-çakışmalı dosya sınırlarıyla paralel worker'lara böler, `code-verifier` → `handoff-releaser` zincirini yönetir, tüm worker'ları `gemini-4-neon-high` ile başlatır. |
+| 2 | [`.agents/skills/test-driven-development/SKILL.md`](../../.agents/skills/test-driven-development/SKILL.md) | **Uygulama Worker'ları (`impl-*`)** | `gemini-4-neon-high` | Sıkı RED → GREEN → REFACTOR döngüsü: önce başarısız birim/`proptest` testlerini yazar, sonra en temiz sıfır-tahsisli/sözleşme uyumlu kodu geçirir. |
+| 3 | [`.agents/skills/systematic-debugging/SKILL.md`](../../.agents/skills/systematic-debugging/SKILL.md) | **Uygulama Worker'ları & `code-verifier`** | `gemini-4-neon-high` | Herhangi bir derleme, clippy, `proptest`, numerik taşma veya macOS CI hatasında rastgele yama yapmadan kök neden analizi yürütür. |
+| 4 | [`.agents/skills/verification-before-completion/SKILL.md`](../../.agents/skills/verification-before-completion/SKILL.md) | **`code-verifier` & `handoff-releaser`** | `gemini-4-neon-high` | Gerçek terminal komut çıktısı (`cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`, `gh run watch`) görmeden hiçbir adımı "tamamlandı" saymaz. |
+| 5 | [`.agents/skills/pr-review/SKILL.md`](../../.agents/skills/pr-review/SKILL.md) | **`code-verifier` & `pr-reviewer`** | `gemini-4-neon-high` | Yazılan kodu veya Süleyman'ın PR'ını [`docs/CONTRACTS.md`](../CONTRACTS.md) bit-düzeni, [`.agents/rules/ownership.md`](../../.agents/rules/ownership.md) dizin sınırları, uç durumlar ve temiz-oda hijyeni açısından denetler. |
+| 6 | [`.agents/skills/swarm-handoff-sync/SKILL.md`](../../.agents/skills/swarm-handoff-sync/SKILL.md) | **`handoff-releaser` & Günlük Senkronizasyon** | `gemini-4-neon-high` | `code-verifier` onayından sonra **tam otomatik** kapanış yapar: final testleri doğrular, [`docs/TASKBOARD.md`](../TASKBOARD.md) günceller, [`docs/HANDOFF_LOG.md`](../HANDOFF_LOG.md) en üstüne Süleyman (`@suleyman`) için çağrı örnekli devir notu yazar, `feat/imran-TXXX` dalına commit/push atar ve `gh pr create` ile PR açar. |
+
+### Hızlı Altın Kurallar
+
+1. **Sıfır Manuel Kapanış:** Her görevin sonundaki `handoff-releaser` ajanı testleri, `TASKBOARD.md` + `HANDOFF_LOG.md` güncellemesini, `git commit` + `git push` ve `gh pr create` adımlarını otomatik bitirir.
+2. **Sıfır Dosya Çakışması:** Aynı görev içindeki paralel uygulama worker'ları birbirinin dosyasına asla dokunmaz; Dev A (İmran) da Dev B (Süleyman)'in münhasır dizinlerine (`crates/ink-doc/`, `crates/ink-storage/`, `crates/ink-crdt/`, `crates/ink-sync/`, `crates/ink-study/`, `apple/InkForgeApp/{Workspace,PDF,OfficeConvert,AudioAI,Study}/`) dokunmaz.
+3. **Sözleşme Önceliği:** `crates/ink-contracts/` veya [`docs/CONTRACTS.md`](../CONTRACTS.md) değiştiğinde PR açıklamasına açıkça **`@suleyman` çift onay gerekli** notu düşülür.
+4. **İpucu:** Büyük geometri/shader görevlerinde (`T-005`, `T-011`, `T-015`, `T-023`) dilersen uzun otonom doğrulama için `/goal` ile birlikte de çalıştırabilirsin.
+
+### Dev A (İmran) Sprint Haritası Özeti
 
 | Sprint | Görev Aralığı | Odak Alanı | Şartname (Spec) |
 |---|---|---|---|
@@ -33,105 +59,96 @@
 
 ### `T-001` — Rust Workspace, `ink-contracts` & `ink-math` Çekirdek Bellek Düzeni
 
-- **Bağımlılık Kontrolü:** Yok (Day-1 ilk görev). Öncesinde [CI & Windows Kurulum Rehberi](CI_AND_WINDOWS_TO_IPAD_GUIDE.md) Adım 1 tamamlanmış olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** Yok (Day-1 ilk görev). Öncesinde [CI & Windows Kurulum Rehberi](./CI_AND_WINDOWS_TO_IPAD_GUIDE.md) Adım 1 tamamlanmış olmalı.
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-001` görevini başlatıyorum.
-Önce şu dosyaları sırayla oku:
-1. `AGENTS.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`
-2. `.agents/skills/test-driven-development/SKILL.md` ve `.agents/skills/verification-before-completion/SKILL.md`
-3. `docs/CONTRACTS.md` (özellikle `#[repr(C)]` sıcak yol veri yapıları ve bellek hizalama bölümü)
-4. `docs/specs/01_ink_math_signal_processing.md` içindeki `T-001` bölümü
-
-Adımlar:
-- `main` dalından `feat/imran-T001` dalını aç (`git checkout -b feat/imran-T001`).
-- `crates/ink-contracts/` içinde `RawTouchSample`, `CleanSample`, `StrokePoint`, `InkVertex` (56 B / 24 B sözleşme eşleşmesi), `StampInstance` ve `StrokePatchHeader` `#[repr(C)]` yapılarını `docs/CONTRACTS.md` ile birebir hizala; `size_of` ve `align_of` derleme/test güvencelerini yaz.
-- `crates/ink-math/` içinde sabit-arena (fixed-arena) sıfır-tahsisli sıcak yol temelini ve `#[deny(clippy::indexing_slicing)]` disiplinini kur.
-- TDD uygula: önce başarısız testleri yaz, sonra geçir.
-- Tüm doğrulama komutları geçince `docs/TASKBOARD.md`'de `T-001` durumunu `In Review` yap ve `docs/HANDOFF_LOG.md`'ye Dev B'nin `T-024`/`T-025`/`T-033` için kullanacağı kesin `ink-contracts` sürümünü not et.
+/swarm Dev A (İmran) — Görev `T-001`: Rust Workspace, `ink-contracts` & `ink-math` Çekirdek Bellek Düzeni.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `AGENTS.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-001`) dosyalarını oku. `main` dalından `feat/imran-T001` dalını aç (`git checkout -b feat/imran-T001`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `contracts-architect` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-contracts/Cargo.toml` ve `crates/ink-contracts/src/{lib.rs, hot_path.rs, touch.rs, color.rs, error.rs}` dosyalarını yaz. `RawTouchSample` (48 B), `CleanSample` (40 B), `StrokePoint` (24 B), `InkVertex` (56 B), `InkRibbonVertex` (24 B), `StampInstance` (32 B), `StrokePatchHeader` (48 B), `BrushConfigC` (48 B) ve `InkFfiStatus` `#[repr(C)]` tiplerini `docs/CONTRACTS.md` ile bit-birebir hizala; `#![deny(clippy::indexing_slicing)]` lintlerini uygula.
+  2. `layout-guard` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-contracts/src/layout_checks.rs` dosyasını yaz. Tüm `#[repr(C)]` yapılar için compile-time `size_of`, `align_of` ve `offset_of!` kilit doğrulamalarını ve `ABI_VERSION` testlerini yaz.
+  3. `math-arena-core` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/Cargo.toml` ve `crates/ink-math/src/{lib.rs, arena.rs, vec2.rs, options.rs, pipeline.rs}` dosyalarını yaz. Sıfır-tahsisli sıcak yol (`FixedRing`, `ScratchSlab`, `ChunkBuffer`), sayısal güvenli `Vec2`, `InkPipelineOptions` ve `LiveStrokePipeline` iskeletini TDD ile geçir.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 3 uygulama ajanı bitince tüm kodu bug, NaN/taşma, `docs/CONTRACTS.md` boyut/hizalama paritesi ve `ownership.md` sınırları açısından denetle; `cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test -p ink-contracts -p ink-math` çalıştır. Sorun varsa ilgili worker'a düzeltme iste, temizse onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testlerini tekrar çalıştır, `docs/TASKBOARD.md`'de `T-001` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'nin en üstüne Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, kesin `ABI_VERSION` + `#[repr(C)]` struct boyutları ve çağrı örnekleri, Süleyman için açılan `T-024`/`T-025`/`T-033` görevleri), `feat/imran-T001` dalına commit at, push'la ve `gh pr create` ile GitHub PR'ını aç (açıklamada `@suleyman` çift sözleşme onayı iste).
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test -p ink-contracts -p ink-math
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** **KRİTİK KİLİT AÇICI!** `feat/imran-T001` PR'ı Dev B'nin onayıyla `main`'e merge edildiği anda Dev B'nin `T-024`, `T-025` ve `T-033` görevleri tamamen açılır. `HANDOFF_LOG.md`'ye `ink-contracts` `ABI_VERSION` ve sabit struct boyutlarını yaz.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** **KRİTİK KİLİT AÇICI!** `feat/imran-T001` PR'ı **Süleyman (`@suleyman`)** onayıyla `main`'e merge edildiği anda Süleyman'ın `T-024`, `T-025` ve `T-033` görevleri tamamen açılır. `HANDOFF_LOG.md`'ye `ink-contracts` `ABI_VERSION` ve sabit struct boyutları otomatik yazılır.
 
 ---
 
 ### `T-002` — 3-Kanallı Sinyal Yumuşatma & Ekran-Uzayı Örnek Birleştirme
 
 - **Bağımlılık Kontrolü:** `T-001` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-002` görevini başlatıyorum.
-Önce `AGENTS.md`, `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` içindeki `T-002` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T002` dalını aç.
-- `crates/ink-math/` altında 3 bağımsız kanallı yumuşatma boru hattını uygula:
-  1. `PositionSmoothing`: yerel kuadratik polinom regresyonu (`fit ±30 ms`, 3x3 normal denklemler) + izotropik `OneEuro2D` (`dt >= 1e-6` koruması) + `window ±8.5 ms`
-  2. `PressureSmoothing` ve `SpeedSmoothing`: sıfır-fazlı simetrik ağırlıklı `window ±20 ms`
-  3. Yakınlaştırmadan bağımsız ekran-uzayı örnek birleştirme (`mergeSpacing = 0.2 pt`, `mergeTimeLimit = 100 ms`)
-- Vuruş başlangıç/bitiş sınır durumları, tek nokta ve aynı zaman damgalı örnekler için `proptest` ve deterministik birim testleri yaz.
-- Sıcak yolda sıfır heap tahsisi (`Vec` yeniden tahsisi olmadan önceden ayrılmış ring) olduğunu doğrula.
-- Testler geçince `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-002`: 3-Kanallı Sinyal Yumuşatma & Ekran-Uzayı Örnek Birleştirme.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `AGENTS.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-002`) oku. `main` dalından `feat/imran-T002` dalını aç (`git checkout -b feat/imran-T002`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `merger-filter` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/clean/merge.rs` ve `crates/ink-math/src/clean/one_euro.rs` dosyalarını yaz. Yakınlaştırmadan bağımsız ekran-uzayı örnek birleştirici (`mergeSpacing = 0.2 pt`, `mergeTimeLimit = 100 ms`, `dt_eps`) ile izotropik `OneEuro1D`/`OneEuro2D` (`dt >= 1e-6` korumalı) uygula.
+  2. `poly-window-engine` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/clean/poly_fit.rs` ve `crates/ink-math/src/clean/window.rs` dosyalarını yaz. Tricube ağırlıklı yerel kuadratik polinom regresyonu (`fit ±30 ms`, 3x3 normal denklem çözücü) ve sıfır-fazlı `SymmetricWindowFilter` (`PositionSmoothing ±8.5 ms`, `PressureSmoothing ±20.5 ms`, `SpeedSmoothing ±20 ms`) uygula.
+  3. `clean-orchestrator` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/clean/mod.rs` ve `crates/ink-math/src/pipeline.rs` (`CleanStage` entegrasyonu) dosyalarını yaz. Sıcak yolda sıfır heap tahsisi (önceden ayrılmış halka), vuruş başlangıç/bitiş, tek nokta ve aynı zaman damgası için `proptest` + parabolde 0 faz gecikmesi testlerini geçir.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Tüm `clean/` kodunu sayısal kararlılık (tekil matris, `dt=0`, NaN), `docs/CONTRACTS.md` `CleanSample` uyumu ve sıfır-tahsis kuralları açısından denetle; `cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math -- --nocapture` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testlerini çalıştır, `docs/TASKBOARD.md`'de `T-002` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, `CleanStage` çağrı örneği, `CleanSample` sözleşmesinde değişiklik olmadığı teyidi, sonraki adım `T-003`), `feat/imran-T002` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math -- --nocapture
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Dev B'yi bloklamaz; ancak `CleanSample` alanında değişiklik olmadığının teyidini `HANDOFF_LOG.md`'ye tek satır düş.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Süleyman'ı bloklamaz; ancak `CleanSample` alanında değişiklik olmadığının teyidi `HANDOFF_LOG.md`'ye otomatik düşülür.
 
 ---
 
 ### `T-003` — Gecikmeli Gerçek Basınç Uzlaştırma, 4-Kaynaklı Dinamik Genişlik & Çift Uç Fiziği
 
 - **Bağımlılık Kontrolü:** `T-002` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-003` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` içindeki `T-003` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T003` dalını aç.
-- `crates/ink-math/` içinde şunları eksiksiz uygula:
-  - Gecikmeli gerçek basınç uzlaştırma (`realForceWait = 120 ms`, donmamış kuyruk halkası vs. donmuş `chunkSize = 48` parçalar, `estimation_index` ile geriye dönük güncelleme).
-  - 4-kaynaklı dinamik genişlik modeli (`force`, `speed`, `forceAndSpeed`: `averageForce=0.25`, `averageSpeed=390 pt/s`, `fastSpeed=1200 pt/s`, `bothSpeedChange=-0.3`, parmak hız-kuvvet sentezi `0.45 -> 0.15`).
-  - Uzamsal genişlik türevi kilidi (`|dw/ds| <= 0.3 pt/pt`), `growIn` uç inceltme, `85°/75°` basınç konisi köşe-sivrilme koruyucusu.
-  - Çift uç fiziği (`downStroke` cos ve `broadEdge` |cos| + Apple Pencil Pro `rollAngle` dinamiği).
-- Tüm sabitleri ve sınır eşiklerini sayısal tolerans testleriyle (`proptest` + köşe spike regresyonu) kilitle.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-003`: Gecikmeli Gerçek Basınç Uzlaştırma, 4-Kaynaklı Dinamik Genişlik & Çift Uç Fiziği.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-003`) oku. `main` dalından `feat/imran-T003` dalını aç (`git checkout -b feat/imran-T003`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `force-reconciler` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/width/reconcile.rs` dosyasını yaz. `realForceWait = 120 ms`, donmamış kuyruk halkası vs. donmuş `chunkSize = 48` parçaları ve `estimation_update_index` ile geriye dönük kuvvet uzlaştırmasını uygula.
+  2. `width-nib-physics` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/width/model.rs` ve `crates/ink-math/src/width/nib.rs` dosyalarını yaz. 4-kaynaklı dinamik genişlik (`force`, `speed`, `forceAndSpeed`: `averageForce=0.25`, `averageSpeed=390 pt/s`, `fastSpeed=1200 pt/s`, `bothSpeedChange=-0.3`, parmak hız-kuvvet sentezi `0.45 -> 0.15`, `growIn` uç inceltme) ve çift uç fiziği (`downStroke` cos, `broadEdge` |cos| + Apple Pencil Pro `rollAngle`) uygula.
+  3. `cone-guard-stage` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/width/cone_guard.rs`, `crates/ink-math/src/width/mod.rs` ve `crates/ink-math/src/pipeline.rs` (`WidthStage` bağlayıcısı) dosyalarını yaz. Uzamsal genişlik türevi kilidi (`|dw/ds| <= 0.3 pt/pt`), `85°/75°` basınç konisi köşe-sivrilme koruyucusu ve köşe spike regresyon `proptest` testlerini yaz.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Tüm sabitleri, gecikmeli force yarış durumlarını, `StrokePoint` 24 B sözleşme paritesini ve sınır testlerini denetle; `cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-003` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, `WidthStage` + `StrokePoint` pre-baked genişlik ve `chunkSize = 48` kesinleşmesi, `T-025` kompakt ikili vuruş kodeki uyumluluk örneği), `feat/imran-T003` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `StrokePoint` final genişlik alanları ve `chunkSize = 48` kesinleşir; `HANDOFF_LOG.md`'de Dev B'nin `T-025` (kompakt ikili vuruş kodeki) için pre-baked genişlik bayrağı uyumluluğunu teyit et.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `StrokePoint` final genişlik alanları ve `chunkSize = 48` kesinleşir; `HANDOFF_LOG.md`'de **Süleyman (`@suleyman`)**'ın `T-025` (kompakt ikili vuruş kodeki) için pre-baked genişlik bayrağı uyumluluğu otomatik teyit edilir.
 
 ---
 
 ### `T-004` — Çevrimiçi 3B `(x, y, r)` Ramer–Douglas–Peucker Sadeleştirme
 
 - **Bağımlılık Kontrolü:** `T-003` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-004` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/01_ink_math_signal_processing.md` içindeki `T-004` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T004` dalını aç.
-- `crates/ink-math/` içinde çevrimiçi (online) 3B `(x, y, λ·r)` Ramer–Douglas–Peucker sadeleştiricisini uygula:
-  - Yakınlaştırmaya duyarlı tolerans (`screenWhenZoomedIn`, taban `0.2 pt`).
-  - Cetvel düz çizgi penceresi kapanışı (ruler straight-line window closure).
-  - Basınç büküm noktalarının (pressure inflection points) silinmeden korunması.
-- %40+ nokta azaltma oranı ve maksimum geometrik sapma `< tolerance` özelliklerini `proptest` ile kanıtla.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-004`: Çevrimiçi 3B `(x, y, r)` Ramer–Douglas–Peucker Sadeleştirme.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-004`) oku. `main` dalından `feat/imran-T004` dalını aç (`git checkout -b feat/imran-T004`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `rdp-metric` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/simplify/metric.rs` dosyasını yaz. 3B `(x, y, λ·r)` noktadan doğru parçasına uzaklık (`point_to_segment_3d_distance`) ve yakınlaştırmaya duyarlı tolerans (`effective_tolerance`, `screenWhenZoomedIn`, taban `0.2 pt / max(1, zoom)`) fonksiyonlarını TDD ile yaz.
+  2. `rdp-online-engine` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/simplify/mod.rs` ve `crates/ink-math/src/pipeline.rs` (`OnlineRdp3D` entegrasyonu) dosyalarını yaz. Çevrimiçi artımlı RDP durum makinesi, cetvel düz çizgi penceresi kapanışı (ruler straight-line window closure), basınç büküm noktalarının korunması ve `%40–60+` nokta azaltma + maksimum sapma `< tolerance` `proptest` testlerini yaz.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Tüm `simplify/` kodunu sıfır-uzunluklu segment, basınç bükümü korunumu, sıkıştırma oranı ve `docs/CONTRACTS.md` uyumu açısından denetle; `cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math rdp` çalıştırıp onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-004` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, ölçülen nokta azaltma oranı, `OnlineRdp3D` kullanım örneği ve `T-005` için hazır durum), `feat/imran-T004` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math rdp
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Yok (içsel `ink-math` aşaması); elde edilen nokta azaltma oranını `HANDOFF_LOG.md`'ye yaz.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Süleyman'ı bloklamaz (içsel `ink-math` aşaması); elde edilen nokta azaltma oranı `T-025` depolama bütçesi referansı olarak `HANDOFF_LOG.md`'ye otomatik yazılır.
 
 ---
 
@@ -140,100 +157,94 @@ cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math rd
 ### `T-005` — Merkez Eğri Uydurma & Öz-Kesişimsiz Değişken Genişlikli Şerit Üçgenleme
 
 - **Bağımlılık Kontrolü:** `T-004` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-005` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` içindeki `T-005` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T005` dalını aç.
-- `crates/ink-math/` içinde:
-  - Centripetal Catmull-Rom (`α = 0.5`), Cubic Bézier (`reach = 1/3`), Adaptive Simpson yay-uzunluğu (derinlik 10) ve `kurbo` entegrasyonunu uygula.
-  - Öz-kesişimsiz değişken genişlikli şerit (variable-width ribbon) üçgenleyiciyi yaz: sol/sağ ofset normalleri, `fold-trimming` vs. yama kuralı, `45°` keskin dönüş bölme, round/miter birleşimleri, başlangıç/bitiş kapakları.
-  - Çıktıyı doğrudan dışarıdan verilen `&mut [InkVertex]` dilimine sıfır-kopya yazacak şekilde tasarla (Metal `MTLBuffer` uyumu!).
-- Keskin Z-dönüşleri, sıfır-uzunluklu segmentler ve aşırı basınç değişimlerinde NaN/Inf ve ters sarımlı üçgen üretilmediğini `proptest` ile doğrula.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-005`: Merkez Eğri Uydurma & Öz-Kesişimsiz Değişken Genişlikli Şerit Üçgenleme.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-005`) oku. `main` dalından `feat/imran-T005` dalını aç (`git checkout -b feat/imran-T005`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `centerline-quadrature` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/geometry/centerline.rs` ve `crates/ink-math/src/geometry/quadrature.rs` dosyalarını yaz. Centripetal Catmull-Rom (`α = 0.5`), Tangent Cubic Bézier (`reach = 1/3`), `kurbo::CubicBez` entegrasyonu ve Adaptive Simpson yay-uzunluğu (`max_depth = 10`, `sample_by_arclen`) uygula.
+  2. `ribbon-outline` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/geometry/outline.rs` dosyasını yaz. Öz-kesişimsiz değişken genişlikli sol/sağ ofset normalleri, `45°` keskin dönüş bölme, `FoldRule::Trim` vs. yama (`untangleReach = 8`) ve round/miter birleşimlerini uygula.
+  3. `ribbon-tessellator` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/geometry/tessellate.rs`, `crates/ink-math/src/geometry/mod.rs` ve `crates/ink-math/src/pipeline.rs` dosyalarını yaz. Çıktıyı doğrudan dışarıdan verilen `&mut [InkVertex]` / `&mut [InkRibbonVertex]` dilimine sıfır-kopya yaz (Metal `MTLBuffer` uyumu!), başlangıç/bitiş kapakları ve keskin Z-dönüşlerinde sıfır NaN/ters sarımlı üçgen `proptest` testlerini yaz.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Tüm `geometry/` modüllerini sarım yönü, dejenere segment, sıfır heap tahsisi ve `docs/CONTRACTS.md` `InkVertex`/`InkRibbonVertex` uyumu açısından denetle; `cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-005` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, `T-032` vektör PDF export için merkez eğri + kontur dışa aktarım API çağrı örneği ve açılan `T-006`/`T-007`/`T-009`/`T-010`/`T-011` görevleri), `feat/imran-T005` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `StrokeVertex`/`InkVertex` doğrudan üretilebilir duruma gelir; `T-032` vektör PDF export için merkez eğri + kontur dışa aktarım API'sini `HANDOFF_LOG.md`'de Dev B ile paylaş.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `InkVertex` / `InkRibbonVertex` doğrudan üretilebilir duruma gelir; Süleyman'ın `T-032` vektör PDF export'u için merkez eğri + kontur dışa aktarım API'si `HANDOFF_LOG.md`'de otomatik paylaşılır.
 
 ---
 
 ### `T-006` — Sentetik 240 Hz Kalibrasyon & `criterion` Regresyon Benchmark Paketi
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-006` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/01_ink_math_signal_processing.md` içindeki `T-006` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T006` dalını aç.
-- `crates/ink-math/` altında CSV/JSON 240 Hz vuruş kayıt yükleyicisini ve sentetik Apple Pencil test senaryolarını oluştur (hızlı çemberler, keskin el yazısı köşeleri, yavaş basınç rampaları, gecikmeli force güncellemeleri, yüksek hızlı savurmalar).
-- `crates/ink-math/benches/` altında `criterion` benchmark paketini kur.
-- Performans SLA doğrulamasını ekle: ortalama `< 60 µs/sample`, p99 `< 250 µs` (tam boru hattı: `T-002` + `T-003` + `T-004` + `T-005`).
-- Benchmark özet rakamlarını `docs/HANDOFF_LOG.md`'ye kaydet ve `docs/TASKBOARD.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-006`: Sentetik 240 Hz Kalibrasyon & `criterion` Regresyon Benchmark Paketi.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/01_ink_math_signal_processing.md` (`T-006`) oku. `main` dalından `feat/imran-T006` dalını aç (`git checkout -b feat/imran-T006`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `fixtures-recorder` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/src/recording.rs` ve `crates/ink-math/fixtures/{rapid_circles_240hz.json, sharp_cursive_corners_240hz.json, slow_pressure_ramp_240hz.json, delayed_force_jitter_240hz.json, high_speed_flick_taper_240hz.json}` dosyalarını yaz. CSV/JSON 240 Hz kayıt yükleyici ve 5 sentetik Apple Pencil senaryosunu deterministik üret.
+  2. `criterion-sla-suite` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-math/benches/ink_pipeline_bench.rs` ve `crates/ink-math/tests/regression_sla_tests.rs` (gerekirse `crates/ink-math/Cargo.toml` `[[bench]]` girdisi) dosyalarını yaz. Tam boru hattı (`T-002`+`T-003`+`T-004`+`T-005`) ve 12-senaryo ablasyon benchmarkını kur; ortalama `< 60 µs/sample`, `p99 < 250 µs` SLA kapısını doğrula.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Fikstür determinizmini, SLA eşiklerini ve `docs/CONTRACTS.md` uyumunu denetle; `cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math; cargo bench -p ink-math -- --quick` çalıştırıp ölçüm rakamlarıyla onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final test + hızlı benchmark sonuçlarını doğrula, `docs/TASKBOARD.md`'de `T-006` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (ölçülen p50/p99 µs değerleri ve Süleyman'ın `T-025` kodek + `T-033` CRDT stres testlerinde doğrudan kullanabileceği `crates/ink-math/fixtures/*.json` yolları + yükleyici çağrı örneği), `feat/imran-T006` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo test -p ink-math; cargo bench -p ink-math -- --quick
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Sentetik 240 Hz vuruş fikstürlerini (`fixtures/`) Dev B de `T-025` kodek sıkıştırma ve `T-033` CRDT stres testlerinde doğrudan yeniden kullanabilir; dosya yolunu `HANDOFF_LOG.md`'ye yaz.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Sentetik 240 Hz vuruş fikstürlerini (`crates/ink-math/fixtures/`) **Süleyman (`@suleyman`)** da `T-025` kodek sıkıştırma ve `T-033` CRDT stres testlerinde doğrudan yeniden kullanabilir; kesin dosya yolları `HANDOFF_LOG.md`'ye otomatik yazılır.
 
 ---
 
 ### `T-007` — Birleşik Fırça Motoru (`crates/ink-brushes/`)
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-007` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-007` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T007` dalını aç.
-- `crates/ink-brushes/` içinde tüm çekirdek fırçaları uygula:
-  - Fountain / Flow, Ballpoint, Technical / Underline
-  - Italic Calligraphy (`broadEdge` + Apple Pencil Pro `rollAngle`)
-  - Graphite Pencil (altitude eğim gölgeleme + deterministik 3-turlu LCG konum saçılımı `a=3877, c=29573, m=139968` + instanced `StampInstance` aralığı)
-  - Highlighter (çift-doku Porter-Duff bayrağı + düz çizgi kilidi)
-  - Textured Watercolor / Soft Brush (`RandomAnglePool` + 5 döndürme modu: `fixed`/`random`/`ahead`/`period`/`fluid`)
-  - Dashed / Dotted Pen ve kalıcı olmayan Ephemeral Laser Pointer (nokta + sönümlenen kuyruk)
-- Her fırça tipi için deterministik çıktı (aynı seed = bit-birebir aynı `StampInstance`/`InkVertex`) birim testleri yaz.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-007`: Birleşik Fırça Motoru (`crates/ink-brushes/`).
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-007`) oku. `main` dalından `feat/imran-T007` dalını aç (`git checkout -b feat/imran-T007`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `brush-core-scatter` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/Cargo.toml` ve `crates/ink-brushes/src/{lib.rs, descriptor.rs, scatter.rs}` dosyalarını yaz. `BrushKind`, `BrushDescriptor`, `BrushCapabilities`, `BrushEngine` dağıtıcısı, deterministik 3-turlu LCG saçılım (`a=3877, c=29573, m=139968`) ve `RandomAnglePool` uygula.
+  2. `ribbon-pattern-brushes` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/ribbon_brushes.rs` ve `crates/ink-brushes/src/pattern_brushes.rs` dosyalarını yaz. Fountain/Flow, Ballpoint, Italic Calligraphy (`broadEdge` + `rollAngle`), Highlighter (çift-doku Porter-Duff non-buildup bayrağı + düz çizgi kilidi), Technical/Underline ve Dashed/Dotted Pen uygula.
+  3. `stamp-laser-brushes` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/stamp_brushes.rs` ve `crates/ink-brushes/src/laser.rs` dosyalarını yaz. Graphite Pencil (altitude eğim gölgeleme + LCG + instanced `StampInstance`), Textured Watercolor/Soft Brush (5 döndürme modu: `fixed`/`random`/`ahead`/`period`/`fluid`) ve kalıcı olmayan Ephemeral Laser Pointer (TTL sönümlenen kuyruk) uygula; aynı seed = bit-birebir aynı çıktı testlerini yaz.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 8+ fırçanın determinizmini, `StampInstance` (32 B) / `BrushConfigC` (48 B) `docs/CONTRACTS.md` paritesini ve sınır durumlarını denetle; `cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-007` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (kesinleşen `BrushKind`/`BrushDescriptor` alanları, hangi fırçaların `T-025` `.lnote` kodekinde `tilt`/`opacity` saklayacağı tablosu, `BrushEngine` çağrı örneği), `feat/imran-T007` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `BrushId` / `BrushConfig` serileştirme alanları kesinleşir; Dev B'nin `T-025` (`.lnote` vuruş kodeki) için hangi fırçaların `tilt`/`opacity` saklayacağını `HANDOFF_LOG.md`'de bildir.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `BrushKind` / `BrushDescriptor` serileştirme alanları kesinleşir; **Süleyman (`@suleyman`)**'ın `T-025` (`.lnote` vuruş kodeki) için hangi fırçaların `tilt`/`opacity` saklayacağı `HANDOFF_LOG.md`'de otomatik bildirilir.
 
 ---
 
 ### `T-008` — Maskeleme Bandı Çalışma Fırçası
 
 - **Bağımlılık Kontrolü:** `T-007` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-008` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-008` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T008` dalını aç.
-- `crates/ink-brushes/` içinde Maskeleme Bandı (Masking Tape) çalışma fırçasını uygula:
-  - Opak / desenli / dokulu gizle-göster şerit geometrisi, benzersiz `TapeId`, dokunma hit-test sınır kutusu.
-  - Tekil dokun-aç/kapa (`toggle_tape`) ve çalışma modu toplu gizle/göster (`set_all_revealed`) durum geçişleri.
-- Şerit çakışması, hit-test önceliği ve serileştirme round-trip birim testlerini yaz.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-008`: Maskeleme Bandı (Masking Tape) Çalışma Fırçası.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-008`) oku. `main` dalından `feat/imran-T008` dalını aç (`git checkout -b feat/imran-T008`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `tape-geometry-model` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/tape.rs` dosyasını yaz. Opak/desenli/dokulu gizle-göster şerit geometrisi (`MaskingTapeEntity`, `TapeGeometry`, `TapeStyle`), benzersiz `TapeId`, dokunma hit-test sınır kutusu ve `TapeStudyController` (`toggle_tape`, `set_all_revealed`) uygula.
+  2. `tape-study-integration` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/lib.rs` (tape re-export) ve `crates/ink-brushes/tests/masking_tape_tests.rs` dosyalarını yaz. Şerit çakışması, üst-banda öncelikli hit-test, toplu çalışma kipi geçişleri ve serileştirme round-trip testlerini yaz.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Hit-test sınır durumlarını, sıfır-uzunluklu şerit güvenliğini ve `docs/CONTRACTS.md` uyumunu denetle; `cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes masking_tape` çalıştırıp onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-008` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`TapeId` ve `TapeStudyController` çağrı örnekleri ile Süleyman'ın `T-042` Öğrenci Çalışma Ekosistemi entegrasyon kontratı), `feat/imran-T008` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes masking_tape
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `TapeId` ve görünürlük durumunun `T-042` (Öğrenci Çalışma Ekosistemi) ile nasıl bağlanacağını `HANDOFF_LOG.md`'ye ekle.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `TapeId` ve görünürlük durumunun **Süleyman (`@suleyman`)**'ın `T-042` (Öğrenci Çalışma Ekosistemi) ile nasıl bağlanacağı `HANDOFF_LOG.md`'ye otomatik eklenir.
 
 ---
 
@@ -242,98 +253,94 @@ cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brus
 ### `T-009` — 0-ms Saf Geometrik Otomatik Şekil Tanıma (`DrawnShape`)
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-009` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md` (0 ML ağırlığı kuralı!), `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-009` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T009` dalını aç.
-- `crates/ink-brushes/` içinde %100 ML-siz, `< 0.5 ms` saf geometrik `DrawnShape` tanıyıcısını uygula:
-  - `450 ms` sabit kalma (hold-to-snap stillness) dedektörü (`velocity < ε`).
-  - Açık vs. kapalı sınıflandırma; doğru, ok, çember, elips, üçgen, dikdörtgen, dörtgen, düzgün çokgen ve yay (arc) geometrik uydurma (PCA / en küçük kareler çember uydurma + köşe açısı kümeleme).
-  - Izgara/açı yapışma (`0°/15°/45°/90°`), canlı önizleme değiştirme ve Undo ile geri alınabilir yapı.
-- 10 şekil sınıfı + el yazısı harflerde yanlış pozitif vermeme testlerini ve `< 0.5 ms` süre testini yaz.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-009`: 0-ms Saf Geometrik Otomatik Şekil Tanıma (`DrawnShape`).
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md` (0 ML ağırlığı kuralı!), `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-009`) oku. `main` dalından `feat/imran-T009` dalını aç (`git checkout -b feat/imran-T009`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `shape-recognizer` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/shape.rs` dosyasını yaz. %100 ML-siz `< 0.5 ms` `HoldStillDetector` (`450 ms`, `velocity < ε`), açık/kapalı sınıflandırma, 10 şekil geometrik uydurma (doğru, ok, çember, elips, üçgen, dikdörtgen, dörtgen, düzgün çokgen, yay — PCA / en küçük kareler + köşe açısı kümeleme) ve `0°/15°/45°/90°` açı yapışmasını uygula.
+  2. `shape-tests-wiring` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/lib.rs` (re-export & Undo uyumlu `ReplaceStrokeWithShape` payload'ı) ve `crates/ink-brushes/tests/drawn_shape_tests.rs` dosyalarını yaz. 10 şekil sınıfı doğruluk testleri, el yazısı harflerde 0 yanlış pozitif testi ve `< 0.5 ms` gecikme testini geçir.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 0 ML ağırlığı kuralını, `< 0.5 ms` performansını, dejenere/tek-nokta giriş güvenliğini ve `docs/CONTRACTS.md` uyumunu denetle; `cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes drawn_shape` çalıştırıp onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-009` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (değişen dosyalar, Undo ile geri alınabilir `ReplaceStrokeWithShape` payload'ı ve Süleyman'ın `T-026` Undo motoru çağrı örneği), `feat/imran-T009` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes drawn_shape
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Undo ile geri alınabilir `ReplaceStrokeWithShape` komut payload'ını `HANDOFF_LOG.md`'de Dev B'nin `T-026` Undo motoruyla eşleştir.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Undo ile geri alınabilir `ReplaceStrokeWithShape` komut payload'ı `HANDOFF_LOG.md`'de **Süleyman (`@suleyman`)**'ın `T-026` Undo motoruyla otomatik eşleştirilir.
 
 ---
 
 ### `T-010` — 0-ms Saf Geometrik Karala-Sil (`ScribbleToErase`)
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-010` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-010` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T010` dalını aç.
-- `crates/ink-brushes/` içinde ML-siz `ScribbleToErase` dedektörünü uygula (CollaNote'un 1.5–8 sn'lik CoreML donmasını kesinlikle önlemek için saf geometri!):
-  - PCA dominant eksen izdüşümü + `>= 5` ileri-geri yön dönüşü (reversal) sayımı.
-  - Mevcut mürekkeple kesişim oranı eşiği (`>= 0.75` veya şartnamedeki kesin eşik) ve zarf kutusu (bounding-envelope) doğrulaması.
-  - Bitişik el yazısı `m`, `w`, `e`, `u` harflerinde sıfır yanlış pozitif (false positive) testi!
-- Birim ve regresyon testlerini geçir, `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-010`: 0-ms Saf Geometrik Karala-Sil (`ScribbleToErase`).
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-010`) oku. `main` dalından `feat/imran-T010` dalını aç (`git checkout -b feat/imran-T010`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `scribble-detector` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/scribble.rs` dosyasını yaz. %100 ML-siz `ScribbleDetector`, PCA dominant eksen izdüşümü, `>= 5` ileri-geri yön dönüşü (reversal) sayımı, mevcut mürekkeple kesişim oranı eşiği ve zarf kutusu (`bounding-envelope`) doğrulamasını uygula.
+  2. `scribble-regression-tests` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-brushes/src/lib.rs` (re-export) ve `crates/ink-brushes/tests/scribble_tests.rs` dosyalarını yaz. Bitişik el yazısı `m`, `w`, `e`, `u` harflerinde sıfır yanlış pozitif (false positive) ve gerçek karalama vuruşlarında yüksek yakalama regresyon testlerini yaz.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 0 ML kuralını, `m`/`w`/`e`/`u` yanlış pozitif güvenliğini ve `docs/CONTRACTS.md` uyumunu denetle; `cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes scribble` çalıştırıp onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-010` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`ScribbleDetector` çağrı örneği ve `T-011` silgi motoru bağlantısı), `feat/imran-T010` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brushes scribble
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Yok (içsel geometri; `T-011` silgi motorunu besler).
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Süleyman'ı bloklamaz (içsel geometri; `T-011` silgi motorunu besler).
 
 ---
 
 ### `T-011` — `i_overlay` Vektör Poligon Silgi & `rstar` R*-Tree Uzamsal İndeks / Kement
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-011` görevini başlatıyorum.
-Önce `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-011` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T011` dalını aç.
-- `crates/ink-eraser/` içinde:
-  - `rstar` R*-Tree uzamsal indeksini kur (`100.000` vuruşta `< 10 µs` sorgu hedefi).
-  - 3 silgi modunu uygula: Tam-vuruş silgi, hassas vektör dilimleme silgisi (`i_overlay` `OverlayRule::Difference` ile tek vuruşu alttaki PDF/kağıdı bozmadan temiz alt-poligonlara bölme), yalnızca fosforlu filtresi ve basınca duyarlı yarıçap.
-  - Serbest/dikdörtgen Kement (Lasso) seçimi (`point-in-polygon` + kısmi vuruş kırpma + genişlik sınırlandırmalı afin dönüşüm matrisi).
-- `proptest` ile 10.000 rastgele kesişen vuruş ve delikli poligon üzerinde çökmeme + dejenere poligon güvenliğini kanıtla.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-011`: `i_overlay` Vektör Poligon Silgi & `rstar` R*-Tree Uzamsal İndeks / Kement.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-011`) oku. `main` dalından `feat/imran-T011` dalını aç (`git checkout -b feat/imran-T011`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `spatial-rtree` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-eraser/Cargo.toml` ve `crates/ink-eraser/src/spatial.rs` dosyalarını yaz. `rstar::RTree<IndexedEntity>` tabanlı `PageSpatialIndex` kur ve `100.000` vuruşta `< 10 µs` AABB/segment sorgusu performans testini geçir.
+  2. `polygon-eraser` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-eraser/src/polygon_slice.rs` ve `crates/ink-eraser/src/eraser.rs` dosyalarını yaz. `i_overlay` `OverlayRule::Difference` (`SCALE = 100.0` `i64` sabit-nokta kapsül poligonu), 3 silgi modu (Tam-vuruş, Hassas vektör dilimleme, Yalnızca fosforlu filtresi), basınca duyarlı yarıçap ve `SplitStrokeResult` çıktısını uygula.
+  3. `lasso-engine` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-eraser/src/lasso.rs`, `crates/ink-eraser/src/lib.rs` ve `crates/ink-eraser/tests/eraser_proptest.rs` dosyalarını yaz. Serbest/dikdörtgen Kement (`point-in-polygon`, 5 filtre, kısmi kırpma, genişlik sınırlandırmalı afin dönüşüm) ile 10.000 rastgele kesişen/delikli poligon üzerinde 0 panik `proptest` paketini geçir.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Dejenere poligon güvenliğini, `i64` taşma sınırlarını, `docs/CONTRACTS.md` paritesini ve `< 10 µs` sorgu hedefini denetle; `cargo clippy -p ink-eraser --all-targets -- -D warnings; cargo test -p ink-eraser` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-011` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`SplitStrokeResult` eski `StrokeId` → yeni alt-vuruşlar API çağrı örneği; Süleyman'ın `T-026` Undo `SplitStrokeByEraser` ve `T-033` CRDT tombstone + add eşleşmesi), `feat/imran-T011` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-eraser --all-targets -- -D warnings; cargo test -p ink-eraser
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Silgi bölünmesi sonucu oluşan `SplitStrokeResult` (eski `StrokeId` → yeni alt-vuruşlar) çıktısını `HANDOFF_LOG.md`'de Dev B'nin `T-026` (Undo `SplitStrokeByEraser`) ve `T-033` (CRDT tombstone + add) modülleri için belgele.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Silgi bölünmesi sonucu oluşan `SplitStrokeResult` (eski `StrokeId` → yeni alt-vuruşlar) çıktısı `HANDOFF_LOG.md`'de **Süleyman (`@suleyman`)**'ın `T-026` (Undo `SplitStrokeByEraser`) ve `T-033` (CRDT tombstone + add) modülleri için otomatik belgelenir.
 
 ---
 
 ### `T-012` — Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`crates/ink-sandbox/`)
 
 - **Bağımlılık Kontrolü:** `T-006`, `T-007`, `T-009`, `T-010`, `T-011` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-012` görevini başlatıyorum.
-Önce `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` içindeki `T-012` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T012` dalını aç.
-- `crates/ink-sandbox/` içinde `eframe`/`egui` (`--features gui`) tabanlı Windows canlı çizim ve A/B laboratuvarını kur (headless `cargo test --workspace` CI'da kırılmayacak şekilde `gui` özelliğini temiz koru!):
-  - Fare / Wacom / dokunmatik ekran ile canlı çizim, fırça seçici, poligon silgi, 0-ms şekil ve karala-sil testi.
-  - Kayıtlı 240 Hz CSV/JSON fikstürlerini canlı tekrar oynatma (A/B karşılaştırma: ham vs. yumuşatılmış vs. RDP).
-  - Hata ayıklama katmanları (normaller, fold noktaları, kontrol noktaları, `chunkSize=48` sınırları, canlı µs gecikme histogramı).
-- Windows'ta uygulamayı derleyip çalıştır, `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-012`: Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`crates/ink-sandbox/`).
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `AGENTS.md` ve `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-012`) oku. `main` dalından `feat/imran-T012` dalını aç (`git checkout -b feat/imran-T012`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `sandbox-shell-canvas` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-sandbox/Cargo.toml` ve `crates/ink-sandbox/src/{main.rs, app.rs, canvas_widget.rs}` dosyalarını yaz. `eframe`/`egui` (`--features gui`) tabanlı Windows 120 FPS canlı tuvalini (fare/Wacom/dokunmatik, fırça seçici, poligon silgi, 0-ms şekil & karala-sil) kur; varsayılan headless `cargo test --workspace` CI'da kırılmayacak şekilde `gui` özelliğini temiz koru.
+  2. `sandbox-overlays-replay` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-sandbox/src/overlays.rs` ve `crates/ink-sandbox/src/replay.rs` dosyalarını yaz. Hata ayıklama katmanları (normaller, fold/trim, `45°` split, RDP kept/dropped, `chunkSize=48` sınırları) ve 240 Hz CSV/JSON A/B tekrar oynatıcı (ham vs. yumuşatılmış vs. RDP + scrub sürgüsü) uygula.
+  3. `sandbox-inspector-telemetry` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-sandbox/src/inspector_panel.rs` ve `crates/ink-sandbox/src/telemetry_panel.rs` dosyalarını yaz. Canlı `CleanOptions`/`WidthOptions`/`SimplifyOptions`/`OutlineOptions`/`BrushDescriptor` sürgüleri ve µs/örnek gecikme histogramı + p50/p99 göstergesini uygula.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Hem headless workspace derlemesini hem `--features gui` Windows derlemesini, `docs/CONTRACTS.md` uyumunu ve bellek/kare kararlılığını denetle; `cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace; cargo check -p ink-sandbox --features gui` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-012` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için Sprint 3 kilometre taşı devir notu yaz (Süleyman'ın kendi Windows PC'sinde `cargo run -p ink-sandbox --features gui` ile çizim üretip `.lnote` kaydet/aç testlerini nasıl koşturacağı), `feat/imran-T012` dalına commit/push at ve `gh pr create` ile PR aç.
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace; cargo run -p ink-sandbox --features gui
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** **BÜYÜK KİLOMETRE TAŞI (Sprint 3 Sonu)!** Artık Dev B de kendi Windows PC'sinde `cargo run -p ink-sandbox --features gui` açarak çizim üretebilir ve `.lnote` kaydet/aç testlerini gerçek çizimle doğrulayabilir.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** **BÜYÜK KİLOMETRE TAŞI (Sprint 3 Sonu)!** Artık **Süleyman (`@suleyman`)** da kendi Windows PC'sinde `cargo run -p ink-sandbox --features gui` açarak çizim üretebilir ve `.lnote` kaydet/aç testlerini gerçek çizimle doğrulayabilir.
 
 ---
 
@@ -341,20 +348,19 @@ cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace; c
 
 ### `T-013` — Sıfır-Kopya `extern "C"` C-ABI (`crates/ink-ffi/`) & `.xcframework` Paketleme
 
-- **Bağımlılık Kontrolü:** `T-007`, `T-011` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-006`, `T-007`, `T-011` `main` dalına merge edilmiş olmalı.
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-013` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md`, `docs/CONTRACTS.md`, `.agents/skills/test-driven-development/SKILL.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` içindeki `T-013` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T013` dalını aç.
-- `crates/ink-ffi/` içinde 240 Hz sıcak yol için tam `extern "C"` köprüsünü uygula (ASLA UniFFI/JSON kullanma!):
-  - Opak `*mut InkEngine` yaşam döngüsü, bit-paketli `(offset << 32) | count` delta dönüşleri, panik-sızdırmaz sınır (`catch_unwind` + sınır kontrolleri).
-  - `crates/ink-ffi/cbindgen.toml` yapılandırmasını son haline getir, yerel `cbindgen` ile `ink_core.h` üretildiğini doğrula.
-  - Gelecek Android JNI `@CriticalNative` + 16 KB ELF (`cdylib`) uyumluluğunu koru.
-- PR açtığında `.github/workflows/ios-xcframework.yml` iş akışının `macos-15` üzerinde yeşil geçip `InkCore.xcframework` artifact'ı ürettiğini doğrula!
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-013`: Sıfır-Kopya `extern "C"` C-ABI (`crates/ink-ffi/`) & `.xcframework` Paketleme.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md` (`hot_path.rs` İmran, `cold_path.rs` Süleyman sınırı!), `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-013`) oku. `main` dalından `feat/imran-T013` dalını aç (`git checkout -b feat/imran-T013`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `ffi-hotpath-core` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-ffi/Cargo.toml` ve `crates/ink-ffi/src/{lib.rs, hot_path.rs, guard.rs, packing.rs}` dosyalarını yaz (`cold_path.rs`'e dokunma!). 240 Hz sıcak yol için tam `extern "C"` köprüsü (ASLA UniFFI/JSON kullanma!), opak `*mut InkEngine` yaşam döngüsü, bit-paketli `(offset << 32) | count` delta dönüşleri ve `catch_unwind` + null/magic panik-sızdırmaz sınırını uygula.
+  2. `ffi-headers-android` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-ffi/build.rs`, `crates/ink-ffi/cbindgen.toml`, `crates/ink-ffi/module.modulemap` ve `crates/ink-ffi/src/android_jni.rs` dosyalarını yaz. `cbindgen` ile C11 `ink_core.h` üretimini, Swift clang `InkCoreFFI` modül tanımını ve `#[cfg(target_os = "android")]` `@CriticalNative` JNI + 16 KB ELF (`cdylib`) hazırlığını tamamla.
+  3. `xcframework-scripts` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `scripts/build_xcframework.sh`, `scripts/build_android_so.sh` ve `crates/ink-ffi/tests/hot_path_ffi_tests.rs` dosyalarını yaz. FFI güvenlik testleri (null pointer, çift free, taşan kapasite, bit-packing) ve `.xcframework` paketleme betiğini hazırla.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): `unsafe` bloklarını, `catch_unwind` kapsamını, `docs/CONTRACTS.md` C-ABI imzalarını ve `ink_core.h` çıktısını denetle; `cargo clippy -p ink-ffi --all-targets -- -D warnings; cargo test -p ink-ffi` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-013` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`InkCore.xcframework` ve `ink_core.h` hazır imzaları, Süleyman'ın `crates/ink-ffi/src/cold_path.rs` UniFFI modülünü aynı XCFramework'e nasıl bağlayacağı örneği), `feat/imran-T013` dalına commit/push at, `gh pr create` ile PR aç ve `.github/workflows/ios-xcframework.yml` (`macos-15`) koşusunu `gh run watch --exit-status` ile doğrula.
 ```
 - **Windows / macOS CI Doğrulama Komutu:**
 ```powershell
@@ -362,52 +368,48 @@ cargo clippy -p ink-ffi --all-targets -- -D warnings; cargo test -p ink-ffi; cbi
 # PR sonrası GitHub Actions kontrolü:
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** **KRİTİK!** `InkCore.xcframework` CI üzerinden otomatik üretilmeye başlar; `apple/InkForgeApp` Swift hedefleri artık hem Dev A'nın sıcak yolunu hem Dev B'nin soğuk yolunu tek XCFramework üzerinden bağlayabilir.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** **KRİTİK!** `InkCore.xcframework` CI üzerinden otomatik üretilmeye başlar; `apple/InkForgeApp` Swift hedefleri artık hem İmran'ın sıcak yolunu hem **Süleyman (`@suleyman`)**'ın soğuk yolunu tek XCFramework üzerinden bağlayabilir.
 
 ---
 
 ### `T-014` — Apple Silicon Birleşik Bellek Üçlü-Tamponlu `.storageModeShared` `MTLBuffer` Halkası
 
 - **Bağımlılık Kontrolü:** `T-013` `main` dalına merge edilmiş ve `ios-xcframework.yml` yeşil olmalı. *(Bu görevden itibaren Scaleway 1-günlük Mac mini veya ortak Mac mini M1/M2 üzerinden Xcode doğrulaması yapılır.)*
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-014` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md`, `docs/CONTRACTS.md`, `.agents/skills/verification-before-completion/SKILL.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` içindeki `T-014` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T014` dalını aç.
-- `apple/InkForgeApp/Metal/` içinde Apple Silicon Unified Memory üçlü-tamponlu (`3` dilimli) `.storageModeShared` `MTLBuffer` halkasını yaz:
-  - Swift `vbuf.contents()` ham işaretçisini doğrudan `ink_push_samples(...)` + `ink_tessellate_into(...)` / `ink_tessellate_ribbon_into(...)` C-ABI fonksiyonlarına geçir (sıfır `memcpy`, sıfır ara dizi, sıfır ARC!).
-  - `DispatchSemaphore(value: 3)` ve `MTLCommandBuffer.addCompletedHandler` ile CPU/GPU veri yarışı korumasını kur.
-  - FFI çağrı süresi `< 5 ns` / kare senkronizasyonu doğrulama telemetrisini ekle.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-014`: Apple Silicon Birleşik Bellek Üçlü-Tamponlu `.storageModeShared` `MTLBuffer` Halkası.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md`, `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-014`) oku. `main` dalından `feat/imran-T014` dalını aç (`git checkout -b feat/imran-T014`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `metal-ring-sync` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/TripleBufferRing.swift` ve `apple/InkForgeApp/Metal/FrameSynchronizer.swift` dosyalarını yaz. Apple Silicon Unified Memory 3-dilimli `.storageModeShared` `MTLBuffer` halkasını kur; `vbuf.contents()` ham işaretçisini doğrudan `ink_push_samples(...)` + `ink_tessellate_into(...)` / `ink_tessellate_ribbon_into(...)` C-ABI çağrılarına geçir (0 `memcpy`, 0 ara dizi, 0 ARC); `DispatchSemaphore(value: 3)` ve `MTLCommandBuffer.addCompletedHandler` ile CPU/GPU veri yarışı korumasını uygula.
+  2. `metal-device-msaa` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/MetalDeviceContext.swift` ve `apple/InkForgeApp/Metal/MemorylessMSAATarget.swift` dosyalarını yaz. Singleton `MTLDevice`/`MTLCommandQueue`/`MTLLibrary`, Apple TBDR GPU memoryless 4x MSAA render pass ve `< 5 ns` FFI + kare senkronizasyon telemetrisini uygula.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Swift/C-ABI işaretçi ömrünü, semafor deadlock risklerini, `docs/CONTRACTS.md` yapı hizalamasını ve `ownership.md` sınırlarını denetle; `cargo test --workspace` + Swift sözdizimi/CI kontrollerini doğrula ve onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-014` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`apple/InkForgeApp` Metal köprü iskeleti, `MetalDeviceContext` çağrı örneği ve Süleyman'ın `Workspace/` + `PDF/` klasörlerini Xcode projesine bağlama notu), `feat/imran-T014` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile macOS CI'ı doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 # Windows'tan PR push -> GitHub macos-15 CI veya Tailscale SSH ile ortak Mac mini:
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `apple/InkForgeApp` proje iskeleti ve Metal köprüsü açılır; Dev B `apple/InkForgeApp/Workspace/` ve `PDF/` klasörlerini aynı Xcode projesi altında bağlamaya başlayabilir.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `apple/InkForgeApp` proje iskeleti ve Metal köprüsü açılır; **Süleyman (`@suleyman`)** `apple/InkForgeApp/Workspace/` ve `PDF/` klasörlerini aynı Xcode projesi altında bağlamaya başlayabilir.
 
 ---
 
 ### `T-015` — Metal 3 Shader Paketi (`apple/InkForgeApp/Metal/Shaders.metal`)
 
 - **Bağımlılık Kontrolü:** `T-014` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-015` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md`, `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` içindeki `T-015` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T015` dalını aç.
-- `apple/InkForgeApp/Metal/Shaders.metal` ve pipeline tanımlayıcılarında şu 4 shader boru hattını eksiksiz uygula:
-  1. Değişken genişlikli analitik anti-aliased (`fwidth`) vektör şerit shader'ı.
-  2. Donanım-instanced damga & nokta-sprite shader'ı (`half4` FP16 çıktı, fragment UV döndürme).
-  3. Çift-dokulu tek-geçişli Porter-Duff birleştirici (`texBase` + `texActiveStroke`, `is_null_texture` hızlı yolu ile fosforlu/suluboya alpha birikimini sıfırlama).
-  4. Geçici tahmin kuyruğu (predicted tail) & lazer izi katman shader'ı.
-- MSL derleme hatası/uyarısı (`xcrun metal`) olmadığını macOS CI / ortak Mac üzerinden doğrula.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-015`: Metal 3 Shader Paketi (`apple/InkForgeApp/Metal/Shaders.metal`).
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md`, `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-015`) oku. `main` dalından `feat/imran-T015` dalını aç (`git checkout -b feat/imran-T015`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `metal-shaders-msl` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/ShaderTypes.h` ve `apple/InkForgeApp/Metal/Shaders.metal` dosyalarını yaz. 4 çekirdek shader boru hattını uygula: (1) `fwidth` analitik anti-aliased değişken genişlikli vektör şerit shader'ı, (2) donanım-instanced (`[[instance_id]]`) `half4` FP16 damga/nokta-sprite shader'ı (fragment UV döndürme), (3) çift-dokulu tek-geçişli Porter-Duff birleştirici (`texBase` + `texActiveStroke`, `is_null_texture` hızlı yolu ile 0 alfa yığılması), (4) geçici tahmin kuyruğu (predicted tail) & lazer izi shader'ı.
+  2. `metal-pipeline-cache` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/PipelineLibrary.swift` dosyasını yaz. `MTLFunctionConstantValues` uzmanlaştırması, `MTLRenderPipelineState` önbelleği ve `ShaderTypes.h` buffer indeks eşleşmesini kur.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): `ShaderTypes.h` ile `docs/CONTRACTS.md` (`InkVertex` 56 B, `InkRibbonVertex` 24 B, `StampInstance` 32 B) byte offset paritesini, `is_null_texture` korumasını ve MSL derleme uyarısızlığını denetleyip onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-015` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (4 shader pipeline özeti ve `T-016`/`T-017` hazır durumu), `feat/imran-T015` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile macOS CI MSL derlemesini doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
@@ -415,30 +417,30 @@ Adımlar:
 # xcrun -sdk iphoneos metal -c apple/InkForgeApp/Metal/Shaders.metal -o /tmp/Shaders.air
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Yok (içsel Metal render hattı); `T-016` ve `T-017` için temel hazır.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Süleyman'ı bloklamaz (içsel Metal render hattı); `T-016` ve `T-017` için temel hazırdır.
 
 ---
 
 ### `T-016` — 0-CPU OKLab/HSV Akıllı Gece Modu & Prosedürel Kağıt Metal Shader'ı
 
-- **Bağımlılık Kontrolü:** `T-015` `main` dalına merge edilmiş olmalı; Dev B'nin `T-028` prosedürel şablon parametre sözleşmesi okunmuş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-015` `main` dalına merge edilmiş olmalı; **Dev B (Süleyman)**'in `T-028` prosedürel şablon parametre sözleşmesi okunmuş olmalı.
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-016` görevini başlatıyorum.
-Önce `docs/CONTRACTS.md`, `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-016`) ve Dev B'nin `T-028` kağıt parametre tanımlarını oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T016` dalını aç.
-- `apple/InkForgeApp/Metal/` içine iki GPU-yerel shader ekle:
-  1. 0-CPU OKLab / HSV ton-koruyucu Akıllı Gece Modu shader'ı (kağıdı ve siyah mürekkebi terslerken kırmızı/mavi/yeşil vurguları doğal korur + `isBitmapAllBlack` siyah-kare güvenlik koruması).
-  2. Prosedürel vektör kağıt şablon shader'ı (ızgara, nokta, çizgili, Cornell, müzik portesi, izometrik — her yakınlaştırmada sıfır bulanıklık, sıfır PDF doku maliyeti!).
-- Renk tersleme birim/referans testlerini ve macOS CI derlemesini geçir, `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-016`: 0-CPU OKLab/HSV Akıllı Gece Modu & Prosedürel Kağıt Metal Shader'ı.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md`, `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-016`) ve Süleyman'ın `T-028` prosedürel kağıt parametre tanımlarını oku. `main` dalından `feat/imran-T016` dalını aç (`git checkout -b feat/imran-T016`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `darkmode-paper-msl` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/DarkModePaperShaders.metal` dosyasını yaz. 0-CPU OKLab/HSV ton-koruyucu Akıllı Gece Modu shader'ı (kağıdı/siyah mürekkebi terslerken kırmızı/mavi/yeşil vurguları korur), prosedürel vektör kağıt şablon shader'ı (ızgara, nokta, çizgili, Cornell, müzik portesi, izometrik — her zoom'da 0 bulanıklık) ve `AllBlack` GPU compute kernel'ini uygula.
+  2. `darkmode-paper-swift` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/{SmartDarkModeController.swift, ProceduralPaperConfig.swift, BlackFrameGuard.swift}` dosyalarını yaz. `PaperTemplateUniforms` yapısını Süleyman'ın `T-028` şablon sözleşmesiyle eşle, PDF/mürekkep muafiyet bayraklarını ve `isBitmapAllBlack` siyah-kare güvenlik korumasını kur.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): OKLab renk tersleme referans değerlerini, `PaperTemplateUniforms` 16-byte Metal hizalamasını ve `docs/CONTRACTS.md` paritesini denetle; testleri ve macOS CI uyumluluğunu onaylayıp bildir.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-016` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (Süleyman'ın `T-028` prosedürel şablon parametreleriyle `PaperTemplateUniforms` birebir eşleşmesi ve 120 Hz GPU çizim çağrı örneği), `feat/imran-T016` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Dev B'nin `T-028` prosedürel şablon parametreleri artık doğrudan GPU'da 120 Hz çizilebilir; `HANDOFF_LOG.md`'de uniform struct eşleşmesini teyit et.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** **Süleyman (`@suleyman`)**'ın `T-028` prosedürel şablon parametreleri artık doğrudan GPU'da 120 Hz çizilebilir; uniform struct eşleşmesi `HANDOFF_LOG.md`'de otomatik teyit edilir.
 
 ---
 
@@ -447,100 +449,96 @@ gh run watch --exit-status
 ### `T-017` — Tembel `MetalCanvasView`, Çift Katmanlı Karo & `VectorTemporaryLayer`
 
 - **Bağımlılık Kontrolü:** `T-016` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-017` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` içindeki `T-017` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T017` dalını aç.
-- `apple/InkForgeApp/Canvas/` ve `Metal/` içinde şunları uygula:
-  - Tembel (Lazy) `MetalCanvasView` yaşam döngüsü: Metal dokularını YALNIZCA aktif/dokulu mürekkebi olan görünür sayfalarda ayır, ekran dışına çıkan sayfaları tahliye ederek sayfa başına 20–45 MB VRAM kurtar.
-  - Ayrı opak vs. fosforlu render katmanları (`fadeDuration = 0.0 s`).
-  - Yakınlaştırma/kaydırma sırasında beyaz parlamayı yok eden `VectorTemporaryLayer` (`16.384 px` / `100 MP` sert güvenlik tavanı).
-  - Dışa aktarım için ekran-dışı `SnapshotTarget`.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-017`: Tembel `MetalCanvasView`, Çift Katmanlı Karo & `VectorTemporaryLayer`.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md`, `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-017`) oku. `main` dalından `feat/imran-T017` dalını aç (`git checkout -b feat/imran-T017`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `lazy-metal-canvas` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/LazyMetalCanvasView.swift` ve `apple/InkForgeApp/Canvas/PageCanvasView.swift` dosyalarını yaz. Metal dokularını YALNIZCA aktif/dokulu mürekkebi olan görünür sayfalarda ayır; ekran dışına çıkan sayfaları tahliye ederek sayfa başına 20–45 MB VRAM kurtar; sayfa Z-yığınını (`PDF + Paper + Tiled + LazyMetal + Temp + Live`) koordine et.
+  2. `tiled-vector-bridge` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/ZeroFadeTiledLayer.swift` ve `apple/InkForgeApp/Canvas/VectorTemporaryLayer.swift` dosyalarını yaz. Ayrı opak vs. fosforlu karo katmanları (`fadeDuration = 0.0 s`) ve zoom/pan sırasında beyaz parlamayı yok eden `VectorTemporaryLayer` (`16.384 px` / `100 MP` sert güvenlik tavanı) uygula.
+  3. `snapshot-target` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/SnapshotTarget.swift` dosyasını yaz. Süleyman'ın `T-032` bantlı JPEG/PNG ve PDF export modülü için ekran-dışı yüksek çözünürlüklü Metal/CG şerit okuma hedefini uygula.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): VRAM tahliye yaşam döngüsünü, `16.384 px / 100 MP` korumasını, ana-thread UI güvenliğini ve `docs/CONTRACTS.md` uyumunu denetle; testleri ve CI geçerliliğini onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-017` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`SnapshotTarget` tam protokol/metot imzası ve Süleyman'ın `T-032` bantlı dışa aktarım çağrı örneği), `feat/imran-T017` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `SnapshotTarget` hazır olunca Dev B'nin `T-032` bantlı JPEG/PNG ve PDF export modülü yüksek çözünürlüklü tuval şeritlerini doğrudan bu arayüzden okuyabilir (`HANDOFF_LOG.md`'de imzayı paylaş).
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `SnapshotTarget` hazır olunca **Süleyman (`@suleyman`)**'ın `T-032` bantlı JPEG/PNG ve PDF export modülü yüksek çözünürlüklü tuval şeritlerini doğrudan bu arayüzden okuyabilir (`HANDOFF_LOG.md`'de tam imza otomatik paylaşılır).
 
 ---
 
 ### `T-018` — Deterministik Bellek Zırhı, `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi
 
 - **Bağımlılık Kontrolü:** `T-017` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-018` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` içindeki `T-018` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T018` dalını aç.
-- `apple/InkForgeApp/Metal/` içinde bellek ve kararlılık zırhını kur:
-  - `com.apple.developer.kernel.increased-memory-limit` entitlement + `os_proc_available_memory() / 4` dinamik bitmap bellek tavanı.
-  - `Watchdog` (`0.4 s` ana iş parçacığı donma dedektörü), `MainThreadTripwire` (ana iş parçacığı dışı Core Animation çağrısı yakalayıcı) ve `RenderCensus` / `MemoryCensus` canlı telemetri HUD'u.
-  - Rust/Swift tarafında temiz `CanvasRenderBackend` parite sözleşmesini netleştir ki gelecekte Android `GLFrontBufferedRenderer` + `GLES32` aynı Rust tamponlarına bağlanabilsin.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-018`: Deterministik Bellek Zırhı, `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `docs/CONTRACTS.md` ve `docs/specs/03_rust_c_abi_and_metal3_renderer.md` (`T-018`) oku. `main` dalından `feat/imran-T018` dalını aç (`git checkout -b feat/imran-T018`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `memory-budget-armor` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/InkForgeApp.entitlements` ve `apple/InkForgeApp/Metal/MemoryBudgetGuard.swift` dosyalarını yaz. `com.apple.developer.kernel.increased-memory-limit` entitlement, `os_proc_available_memory() / 4` dinamik bitmap tavanı, 3 kademeli tahliye ve `MemoryBudgetProvider` protokolünü uygula.
+  2. `watchdog-tripwire-hud` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Metal/{MainThreadWatchdog.swift, MainThreadTripwire.swift, TelemetryHUD.swift}` dosyalarını yaz. `0.4 s` ana-thread donma dedektörü + MetricKit toplayıcı, `#if DEBUG` off-main `CALayer`/`UIView` yakalayıcı ve `RenderCensus`/`MemoryCensus` canlı telemetri HUD'unu uygula.
+  3. `render-backend-parity` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `crates/ink-contracts/src/render_backend.rs` (ve `crates/ink-contracts/src/lib.rs` re-export) dosyalarını yaz. Metal 3 ve gelecek Android `GLFrontBufferedRenderer` + `GLES 3.2` için platform-bağımsız `CanvasRenderBackend` parite trait'ini TDD ile kilitle (ortak sözleşme eklemesi olduğu için PR'da `@suleyman` çift onayı zorunlu!).
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Bellek tahliye eşiklerini, `#if DEBUG` üretim güvenliğini, `docs/CONTRACTS.md` paritesini ve Rust derlemesini denetle; `cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace` çalıştırıp onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final testleri geçir, `docs/TASKBOARD.md`'de `T-018` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`MemoryBudgetProvider` protokolü çağrı örneği — Süleyman'ın `T-029` `PdfImageShrinker` ve `T-032` Bantlı Export servisleri için + `crates/ink-contracts/src/render_backend.rs` çift onay talebi), `feat/imran-T018` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 cargo test --workspace; gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** `avail/4` bellek bütçesi bilgisini `MemoryBudgetProvider` protokolüyle Dev B'nin `T-029` (`PdfImageShrinker`) ve `T-032` (Bantlı Export) servislerine aç.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** `avail/4` bellek bütçesi bilgisi `MemoryBudgetProvider` protokolüyle **Süleyman (`@suleyman`)**'ın `T-029` (`PdfImageShrinker`) ve `T-032` (Bantlı Export) servislerine açılır.
 
 ---
 
 ### `T-019` — Doğrudan `UIResponder` `InkTouchView` & iOS 18+ `UIUpdateLink` 1-Kare Düşük Gecikme Hattı
 
-- **Bağımlılık Kontrolü:** `T-017` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-014` ve `T-017` `main` dalına merge edilmiş olmalı.
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-019` görevini başlatıyorum.
-Önce `.agents/rules/architecture.md` (`<= 8.33 ms` 1-kare ProMotion bütçesi!), `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` içindeki `T-019` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T019` dalını aç.
-- `apple/InkForgeApp/Input/` içinde `UIGestureRecognizer` gecikmesini tamamen atlayan doğrudan `UIResponder` `InkTouchView` bileşenini yaz:
-  - 240 Hz `coalescedTouches` toplu (batched) FFI aktarımı.
-  - `predictedTouches` yalnızca geçici katmana çizilir, ASLA belgeye kaydedilmez.
-  - `touchesEstimatedPropertiesUpdated` (`estimationUpdateIndex`) → Rust `update_force()`.
-  - `if #available(iOS 18.0, *)` ile `UIUpdateLink` (`wantsLowLatencyEventDispatch = true`, `wantsImmediatePresentation = true`, `CAFrameRateRange(80..120)`), iPadOS 17 için `CADisplayLink` geriye dönük yedek.
-  - Örnekten cama (sample-to-glass) gecikme telemetrisi.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-019`: Doğrudan `UIResponder` `InkTouchView` & iOS 18+ `UIUpdateLink` 1-Kare Düşük Gecikme Hattı.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/rules/architecture.md` (`<= 8.33 ms` 1-kare ProMotion bütçesi!), `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` (`T-019`) oku. `main` dalından `feat/imran-T019` dalını aç (`git checkout -b feat/imran-T019`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `touch-responder-packer` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Info.plist` (`CADisableMinimumFrameDurationOnPhone = true`), `apple/InkForgeApp/Input/InkTouchView.swift` ve `apple/InkForgeApp/Input/TouchSamplePacker.swift` dosyalarını yaz. `UIGestureRecognizer` gecikmesini tamamen atlayan doğrudan `UIResponder` yakalayıcı, 240 Hz `coalescedTouches` toplu `RawTouchSample` (48 B) yığın FFI aktarımı, yalnızca geçici katmana çizilip ASLA belgeye kaydedilmeyen `predictedTouches` ve `touchesEstimatedPropertiesUpdated` (`estimationUpdateIndex`) → Rust `update_force()` hattını uygula.
+  2. `frame-driver-telemetry` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Input/LowLatencyFrameDriver.swift` ve `apple/InkForgeApp/Input/LatencyTelemetryTracker.swift` dosyalarını yaz. `if #available(iOS 18.0, *)` ile `UIUpdateLink` (`wantsLowLatencyEventDispatch = true`, `wantsImmediatePresentation = true`, `CAFrameRateRange(80..120)`), iPadOS 17 için `CADisplayLink` geriye dönük yedeği ve sample-to-glass p50/p90/p99/`lateFrames` telemetrisini uygula.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): `predictedTouches` kalıcılık yasağını, 48 B `RawTouchSample` paketleme doğruluğunu, iOS 17/18 uyumluluğunu ve `docs/CONTRACTS.md` paritesini denetleyip onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-019` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için ilk 120 Hz iPad çizim kilometre taşı devir notu yaz (değişen dosyalar, `InkTouchView` delege çağrı örneği, TestFlight/gecikme ölçüm alanı ve sıradaki `T-020`), `feat/imran-T019` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Fiziksel iPad Doğrulama:**
 ```powershell
 gh run watch --exit-status
 # Ortak Mac mini + USB iPad: Xcode Metal System Trace + 240 fps ağır çekim doğrulaması (<= 8.33 ms)
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** **İLK GERÇEK 120 Hz iPad ÇİZİMİ!** `HANDOFF_LOG.md`'ye TestFlight sürüm numarasını ve gerçek iPad gecikme ölçüm sonucunu ekle.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** **İLK GERÇEK 120 Hz iPad ÇİZİMİ!** `HANDOFF_LOG.md`'ye TestFlight sürüm numarası ve gerçek iPad gecikme ölçüm sonucu otomatik kaydedilir.
 
 ---
 
 ### `T-020` — `PalmRejectionEngine` & Apple Pencil Pro Tam Entegrasyonu
 
 - **Bağımlılık Kontrolü:** `T-019` `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-020` görevini başlatıyorum.
-Önce `docs/specs/04_ipad_touch_ui_and_multiwindow.md` içindeki `T-020` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T020` dalını aç.
-- `apple/InkForgeApp/Input/` içinde:
-  - `PalmRejectionEngine`: yapılandırılabilir `majorRadius` eşikleri (`62 / 72 / 82 pt`), otomatik "kalem-görüldü" parmak kilidi, iki parmakla Geri Al (Undo) / üç parmakla İleri Al (Redo) dokunuşları.
-  - `UIPencilInteractionDelegate`: Double-Tap geçişi, **Apple Pencil Pro Squeeze** → dairesel `ArcMenuView` (genişlik/renk yayları), **Hover** (`UIHoverGestureRecognizer` fırça önizlemesi) ve **`rollAngle`** fıçı dönüşü aktarımı.
-  - `DevicePpi` fiziksel 1:1 cm/inç cetvel kalibrasyonu.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-020`: `PalmRejectionEngine` & Apple Pencil Pro Tam Entegrasyonu.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` (`T-020`) oku. `main` dalından `feat/imran-T020` dalını aç (`git checkout -b feat/imran-T020`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `palm-undo-gestures` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Input/PalmRejectionEngine.swift` ve `apple/InkForgeApp/Input/MultiFingerUndoGestures.swift` dosyalarını yaz. Yapılandırılabilir `majorRadius` eşikleri (`62 / 72 / 82 pt`), otomatik `isPencilSeen` parmak kilidi ve iki parmakla Undo / üç parmakla Redo jestlerini (`TouchType` + `majorRadius` korumalı) uygula.
+  2. `pencil-pro-ui` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Input/{PencilProCoordinator.swift, ArcMenuView.swift, HoverPreviewView.swift}` dosyalarını yaz. `UIPencilInteractionDelegate` (Double-Tap + **Apple Pencil Pro Squeeze** → dairesel `ArcMenuView`), **Hover** (`UIHoverGestureRecognizer` canlı fırça ucu/eğim önizlemesi) ve **`rollAngle`** fıçı dönüşü aktarımını uygula.
+  3. `physical-ruler` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Input/DevicePpi.swift` ve `apple/InkForgeApp/Input/PhysicalRulerView.swift` dosyalarını yaz. M4 iPad Pro dahil `hw.machine` → fiziksel PPI tablosu ile 1:1 cm/inç cetvel ve `ruler_guided` kenar yapışmasını uygula.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Avuç reddi sınır eşiklerini, Pencil Pro olmayan iPad'lerde güvenli geriye dönük uyumluluğu, 2/3 parmak Undo delege bağını ve `docs/CONTRACTS.md` uyumunu denetleyip onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-020` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (2/3 parmak Undo/Redo tetikleyicilerinin Süleyman'ın `T-026` komut yığını delegesine bağlantı örneği ve `ArcMenuView` araç aksiyonları), `feat/imran-T020` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** İki/üç parmak Undo/Redo tetikleyicilerini Dev B'nin `T-026` komut yığını delegesine bağla.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** İki/üç parmak Undo/Redo tetikleyicileri **Süleyman (`@suleyman`)**'ın `T-026` komut yığını delegesine bağlanır; protokol çağrı örneği `HANDOFF_LOG.md`'ye otomatik yazılır.
 
 ---
 
@@ -548,71 +546,69 @@ gh run watch --exit-status
 
 ### `T-021` — 4 Görünüm/Kaydırma Modu, Sonsuz Tuval, Sayfa Kenar Genişletme & Zoom Kilidi
 
-- **Bağımlılık Kontrolü:** `T-019` ve Dev B'nin `T-024` (`.lnote` sayfa modeli) `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-017`, `T-019` ve **Dev B (Süleyman)**'in `T-024` (`.lnote` sayfa modeli) `main` dalına merge edilmiş olmalı.
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-021` görevini başlatıyorum.
-Önce `docs/specs/04_ipad_touch_ui_and_multiwindow.md` içindeki `T-021` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T021` dalını aç.
-- `apple/InkForgeApp/Canvas/` içinde 4 görünüm/kaydırma modunu uygula:
-  - Dikey Sürekli, Yatay Sürekli, Tek Sayfa (opsiyonel 3B sayfa çevirme), Sonsuz Tuval (karolu sanal koordinat uzayı).
-  - Sayfa Kenar Genişletme (Extend Page: PDF'leri bozmadan etrafına ek not boşluğu).
-  - Yaylı Pull-to-Add-Page (çekerek yeni sayfa ekleme) göstergesi.
-  - Zoom Kilidi (Zoom Lock) ve hızlı yakınlaştırma önayarları (`100%`, `Genişliğe Sığdır`, `Sayfaya Sığdır`).
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-021`: 4 Görünüm/Kaydırma Modu, Sonsuz Tuval, Sayfa Kenar Genişletme & Zoom Kilidi.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` (`T-021`) oku. `main` dalından `feat/imran-T021` dalını aç (`git checkout -b feat/imran-T021`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `camera-page-layout` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/{ViewportCamera2D.swift, PageLayoutEngine.swift, ZoomLockView.swift}` dosyalarını yaz. Tekil Metal bağlamı üzerinde 4 görünüm/kaydırma modu yerleşimini (Dikey Sürekli, Yatay Sürekli, Tek Sayfa, Sonsuz Tuval), Zoom Kilidini ve hızlı yakınlaştırma önayarlarını (`%100`, `Genişliğe Sığdır`, `Sayfaya Sığdır`) uygula.
+  2. `infinite-extend-canvas` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/InfiniteCanvasTileGrid.swift` ve `apple/InkForgeApp/Canvas/ExtendPageEditorView.swift` dosyalarını yaz. Sonsuz tuval sanal karo koordinatörü (orijin sıfırlama + lokatör) ve tahribatsız Sayfa Kenar Genişletme (`ExtendPage`: PDF'leri bozmadan etrafına ek not boşluğu, `pageInsets`) uygula.
+  3. `pull-add-leaf3d` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/PullToAddPageIndicator.swift` ve `apple/InkForgeApp/Canvas/NoteBookLeaf3DPass.swift` dosyalarını yaz. Yaylı overscroll Pull-to-Add-Page (dikey & yatay) göstergesi ve opsiyonel 3B sayfa çevirme Metal geçişini uygula.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 4 mod arası geçişte koordinat tutarlılığını, `ExtendPage` PDF koordinat ofsetini, `ZoomLock` davranışını ve `docs/CONTRACTS.md` uyumunu denetleyip onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-021` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (`pageInsets` ve sonsuz tuval karo sınırlarının Süleyman'ın `T-024` `basenote.json`/`.lpage` metadata alanlarıyla eşleşme örneği), `feat/imran-T021` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Sayfa marjı genişletme (`pageInsets`) ve sonsuz tuval karo sınırlarını `T-024` `basenote.json` / `.lpage` metadata alanlarıyla hizala.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Sayfa marjı genişletme (`pageInsets`) ve sonsuz tuval karo sınırları **Süleyman (`@suleyman`)**'ın `T-024` `basenote.json` / `.lpage` metadata alanlarıyla otomatik hizalanır.
 
 ---
 
 ### `T-022` — Çoklu Katman Birleştirici (Multi-Layer Compositor) & Katman Yönetimi UI
 
-- **Bağımlılık Kontrolü:** `T-017` ve Dev B'nin `T-026` (Undo/Redo `AddLayer`/`MergeLayers`) `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-017` ve **Dev B (Süleyman)**'in `T-026` (Undo/Redo `AddLayer`/`MergeLayers`) `main` dalına merge edilmiş olmalı.
+- **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-022` görevini başlatıyorum.
-Önce `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` içindeki `T-022` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T022` dalını aç.
-- `apple/InkForgeApp/Canvas/` içinde sayfa başı çoklu katman yığını (PDF alt katmanı + kullanıcı mürekkep katmanları) ve GPU birleştirme sırasını uygula.
-- Katman yönetimi arayüzünü kur: ekle, sürükle-sırala, yeniden adlandır, görünürlük aç/kapa, opaklık kaydırıcısı, kilitle, alta birleştir (merge-down) ve çoğalt (duplicate).
-- Her katman işleminin Dev B'nin `T-026` Undo/Redo komutlarıyla geri alınabilir olduğunu doğrula.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-022`: Çoklu Katman Birleştirici (Multi-Layer Compositor) & Katman Yönetimi UI.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` (`T-022`) oku. `main` dalından `feat/imran-T022` dalını aç (`git checkout -b feat/imran-T022`).
+- **Sıfır Çakışmalı İş Bölümü (4 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `layer-stack-compositor` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/LayerStackManager.swift` ve `apple/InkForgeApp/Canvas/PingPongLayerCompositor.swift` dosyalarını yaz. Sayfa başı çoklu katman yığını (PDF alt katmanı + kullanıcı mürekkep katmanları), 2 ping-pong `MTLTexture` ile sınırsız görünür katman GPU birleştiricisi, gizli katman VRAM tahliyesi ve Süleyman'ın `T-026` 11 Undo/Redo komutuyla tam geri alınabilir katman durum yönetimi uygula.
+  2. `layer-panel-thumbs` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/LayerPanelView.swift` ve `apple/InkForgeApp/Canvas/LayerThumbnailGenerator.swift` dosyalarını yaz. SwiftUI katman yönetimi arayüzü (ekle, sürükle-sırala, yeniden adlandır, görünürlük aç/kapa, opaklık kaydırıcısı, kilitle, alta birleştir/merge-down, çoğalt/duplicate) ve 60×60 pt @2x (120×120 px) asenkron katman önizleme üreticisini uygula.
+  3. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): 11 Undo/Redo katman komutunun geri alma/ileri alma tutarlılığını, aktif katman silme/kilitleme korumasını, gizli katman VRAM boşaltmasını ve `docs/CONTRACTS.md` uyumunu denetleyip onayla.
+  4. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-022` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için detaylı devir notu yaz (katman birleştirme/sıralama olaylarının Süleyman'ın `T-033` CRDT katman kimlikleriyle uyum teyidi ve `LayerStackManager` çağrı örneği), `feat/imran-T022` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Katman birleştirme ve sıralama olaylarının `T-033` CRDT katman kimlikleriyle uyumunu `HANDOFF_LOG.md`'de teyit et.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Katman birleştirme ve sıralama olaylarının **Süleyman (`@suleyman`)**'ın `T-033` CRDT katman kimlikleriyle uyumu `HANDOFF_LOG.md`'de otomatik teyit edilir.
 
 ---
 
 ### `T-023` — 4-Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Çoklu Pencere & Yüzen Çalışma PiP
 
-- **Bağımlılık Kontrolü:** `T-021`, `T-022` ve Dev B'nin `T-027` Çalışma Alanı (Workspace) `main` dalına merge edilmiş olmalı.
-- **Kopyala-Yapıştır Antigravity Başlangıç Promptu:**
+- **Bağımlılık Kontrolü:** `T-021`, `T-022` ve **Dev B (Süleyman)**'in `T-027` Çalışma Alanı (Workspace) `main` dalına merge edilmiş olmalı.
+- **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Tümü `gemini-4-neon-high`.
+- **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-Dev A (İmran) olarak `T-023` görevini başlatıyorum.
-Önce `docs/specs/04_ipad_touch_ui_and_multiwindow.md` içindeki `T-023` bölümünü oku.
-
-Adımlar:
-- `main` dalından `feat/imran-T023` dalını aç.
-- `apple/InkForgeApp/Canvas/` içinde:
-  - Esnek yatay/dikey 4-yönlü bölünmüş ekran (aynı belgeyi iki ayrı bölmede açan "Reading in Duplicate" dahil; ilk temasta otomatik kalem odağı).
-  - Çoklu sekme belge çubuğu ve iPadOS `UIApplicationSupportsMultipleScenes` (`SceneDelegate`) Stage Manager çoklu pencere desteği.
-  - Sürüklenebilir ve ekran kenarına katlanabilir Yüzen Çalışma Tarayıcısı (`WKWebView`) + Yüzen Video/YouTube PiP oynatıcısı + Kement yüzen eylem çubuğu.
-- Aynı belgenin 2 bölmesinde eşzamanlı çizim yapıldığında bellek/CRDT yarış koşulu olmadığını doğrula.
-- `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncelle.
+/swarm Dev A (İmran) — Görev `T-023`: 4-Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Çoklu Pencere & Yüzen Çalışma PiP.
+- **Zorunlu Model:** Başlatılan HER alt ajanın modeli mutlaka `gemini-4-neon-high` (Gemini 4 Neon (High)) olsun.
+- **Koordinatör Hazırlık:** `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/04_ipad_touch_ui_and_multiwindow.md` (`T-023`) oku. `main` dalından `feat/imran-T023` dalını aç (`git checkout -b feat/imran-T023`).
+- **Sıfır Çakışmalı İş Bölümü (5 Ajan — hepsi `gemini-4-neon-high`):**
+  1. `split-multiscene` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Info.plist` (`UIApplicationSupportsMultipleScenes = true`), `apple/InkForgeApp/InkForgeApp.swift` ve `apple/InkForgeApp/Canvas/{SplitWorkspaceView.swift, DocumentSessionRegistry.swift, DocumentTabBarView.swift}` dosyalarını yaz. 4-yönlü yatay/dikey bölünmüş ekran (aynı belgeyi 2 bölmede açan "Reading in Duplicate" + ilk temasta otomatik kalem odağı + referans sayımlı paylaşımlı `DocumentSession`), 36 pt çoklu sekme çubuğu ve Stage Manager çoklu pencere desteğini uygula.
+  2. `floating-study-pip` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/{FloatingStudyBrowserView.swift, FloatingStudyVideoView.swift, YouTubeStudyBridge.html}` dosyalarını yaz. Sürüklenebilir/ekran kenarına katlanabilir (Edge-Tuck) Yüzen Çalışma Tarayıcısı (`WKWebView`) ve Yüzen Video/YouTube IFrame PiP oynatıcısını (8 hız, anlık ekran görüntüsü) uygula.
+  3. `lasso-floating-bar` (Skill: `.agents/skills/test-driven-development/SKILL.md`, hata durumunda `.agents/skills/systematic-debugging/SKILL.md`): Yalnızca `apple/InkForgeApp/Canvas/LassoFloatingActionBar.swift` dosyasını yaz. Kement yüzen bağlam eylem çubuğunu ve aynı belgenin 2 bölmesinde eşzamanlı çizim yapıldığında bellek/CRDT yarış koşulu olmadığını doğrulayan senkronizasyon testlerini uygula.
+  4. `code-verifier` (Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`, hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`): Çift bölmede eşzamanlı çizim veri yarışı güvenliğini, Stage Manager sahne yaşam döngüsünü, `WKWebView` bellek sızıntısı korumasını ve `docs/CONTRACTS.md` uyumunu denetleyip onayla.
+  5. `handoff-releaser` (Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`): `code-verifier` onayı gelir gelmez TAM OTOMATİK olarak final kontrolleri çalıştır, `docs/TASKBOARD.md`'de `T-023` satırını `In Review` yap, `docs/HANDOFF_LOG.md`'ye Süleyman'ın ajanı (`@suleyman`) için Dev A final teslim notu yaz (`T-001`..`T-023` tamamlandı özeti, `DocumentSessionRegistry` çağrı örneği ve Süleyman ile ortak son iPad TestFlight + 240 fps gecikme kabul testi daveti), `feat/imran-T023` dalına commit/push at, `gh pr create` ile PR aç ve `gh run watch --exit-status` ile doğrula.
 ```
 - **macOS CI / Uzak Mac Doğrulama Komutu:**
 ```powershell
 gh run watch --exit-status
 ```
-- **Dev B'ye El Değiştirme Tetikleyicisi:** Dev A'nın tüm 23 görevi (`T-001`..`T-023`) tamamlanır! Dev B ile birlikte son uçtan uca iPad TestFlight entegrasyon ve 240 fps gecikme kabul testine geçin.
+- **Dev B (Süleyman)'e El Değiştirme Tetikleyicisi:** Dev A (İmran)'ın tüm 23 görevi (`T-001`..`T-023`) tamamlanır! **Süleyman (`@suleyman`)** ile birlikte son uçtan uca iPad TestFlight entegrasyon ve 240 fps (`<= 8.33 ms`, `< 45 MB` IPA) kabul testine geçin.

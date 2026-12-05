@@ -1,6 +1,6 @@
 # InkForge Notes — Ana Teknik Sözleşmeler (`CONTRACTS.md`)
 
-> **DEĞİŞİKLİK KURALI (ÇİFT ONAY ZORUNLU):** Bu dosya ve [`crates/ink-contracts/`](../crates/ink-contracts/) **Dev A (Imran)** ile **Dev B (Friend)** arasındaki tek resmi arayüz sözleşmesidir. Herhangi bir alan, boyut, hizalama, FFI fonksiyon imzası, dosya şeması veya hata kodu değişikliği **`contract/TXXX-...`** dalında açılmalı ve **her iki geliştiricinin onayı** olmadan `main`'e birleştirilmemelidir.
+> **DEĞİŞİKLİK KURALI (ÇİFT ONAY ZORUNLU):** Bu dosya ve [`crates/ink-contracts/`](../crates/ink-contracts/) **Dev A (İmran / `@imran`)** ile **Dev B (Süleyman / `@suleyman`)** arasındaki tek resmi arayüz sözleşmesidir. Herhangi bir alan, boyut, hizalama, FFI fonksiyon imzası, dosya şeması veya hata kodu değişikliği **`contract/TXXX-...`** dalında açılmalı ve **her iki geliştiricinin onayı** olmadan `main`'e birleştirilmemelidir.
 
 ---
 
@@ -663,5 +663,5 @@ pub enum InkCoreError {
 
 1. Değişiklik ihtiyacını tespit eden geliştirici `/grill-me` ile tasarım etkisini netleştirir.
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
-3. PR açılır; hem **Dev A (Imran)** hem **Dev B (Friend)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
+3. PR açılır; hem **Dev A (İmran / `@imran`)** hem **Dev B (Süleyman / `@suleyman`)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
 4. `main`'e merge sonrası `docs/HANDOFF_LOG.md` güncellenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.

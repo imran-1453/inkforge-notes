@@ -1,11 +1,13 @@
 ---
 name: verification-before-completion
-description: Mandatory pre-completion verification gate for inkforge-notes. Run fresh commands and read actual output BEFORE claiming any task T-001..T-042 is complete, opening a PR, or updating TASKBOARD.md / HANDOFF_LOG.md.
+description: Mandatory pre-completion verification gate for /swarm code-verifier and handoff-releaser workers (gemini-4-neon-high) in inkforge-notes. Run fresh commands and read actual output BEFORE approving any task T-001..T-042, updating TASKBOARD.md / HANDOFF_LOG.md, or opening a PR via gh pr create.
 ---
 
 # Verification Before Completion (`inkforge-notes`)
 
-> **Demir Kural:** Taze çalıştırılmış komut çıktısı olmadan **"tamamlandı", "geçiyor", "hazır" veya "düzeltildi"** deme. Önceki çalıştırmalara veya tahmine güvenmek yasaktır.
+> **`/swarm` Rolü & Model:** Bu beceriyi **`code-verifier`** (salt-okunur onay öncesi) ve **`handoff-releaser`** (final PR yayını öncesi, her ikisi de **`gemini-4-neon-high`**) zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md) ve [`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md).
+>
+> **Demir Kural:** Taze çalıştırılmış komut çıktısı olmadan **"tamamlandı", "geçiyor", "hazır", "onaylandı" veya "düzeltildi"** deme. Önceki çalıştırmalara veya tahmine güvenmek yasaktır.
 
 ## Zorunlu 5 Adımlı Çıkış Kapısı (Exit Gate)
 
@@ -35,9 +37,12 @@ cargo bench -p <crate> -- --test
 ### 4. Swift / Apple Dosyaları (Eğer Değiştiyse)
 - Windows'ta Swift/Metal derlenemiyorsa bunu açıkça belirt ("Windows ortamında Swift/Metal yerel derlemesi yapılamadı; `.github/workflows/ios-xcframework.yml` / `macos-15` CI çalıştırması gerekir") — asla "derleniyor" diye varsayma!
 
-### 5. Görev Tahtası & Devir Günlüğü Güncellemesi
-- `docs/TASKBOARD.md` içinde yalnızca kendi `T-XXX` satırını güncelle (`In Review` / `Done`).
-- `docs/HANDOFF_LOG.md` en üstüne standart şablonla devir kaydı ekle (değişen dosyalar, koşulan komutlar ve gerçek sonuç sayıları, karşı geliştiriciye sonraki adım).
+### 5. Görev Tahtası, Devir Günlüğü & Otomatik PR (`handoff-releaser`)
+- `code-verifier` 0 kusur doğrulayınca `@handoff-releaser [approved]` ile devreder.
+- `handoff-releaser`, [`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md) **Bölüm A** protokolünü uygular:
+  - `docs/TASKBOARD.md` içinde yalnızca kendi `T-XXX` satırını ve sayaçları güncelle (`In Review`).
+  - `docs/HANDOFF_LOG.md` en üstüne karşı geliştirici (**`@suleyman`** veya **`@imran`**) için yapılandırılmış devir kaydı ekle (değişen dosyalar, yeni kamuya açık API/çağrı örnekleri, taze komut çıktıları, açılan sonraki görev).
+  - `feat/<imran|suleyman>-TXXX-<kisa-ad>` dalında commit + `git push` + `gh pr create` ile PR aç.
 
 ## Yasak İfadeler (Kanıt Olmadan)
 - "Testler muhtemelen geçer" -> **YASAK**

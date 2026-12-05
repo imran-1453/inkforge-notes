@@ -1,6 +1,6 @@
 //! Shared binary, C-ABI, CRDT, and error contracts for `inkforge-notes`.
 //!
-//! Changes to this crate require review & approval from BOTH Dev A (Imran) and Dev B (Friend)
+//! Changes to this crate require review & approval from BOTH Dev A (İmran) and Dev B (Süleyman)
 //! and MUST stay bit-for-bit synchronized with `docs/CONTRACTS.md`.
 
 use serde::{Deserialize, Serialize};

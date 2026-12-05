@@ -1,6 +1,6 @@
 # `AGENTS.md` — InkForge Notes Ortak AI Anayasası
 
-> **Bu dosya, hem Dev A (Imran) hem Dev B (Friend)'in Antigravity oturumları tarafından otomatik yüklenen bağlayıcı mühendislik anayasasıdır.**
+> **Bu dosya, hem Dev A (İmran / `@imran`) hem Dev B (Süleyman / `@suleyman`) için Antigravity oturumları tarafından otomatik yüklenen bağlayıcı mühendislik anayasasıdır.**
 > Herhangi bir kod yazmadan, test koşmadan veya PR açmadan önce bu anayasaya ve `.agents/rules/` altındaki kurallara %100 uymak zorunludur.
 
 ---
@@ -9,7 +9,7 @@
 
 - **Proje:** `inkforge-notes` — iPadOS-öncelikli, Android-hazır, ultra düşük gecikmeli (`<= 8.33 ms`) temiz-oda dijital not alma uygulaması.
 - **Mimari:** **Saf Rust Çekirdek (`crates/*`, ~%75–80 kod)** + **İnce Swift 6 / Metal 3 / SwiftUI iPadOS Kabuğu (`apple/*`, ~%20–25 kod)**.
-- **Ekip Modeli:** 2 geliştirici (**Dev A: Imran**, **Dev B: Friend**), ikisi de **Windows PC** ve ayrı Antigravity (Gemini Pro) hesaplarıyla paralel çalışır; iOS derlemeleri GitHub Actions `macos-15` veya ortak Mac mini üzerinden yürütülür.
+- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran`**, **Dev B: Süleyman / `@suleyman`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm` + **`gemini-4-neon-high`**) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions `macos-15` veya ortak Mac mini üzerinden yürütülür.
 - **Tek Doğruluk Kaynakları (Source of Truth):**
   - Mimari: [`docs/00_MASTER_ARCHITECTURE.md`](docs/00_MASTER_ARCHITECTURE.md)
   - Teknik Sözleşmeler: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
@@ -38,15 +38,15 @@ Ayrıntıları [`.agents/rules/architecture.md`](.agents/rules/architecture.md) 
 ## 3. Sahiplik Sınırları ve Dal / PR İş Akışı
 
 Kesin dizin haritası [`.agents/rules/ownership.md`](.agents/rules/ownership.md) dosyasındadır:
-- **Dev A (Imran):** `T-001`..`T-023` -> `crates/{ink-math,ink-brushes,ink-eraser,ink-sandbox,ink-ffi}/`, `apple/InkForgeApp/{Canvas,Metal,Input}/`
-- **Dev B (Friend):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `apple/InkForgeApp/{Workspace,PDF,OfficeConvert,AudioAI,Study}/`, `apple/Extensions/`
+- **Dev A (İmran / `@imran`):** `T-001`..`T-023` -> `crates/{ink-math,ink-brushes,ink-eraser,ink-sandbox,ink-ffi}/`, `apple/InkForgeApp/{Canvas,Metal,Input}/`
+- **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `apple/InkForgeApp/{Workspace,PDF,OfficeConvert,AudioAI,Study}/`, `apple/Extensions/`
 - **Ortak Sözleşme Alanı:** `crates/ink-contracts/` ve `docs/CONTRACTS.md` -> **Çift onay şarttır!** Her iki geliştirici de PR'ı inceleyip onaylamadan merge edilemez.
 
 ### Zorunlu Git & PR Kuralları
 1. **`main` dalına doğrudan push YASAKTIR.**
 2. Her görev kendi kısa ömürlü dalında geliştirilir:
-   - Imran: `feat/imran-T001-rust-workspace` (veya `fix/imran-T003-...`)
-   - Friend: `feat/friend-T024-lnote-container`
+   - İmran (`@imran`): `feat/imran-T001-rust-workspace` (veya `fix/imran-T003-...`)
+   - Süleyman (`@suleyman`): `feat/suleyman-T024-lnote-container` (veya `fix/suleyman-T025-...`)
    - Ortak sözleşme: `contract/TXXX-kisa-aciklama`
 3. Her PR yalnızca **tek bir görev (`T-XXX`)** veya atomik bir alt-dilimi kapsar; karşı geliştiricinin dizinlerine dokunmaz.
 4. PR açılmadan önce yerel doğrulama kanıtı (çıktı özeti) üretilir:
@@ -65,31 +65,38 @@ Bir görevi (`T-XXX`) bitirdiğini ilan eden **her PR** aynı commit/PR içinde 
    - Hangi görev (`T-XXX`) ve dal tamamlandı,
    - Oluşturulan/değişen dosyalar ve kamuya açık yeni API/sözleşmeler,
    - Koşulan doğrulama komutları ve ölçüm sonuçları (test sayısı, µs benchmark),
-   - Karşı geliştiricinin (`Dev A` veya `Dev B`) bu PR'dan sonra açılan veya dikkat etmesi gereken bir sonraki adımı.
+   - Karşı geliştiricinin (**`@suleyman`** veya **`@imran`**) bu PR'dan sonra açılan veya dikkat etmesi gereken bir sonraki adımı (yeni kamuya açık API ve çağrı örnekleriyle birlikte).
 
-> **Kural:** `TASKBOARD.md` ve `HANDOFF_LOG.md` güncellenmeden ve doğrulama komutları gerçekten çalıştırılmadan hiçbir görev `Done` sayılmaz.
+> **Kural:** `TASKBOARD.md` ve `HANDOFF_LOG.md` güncellenmeden, `code-verifier` onaylamadan ve doğrulama komutları gerçekten çalıştırılmadan hiçbir görev `Done` / `In Review` sayılmaz. Her `/swarm` görevinde bu kapanış ve `gh pr create` işlemi adanmış **`handoff-releaser`** ajanı tarafından tam otomatik yürütülür!
 
 ---
 
-## 5. Slash Komutları ve `.agents/skills/` Kullanım Rehberi
+## 5. Zorunlu `/swarm` Çalışma Modeli (`gemini-4-neon-high`) ve Beceri Yönlendirme Tablosu
 
-Gemini Pro kotasını korumak ve kaliteyi standartlaştırmak için aşağıdaki tetikleme matrisini uygula:
+### Zorunlu Model ve 3 Katmanlı `/swarm` Politikası
+- **Tek Model Kuralı:** `T-001`..`T-042` kapsamındaki **tüm `/swarm` alt ajanları** (`impl-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) istisnasız **`gemini-4-neon-high` (Gemini 4 Neon (High))** modeline sabitlenir.
+- **3 Katmanlı Görev Mimarisi:** Her görev şu akışla yürütülür ([`swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md)):
+  1. **2–3 Uygulama Ajanı (`impl-*`):** Sıfır dosya çakışmalı iş bölümüyle TDD kodu + test yazar.
+  2. **1 Salt-Okunur `code-verifier` Ajanı:** Tüm değişen dosyaları `docs/CONTRACTS.md` ve `docs/specs/*.md` karşısında denetler, `cargo fmt` / `clippy -D warnings` / `cargo test` koşar, **0 kusur** olana dek `impl-*` ajanlarından düzeltme ister.
+  3. **1 Otomatik `handoff-releaser` Ajanı:** `code-verifier` `[approved]` dediğinde final testleri koşar, `docs/TASKBOARD.md` + `docs/HANDOFF_LOG.md` (`@suleyman` veya `@imran` için) günceller, `feat/<imran|suleyman>-TXXX` dalına commit+push yapar ve `gh pr create` ile PR açar.
 
-### Antigravity Slash Komutları (Kullanıcıya Önerilir / Başlangıçta Kullanılır)
+### Antigravity Slash Komutları
 | Komut | Ne Zaman Kullan? |
 |---|---|
+| `/swarm` | **Her `T-001`..`T-042` görevi ve her günlük oturum başı senkronizasyonu için ZORUNLU varsayılan akış** (tüm alt ajanlar `gemini-4-neon-high`). |
 | `/grill-me` | `docs/CONTRACTS.md` veya `crates/ink-contracts/` içinde **ortak sözleşme değişikliği** yapmadan önce tasarım belirsizliklerini netleştirmek için. |
-| `/plan` | Çok dosyalı veya mimari açıdan riskli bir göreve (`T-005`, `T-011`, `T-015`, `T-024`, `T-033`, `T-040`) başlamadan önce adım adım uygulama planı kilitlemek için. |
-| `/goal` | Uzun soluklu, çok testli/property-testli çekirdek görevlerde (ör. `T-006` 240 Hz benchmark paketi, `T-011` poligon silgi fuzz testi, `T-033` CRDT yakınsama testi) tam kabul kriterlerine ulaşana kadar kesintisiz ilerlemek için. |
-| `/swarm` | Yalnızca birbirinden tamamen bağımsız 3+ modül veya paralel doğrulama + kodlama akışı aynı anda koşulacaksa (basit 1-görevlik PR'larda KULLANMA — kota israfı!). |
+| `/plan` | Mimari açıdan riskli görevlerde (`T-005`, `T-011`, `T-015`, `T-024`, `T-033`, `T-040`) `/swarm` işçilerini dağıtmadan önce adım adım planı kilitlemek için. |
+| `/goal` | Uzun soluklu benchmark/fuzz görevlerinde (`T-006`, `T-011`, `T-033`) tüm kabul kriterleri sağlanana kadar kesintisiz ilerlemek için. |
 
-### Yalın Yerel Beceriler (`.agents/skills/`) — İhtiyaç Anında Yükle
-| Beceri | Dosya | Ne Zaman Zorunlu? |
-|---|---|---|
-| **TDD** | [`.agents/skills/test-driven-development/SKILL.md`](.agents/skills/test-driven-development/SKILL.md) | `crates/*` altında her yeni algoritma, codec, silgi veya CRDT kuralı yazılırken (önce kırmızı test, sonra en yalın yeşil kod, sonra refactor). |
-| **Sistematik Hata Ayıklama** | [`.agents/skills/systematic-debugging/SKILL.md`](.agents/skills/systematic-debugging/SKILL.md) | Her beklenmedik test hatası, sayısal sapma, `i_overlay` köşe bozulması, FFI çökmesi veya performans regresyonunda (tahmin yürütmeden kök neden kanıtı!). |
-| **Tamamlama Öncesi Doğrulama** | [`.agents/skills/verification-before-completion/SKILL.md`](.agents/skills/verification-before-completion/SKILL.md) | Herhangi bir görevi "bitti / geçiyor" diye raporlamadan ve PR açmadan HEMEN önce. |
-| **PR İnceleme** | [`.agents/skills/pr-review/SKILL.md`](.agents/skills/pr-review/SKILL.md) | Karşı arkadaşın açtığı PR'ı (özellikle `ink-contracts` veya FFI değişikliklerini) incelerken. |
+### Beceri Yönlendirme Tablosu (`.agents/skills/` — 6/6 Zorunlu Beceri)
+| Beceri | Dosya | Hangi `/swarm` Rolü Yükler? | Ne Zaman Zorunlu Olarak Yüklenir? | Zorunlu Model |
+|---|---|---|---|---|
+| **Swarm Task Execution** | [`.agents/skills/swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md) | **Coordinator** | Her `T-001`..`T-042` görevini `/swarm` ile başlatırken (3 katmanlı `impl-*` + `code-verifier` + `handoff-releaser` dağıtımı). | `gemini-4-neon-high` |
+| **Swarm Handoff & Sync** | [`.agents/skills/swarm-handoff-sync/SKILL.md`](.agents/skills/swarm-handoff-sync/SKILL.md) | **`handoff-releaser`** & **Coordinator** | **Bölüm A:** Görev sonunda otomatik test + `TASKBOARD.md` + `HANDOFF_LOG.md` + `git push` + `gh pr create`. **Bölüm B:** İmran veya Süleyman oturum başında `git pull` + açık PR incelemesi/merge + sıradaki görevi başlatırken. | `gemini-4-neon-high` |
+| **Test-Driven Development** | [`.agents/skills/test-driven-development/SKILL.md`](.agents/skills/test-driven-development/SKILL.md) | **`impl-*` (Uygulama Ajanları)** | `crates/*` veya `apple/*` altında her yeni algoritma, codec, fırça, silgi, CRDT veya köprü kodu yazılırken (önce kırmızı test, sonra en yalın yeşil kod). | `gemini-4-neon-high` |
+| **Systematic Debugging** | [`.agents/skills/systematic-debugging/SKILL.md`](.agents/skills/systematic-debugging/SKILL.md) | **`impl-*`** & **`code-verifier`** | Her beklenmedik test hatası, sayısal sapma, `i_overlay` köşe bozulması, FFI çökmesi veya performans regresyonunda (kanıtlı kök neden analizi). | `gemini-4-neon-high` |
+| **Verification Before Completion** | [`.agents/skills/verification-before-completion/SKILL.md`](.agents/skills/verification-before-completion/SKILL.md) | **`code-verifier`** & **`handoff-releaser`** | `code-verifier` `[approved]` vermeden ve `handoff-releaser` PR açmadan / `TASKBOARD.md` güncellemeden HEMEN önce taze `fmt`/`clippy`/`test` kapısı için. | `gemini-4-neon-high` |
+| **Peer PR Review** | [`.agents/skills/pr-review/SKILL.md`](.agents/skills/pr-review/SKILL.md) | **`code-verifier`** & **`pr-reviewer`** | Her `/swarm` görev içi salt-okunur kod denetiminde (`code-verifier`) ve oturum başında İmran (`@imran`) ↔ Süleyman (`@suleyman`) açık PR'larını inceleyip merge ederken (`pr-reviewer`). | `gemini-4-neon-high` |
 
 ---
 

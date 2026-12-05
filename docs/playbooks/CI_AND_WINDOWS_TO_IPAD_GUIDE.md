@@ -1,6 +1,6 @@
 # InkForge Notes — İki Windows PC'den Gerçek iPad'e CI/CD, Mac Kurulum ve Ekip Koordinasyon Rehberi
 
-> **Hedef Kitle:** **Dev A (İmran)** ve **Dev B (Arkadaşı)** — İkisi de Windows PC ve ayrı Antigravity (Gemini Pro) hesaplarıyla çalışan, iPadOS-öncelikli (gelecekte Android'e hazır) ultra düşük gecikmeli not uygulaması geliştirme ekibi.
+> **Hedef Kitle:** **Dev A (İmran — `@imran`)** ve **Dev B (Süleyman — `@suleyman`)** — İkisi de Windows PC ve ayrı Antigravity (Gemini Pro) hesaplarıyla çalışan, iPadOS-öncelikli (gelecekte Android'e hazır) ultra düşük gecikmeli not uygulaması geliştirme ekibi.
 >
 > **Temel Gerçek:** Projenin **~%78'i saf Rust** (`crates/*`) olarak kendi Windows PC'lerinizde sıfır Apple bağımlılığıyla derlenir, test edilir ve `ink-sandbox` penceresinde canlı çizilir. Kalan **~%22'lik ince Swift 6 / Metal 3 / Apple API kabuğu** (`apple/*`) için GitHub Actions `macos-15`, günlük bulut Mac (Scaleway) veya ortak 1 adet ikinci el Mac mini M1/M2 (16 GB) kullanılır.
 
@@ -8,7 +8,7 @@
 
 ## 1. Birinci Gün (Day-1) Windows PC Kurulumu (Her İki Bilgisayarda)
 
-Aşağıdaki kurulumu hem **Dev A (İmran)** hem **Dev B (Arkadaşı)** kendi Windows 10/11 bilgisayarında bir kez yapar (~15 dakika).
+Aşağıdaki kurulumu hem **Dev A (İmran)** hem **Dev B (Süleyman)** kendi Windows 10/11 bilgisayarında bir kez yapar (~15 dakika).
 
 ### 1.1 Gerekli Araçların Kurulumu (PowerShell)
 
@@ -54,7 +54,7 @@ gh --version
 gh auth login
 
 # Git kullanıcı imzası (kendi adınız ve GitHub e-postanız)
-git config --global user.name "Imran"            # Dev B kendi adını yazar
+git config --global user.name "Imran"            # Süleyman kendi bilgisayarında "Suleyman" yazar
 git config --global user.email "email@ornek.com"
 git config --global pull.rebase true
 git config --global core.autocrlf input          # CRLF/LF satır sonu çakışmalarını önler!
@@ -84,8 +84,42 @@ Beklenen çıktı: Tüm 11 crate'in birim testleri geçer ve `ink-sandbox` Day-1
    - [`AGENTS.md`](../../AGENTS.md) — Ortak proje anayasası (temiz-oda, gecikme/boyut sınırları, PR ve el değiştirme disiplini).
    - [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md) — Her zaman açık mimari kalkanlar (`< 8.33 ms`, sıcak yolda sıfır `UniFFI`/JSON, `< 45 MB`, 16 KB ELF).
    - [`.agents/rules/ownership.md`](../../.agents/rules/ownership.md) — Çakışmasız dizin ve görev sahipliği haritası.
-   - `.agents/skills/` — `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `pr-review`.
-3. Her görevden önce kendi playbook dosyanızdan ([`DEV_A_IMRAN_PLAYBOOK.md`](DEV_A_IMRAN_PLAYBOOK.md) veya [`DEV_B_FRIEND_PLAYBOOK.md`](DEV_B_FRIEND_PLAYBOOK.md)) ilgili `T-XXX` başlangıç promptunu kopyalayıp Antigravity'ye yapıştırın.
+   - `.agents/skills/` — `swarm-task-execution`, `swarm-handoff-sync`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `pr-review`.
+3. Her görevden önce kendi playbook dosyanızdan ([`DEV_A_IMRAN_PLAYBOOK.md`](DEV_A_IMRAN_PLAYBOOK.md) veya [`DEV_B_SULEYMAN_PLAYBOOK.md`](DEV_B_SULEYMAN_PLAYBOOK.md)) ilgili `T-XXX` `/swarm` başlangıç promptunu (veya en üstteki Tek Tık Günlük Başlangıç Komutunu) kopyalayıp Antigravity'ye yapıştırın.
+
+### 1.5 Süleyman'ın Windows PC'sinde `gh` CLI Kurulumu & Otomatik `/swarm` `handoff-releaser` PR İş Akışı
+
+Süleyman'ın (`@suleyman`) Antigravity `/swarm` ajanları görev sonunda PR'ı tamamen otomatik açabilsin ve İmran'ın (`@imran`) PR'larını tek tıkla inceleyip merge edebilsin diye **GitHub CLI (`gh`)** kurulu ve oturum açmış olmalıdır:
+
+```powershell
+# 1. GitHub CLI kurulumu (PowerShell)
+winget install GitHub.cli
+
+# 2. Yeni bir PowerShell penceresi açın ve GitHub hesabıyla giriş yapın
+#    Seçimler: GitHub.com -> HTTPS -> Yes (Git credentials) -> Login with a web browser
+gh auth login
+
+# 3. Süleyman için Git imzasını ve oturumu doğrulayın
+git config --global user.name "Suleyman"
+git config --global user.email "<suleyman-github-eposta>"
+gh auth status
+```
+
+#### Tam Otomatik `/swarm` `handoff-releaser` Akışı Nasıl Çalışır?
+
+Süleyman yalnızca `git pull` yapıp [`DEV_B_SULEYMAN_PLAYBOOK.md`](DEV_B_SULEYMAN_PLAYBOOK.md) içindeki **Tek Tık Günlük Başlangıç Komutunu** veya ilgili **`T-XXX` `/swarm` promptunu** Antigravity'ye yapıştırır; gerisini **`gemini-4-neon-high`** alt ajanları sırayla halleder:
+
+1. **Günlük Senkron & Karşı PR İncelemesi (`pr-reviewer`):** `git checkout main; git pull --rebase origin main` ve `gh pr list --state open` çalışır. İmran'ın (`@imran`) açık bir PR'ı varsa `pr-reviewer` (`.agents/skills/pr-review/SKILL.md`) diff'i `docs/CONTRACTS.md` ve `.agents/rules/ownership.md` açısından denetler; uygunsa `gh pr review --approve` + `gh pr merge --squash --delete-branch` ile birleştirir.
+2. **Sıfır Çakışmalı Paralel Geliştirme (`*-dev`):** Koordinatör (`.agents/skills/swarm-task-execution/SKILL.md`) görevi `feat/suleyman-TXXX` dalında 2–3 münhasır uygulama ajanına böler (her biri `.agents/skills/test-driven-development/SKILL.md` ve hata durumunda `.agents/skills/systematic-debugging/SKILL.md` yükler).
+3. **Bağımsız Kod Doğrulama (`code-verifier`):** Tüm uygulama ajanları bitince `code-verifier` (`.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`) hata, uç durum, sözleşme uyumu, `cargo clippy -- -D warnings` ve `cargo test` / `proptest` kanıtını denetler.
+4. **Tam Otomatik Kapanış & PR (`handoff-releaser`):** `code-verifier` onay verdiği anda `handoff-releaser` (`.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`):
+   - Son test kapılarını çalıştırır,
+   - `docs/TASKBOARD.md` içinde yalnızca ilgili `T-XXX` satırını `In Review` yapar,
+   - `docs/HANDOFF_LOG.md` en üstüne **İmran'ın ajanı (`@imran`)** için ayrıntılı devir kaydı (değişen dosyalar, hazır fonksiyonlar & çağrı örnekleri, açılan sıradaki görevler) yazar,
+   - `feat/suleyman-TXXX` dalında `git commit` + `git push -u origin feat/suleyman-TXXX` yapar,
+   - `gh pr create --base main --head feat/suleyman-TXXX ...` ile GitHub PR'ını otomatik açar!
+
+> **Özet:** Süleyman'ın elle `TASKBOARD.md` veya `HANDOFF_LOG.md` düzenlemesine, commit mesajı yazmasına ya da tarayıcıdan PR açmasına gerek kalmaz — ertesi gün İmran'ın `/swarm` `pr-reviewer` ajanı PR'ı otomatik bulur, inceler ve merge eder!
 
 ---
 
@@ -95,7 +129,7 @@ Projede iki adet üretim-kalitesi GitHub Actions iş akışı ilk günden hazır
 
 ```mermaid
 flowchart LR
-    A["Windows PC (Dev A / Dev B)<br/>git push feat/..."] --> B["GitHub Pull Request"]
+    A["Windows PC (İmran / Süleyman)<br/>git push feat/..."] --> B["GitHub Pull Request"]
     B --> C["rust-ci.yml<br/>(ubuntu-latest + windows-latest)"]
     C --> C1["cargo fmt --check"]
     C --> C2["cargo clippy -D warnings"]
@@ -134,7 +168,7 @@ Dosya: [`.github/workflows/ios-xcframework.yml`](../../.github/workflows/ios-xcf
 
 ### 2.3 Otomatik TestFlight Yüklemesi İçin GitHub Secrets (Sprint 4'te Eklenir)
 
-Gerçek iPad'lerinize kablosuz TestFlight kurulumu yapmak istediğinizde (Apple Developer Program `$99/yıl`, iki arkadaş bölüşür: `$49,5/yıl`), GitHub Repo → **Settings → Secrets and variables → Actions** altına şu 5 gizli anahtarı ekleyin (ASLA repoya yazmayın!):
+Gerçek iPad'lerinize kablosuz TestFlight kurulumu yapmak istediğinizde (Apple Developer Program `$99/yıl`, İmran ve Süleyman bölüşür: `$49,5/yıl`), GitHub Repo → **Settings → Secrets and variables → Actions** altına şu 5 gizli anahtarı ekleyin (ASLA repoya yazmayın!):
 
 | Secret Adı | Açıklama |
 |---|---|
@@ -144,7 +178,7 @@ Gerçek iPad'lerinize kablosuz TestFlight kurulumu yapmak istediğinizde (Apple 
 | `APP_STORE_CONNECT_API_KEY_BASE64` | App Store Connect `.p8` API anahtarı (Base64) |
 | `APP_STORE_CONNECT_KEY_ID` & `ISSUER_ID` | App Store Connect Key ID ve Issuer UUID |
 
-`v0.1.0-beta.1` gibi bir git etiketi (`git tag v0.1.0-beta.1 && git push --tags`) attığınızda `xcodebuild archive` → `xcodebuild -exportArchive` → `xcrun altool --upload-app` (veya `xcrun notarytool` / App Store Connect API) ile ~8 dakika içinde iki arkadaşın iPad'ine TestFlight bildirimi düşer.
+`v0.1.0-beta.1` gibi bir git etiketi (`git tag v0.1.0-beta.1 && git push --tags`) attığınızda `xcodebuild archive` → `xcodebuild -exportArchive` → `xcrun altool --upload-app` (veya `xcrun notarytool` / App Store Connect API) ile ~8 dakika içinde hem İmran'ın hem Süleyman'ın iPad'ine TestFlight bildirimi düşer.
 
 ---
 
@@ -158,7 +192,7 @@ GitHub Actions `macos-15` harika bir otomatik derleyicidir ancak **canlı Xcode 
 - **İlk Swift/Metal hafta sonu sprinti (Sprint 4 başında):** **Scaleway Mac mini M2 (16 GB)** kiralayın (`~€0,17/saat`, Apple 24 saat kuralıyla 1 tam gün `~€4,08`). VNC/SSH üzerinden Xcode + Simulator ile `T-013`..`T-016` kurulumunu bitirip sunucuyu kapatın.
 
 ### Aşama 2 (Sprint 4–6+, Ürün Ciddileşince — En Ucuz & En Hızlı ★)
-İki arkadaş kişi başı **~$175–$250** koyarak **1 adet ikinci el Mac mini M1 veya M2 (mutlaka 16 GB RAM!)** alın. Birinizin evinde 7/24 açık kalsın (boşta yalnızca ~6W elektrik).
+İmran ve Süleyman kişi başı **~$175–$250** koyarak **1 adet ikinci el Mac mini M1 veya M2 (mutlaka 16 GB RAM!)** alın. Birinizin evinde 7/24 açık kalsın (boşta yalnızca ~6W elektrik).
 
 #### Ortak Mac mini'ye İki Windows PC'den Güvenli Bağlantı (Tailscale + RustDesk + SSH)
 
@@ -182,7 +216,7 @@ GitHub Actions `macos-15` harika bir otomatik derleyicidir ancak **canlı Xcode 
 
 ---
 
-## 4. İki Arkadaş + İki AI İçin Sıfır-Çakışma Günlük Koordinasyon Protokolü
+## 4. İmran + Süleyman + İki `/swarm` AI İçin Sıfır-Çakışma Günlük Koordinasyon Protokolü
 
 İki geliştirici ve iki Antigravity ajanı aynı repoda çalışırken merge çakışması yaşamamanın sırrı **katı dizin sınırları + küçük PR'lar + yazılı el değiştirme (`HANDOFF_LOG.md`)** disiplinidir.
 
@@ -194,22 +228,24 @@ git checkout main
 git pull --rebase origin main
 
 # 2. Göreve özel dal aç (isimlendirme ZORUNLU!)
-# Dev A: feat/imran-T002    |    Dev B: feat/friend-T024
+# Dev A (İmran): feat/imran-T002    |    Dev B (Süleyman): feat/suleyman-T024
 git checkout -b feat/imran-T002
 
-# 3. Antigravity ile TDD uygula, testleri ve clippy'yi yerelde geçir
+# 3. Antigravity /swarm ile TDD + code-verifier + handoff-releaser çalıştır
+#    (Manuel çalıştırmak istersen yerelde şu 3 komutu doğrula:)
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 4. TASKBOARD.md durumunu güncelle + HANDOFF_LOG.md'ye kısa kayıt ekle, commit at
+# 4. TASKBOARD.md durumunu güncelle + HANDOFF_LOG.md'ye kayıt ekle, commit at
+#    (Not: /swarm handoff-releaser 4. ve 5. adımları otomatik yapar!)
 git status
 git add -A
 git commit -m "feat(ink-math): T-002 implement 3-channel smoothing and sample merge"
 
-# 5. Push et ve PR aç (diğer arkadaşın AI'ı inceleyecek)
+# 5. Push et ve PR aç (karşı geliştiricinin AI'ı inceleyecek)
 git push -u origin feat/imran-T002
-gh pr create --fill --reviewer <diger-arkadas-github-kullanici>
+gh pr create --fill --reviewer <imran-veya-suleyman-github-kullanici>
 ```
 
 > **Altın Merge Kuralı:** `main` dalına doğrudan `git push` YASAKTIR. GitHub Branch Protection ayarında `rust-ci.yml` yeşil olmadan ve karşı tarafın PR onayı gelmeden merge kilitli olmalıdır. Merge yöntemi olarak her zaman **Squash and merge** seçin (temiz tek commit geçmişi).
@@ -225,7 +261,7 @@ gh pr create --fill --reviewer <diger-arkadas-github-kullanici>
 
 ### 4.3 AI'dan AI'a PR İnceleme (Cross-Review) Kopyala-Yapıştır Promptu
 
-Arkadaşın bir PR açtığında kendi Antigravity ajanına şunu yapıştır (ör. PR #14 için):
+İmran (`@imran`) veya Süleyman (`@suleyman`) bir PR açtığında karşı taraf kendi Antigravity ajanına bunu yapıştırabilir (veya kendi playbook'undaki Tek Tık Günlük Başlangıç `/swarm` komutunu çalıştırarak otomatik inceletebilir — ör. PR #14 için):
 
 ```text
 GitHub PR #14'ü incele (`gh pr diff 14` ile değişiklikleri çek).
@@ -240,8 +276,8 @@ Sonuç olarak ONAY (Approve) veya DÜZELTME İSTE (Request Changes) kararı + ko
 
 ### 4.4 Günlük 5 Dakikalık Senkronizasyon Ritmi
 
-- **Güne başlarken:** `git pull --rebase origin main` → `docs/HANDOFF_LOG.md`'nin son 3 girdisini oku → `docs/TASKBOARD.md`'den sıradaki bağımlılığı açılmış görevini al.
-- **Gün ortası / PR açılınca:** Arkadaşına mesaj at: *"PR #14 (`T-002`) hazır, AI review atabilirsin."*
+- **Güne başlarken:** Kendi playbook'undaki (`DEV_A_IMRAN_PLAYBOOK.md` veya `DEV_B_SULEYMAN_PLAYBOOK.md`) **Tek Tık Günlük Başlangıç `/swarm` Komutunu** yapıştır (`git pull --rebase origin main` → açık PR incele/merge et → `docs/HANDOFF_LOG.md` oku → sıradaki görevi başlat).
+- **Gün ortası / PR açılınca:** `handoff-releaser` PR'ı açtıktan sonra karşı tarafa (İmran ↔ Süleyman) kısa mesaj at: *"PR #14 (`T-024`) hazır, günlük `/swarm` ile inceleyip merge edebilirsin."*
 - **Günü kapatırken:** Yarım kalan iş varsa WIP dalına push et (`git push`), `main`'i asla kırık bırakma.
 
 ---

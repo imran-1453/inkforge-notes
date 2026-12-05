@@ -1,6 +1,6 @@
 //! Hybrid Logical Clock (HLC) + OR-Set CRDT engine with causal per-user collaborative Undo/Redo.
 //!
-//! Owned by Dev B (Friend). See `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-033`).
+//! Owned by Dev B (Süleyman). See `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-033`).
 
 use ink_contracts::HlcTimestamp;
 

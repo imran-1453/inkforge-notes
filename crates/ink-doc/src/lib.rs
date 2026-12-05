@@ -1,6 +1,6 @@
 //! Clean-room `.lnote` (`packageV2`) document container, compact binary stroke codec & Undo/Redo.
 //!
-//! Owned by Dev B (Friend). See `docs/specs/05_document_format_storage_and_undo.md` (`T-024`..`T-026`).
+//! Owned by Dev B (Süleyman). See `docs/specs/05_document_format_storage_and_undo.md` (`T-024`..`T-026`).
 
 use serde::{Deserialize, Serialize};
 

@@ -1,6 +1,6 @@
 //! Unified `CloudStorageAdapter` (CloudKit/WebDAV/Drive/OneDrive), Zstd chunk delta sync & collab.
 //!
-//! Owned by Dev B (Friend). See `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-034`..`T-036`).
+//! Owned by Dev B (Süleyman). See `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-034`..`T-036`).
 
 use sha2::{Digest, Sha256};
 

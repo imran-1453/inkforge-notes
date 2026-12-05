@@ -1,8 +1,8 @@
 # InkForge Notes — Ana Görev Tahtası (`TASKBOARD.md`)
 
 > **Kanonik Görev Numaralandırması:** `T-001` .. `T-042` (**42 görev**)  
-> **Sahiplik Bölümü:** **Dev A (Imran):** `T-001`..`T-023` (23 görev) • **Dev B (Friend):** `T-024`..`T-042` (19 görev)  
-> **Kural:** Her PR yalnızca kendi `T-XXX` satırını günceller (`Todo` -> `In Progress` -> `In Review` -> `Done`) ve eşzamanlı olarak [`docs/HANDOFF_LOG.md`](./HANDOFF_LOG.md) dosyasının en üstüne devir kaydı ekler.
+> **Sahiplik Bölümü:** **Dev A (İmran / `@imran`):** `T-001`..`T-023` (23 görev) • **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` (19 görev)  
+> **Kural:** Her `/swarm` görevi sonunda adanmış **`handoff-releaser`** ajanı (model: `gemini-4-neon-high`, beceri: `.agents/skills/swarm-handoff-sync/SKILL.md`) yalnızca kendi `T-XXX` satırını günceller (`Todo` -> `In Progress` -> `In Review` -> `Done`), [`docs/HANDOFF_LOG.md`](./HANDOFF_LOG.md) dosyasının en üstüne devir kaydı ekler ve `gh pr create` ile PR açar.
 
 ---
 
@@ -10,13 +10,13 @@
 
 | Geliştirici | Görev Aralığı | Toplam | Done | In Review | In Progress | Todo | Playbook |
 |---|---|---:|---:|---:|---:|---:|---|
-| **Dev A (Imran)** | `T-001`..`T-023` | `23` | `0` | `0` | `0` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
-| **Dev B (Friend)** | `T-024`..`T-042` | `19` | `0` | `0` | `0` | `19` | [`DEV_B_FRIEND_PLAYBOOK.md`](./playbooks/DEV_B_FRIEND_PLAYBOOK.md) |
+| **Dev A (İmran)** | `T-001`..`T-023` | `23` | `0` | `0` | `0` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
+| **Dev B (Süleyman)** | `T-024`..`T-042` | `19` | `0` | `0` | `0` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
 | **TOPLAM** | **`T-001`..`T-042`** | **`42`** | **`0`** | **`0`** | **`0`** | **`42`** | [`CI_AND_WINDOWS_TO_IPAD_GUIDE.md`](./playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) |
 
 ---
 
-## 2. Dev A (Imran) Görevleri — `T-001`..`T-023` (Mürekkep Matematiği, Fırçalar, Silgi, FFI, Metal 3 & iPad UI)
+## 2. Dev A (İmran) Görevleri — `T-001`..`T-023` (Mürekkep Matematiği, Fırçalar, Silgi, FFI, Metal 3 & iPad UI)
 
 ### Spec 01 — Mürekkep Matematiği ve Sinyal İşleme ([`01_ink_math_signal_processing.md`](./specs/01_ink_math_signal_processing.md))
 
@@ -63,7 +63,7 @@
 
 ---
 
-## 3. Dev B (Friend) Görevleri — `T-024`..`T-042` (Belge Formatı, Depolama, PDF/Office, Dışa Aktarım, CRDT, Bulut, Ses, OCR, AI & Çalışma)
+## 3. Dev B (Süleyman) Görevleri — `T-024`..`T-042` (Belge Formatı, Depolama, PDF/Office, Dışa Aktarım, CRDT, Bulut, Ses, OCR, AI & Çalışma)
 
 ### Spec 05 — Belge Formatı, Depolama, Undo/Redo, Şablon & Kasa ([`05_document_format_storage_and_undo.md`](./specs/05_document_format_storage_and_undo.md))
 

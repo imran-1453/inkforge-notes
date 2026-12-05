@@ -1,6 +1,6 @@
 //! Student study ecosystem: FSRS-5 spaced repetition, Anki `.apkg`, Feynman mode, OCR line prep & CAS.
 //!
-//! Owned by Dev B (Friend). See `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-039`, `T-041`, `T-042`).
+//! Owned by Dev B (Süleyman). See `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-039`, `T-041`, `T-042`).
 
 /// Learning states for an FSRS-5 spaced-repetition flashcard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

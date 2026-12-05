@@ -1,11 +1,13 @@
 ---
 name: systematic-debugging
-description: Evidence-driven 4-phase root-cause debugging for inkforge-notes (Rust math/geometry/FFI, Metal 3 shaders, CRDT sync, and storage). Use whenever a test fails, numeric output drifts, i_overlay clips incorrectly, FFI crashes, or latency spikes occur — never patch symptoms blindly.
+description: Evidence-driven 4-phase root-cause debugging for /swarm impl-* and code-verifier workers (gemini-4-neon-high) in inkforge-notes (Rust math/geometry/FFI, Metal 3 shaders, CRDT sync, and storage). Use whenever a test fails, numeric output drifts, i_overlay clips incorrectly, FFI crashes, or latency spikes occur.
 ---
 
 # Systematic Debugging (`inkforge-notes`)
 
-> **Demir Kural:** Kök neden somut kanıtla kanıtlanmadan **tek satır düzeltme kodu yazma**. Tahminle yama yapmak zaman ve Gemini Pro kotası yakar, üstelik `ink-math` / `i_overlay` / `ink-crdt` içinde sessiz regresyon üretir.
+> **`/swarm` Rolü & Model:** Herhangi bir test başarısızlığında, sayısal sapmada, `i_overlay` köşe bozulmasında veya FFI/CRDT hatasında **`impl-*` uygulama ajanları** (ve kök neden teşhisinde **`code-verifier`**) bu beceriyi **`gemini-4-neon-high`** üzerinde zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md).
+>
+> **Demir Kural:** Kök neden somut kanıtla kanıtlanmadan **tek satır düzeltme kodu yazma**. Tahminle yama yapmak zaman ve kota yakar, üstelik `ink-math` / `i_overlay` / `ink-crdt` içinde sessiz regresyon üretir.
 
 ## 4 Aşamalı Protokol
 
@@ -32,4 +34,4 @@ description: Evidence-driven 4-phase root-cause debugging for inkforge-notes (Ru
 - **Sıcak Yol / Geometri:** `NaN`/`Inf`, sıfır uzunluklu segment (`ds == 0`), `dt == 0`, sabit kalem (`mergeTimeLimit = 100 ms`), `splitAngle = 45°` ve boş poligon (`i_overlay`) uç durumlarını kontrol et.
 - **C-ABI / FFI:** `std::mem::size_of` / `align_of` sabit testlerini ve `catch_unwind` + `null`/`cap=0` güvenlik testlerini çalıştır.
 - **CRDT / Depolama:** Deterministik seed ile `proptest` (yeniden sıralama + kopya paket + çevrimdışı ayrılma) koş.
-- Bitirmeden önce `verification-before-completion` becerisini çalıştır.
+- Düzeltme yeşil olduğunda `@code-verifier [ready]` ile yeniden denetime gönder; `code-verifier` ve `handoff-releaser` sırasıyla [`verification-before-completion`](../verification-before-completion/SKILL.md) ve [`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md) kapılarından geçirir.

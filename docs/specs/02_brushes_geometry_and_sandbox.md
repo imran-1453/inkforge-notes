@@ -823,7 +823,7 @@ pub fn point_in_polygon_even_odd(pt: [f32; 2], poly: &[[f32; 2]]) -> bool;
 ## `T-012`: Windows Canlı Çizim & A/B Laboratuvarı (`crates/ink-sandbox/` — `egui` / `winit`)
 
 ### 1. Görev Özeti & Kapsam
-- **Ne Yapılıyor:** Hem **Dev A (Imran)** hem **Dev B (Friend)** Windows bilgisayarlarda çalıştığı için, fiziksel Mac veya iPad'e ihtiyaç duymadan tüm `ink-math`, `ink-brushes` ve `ink-eraser` hattını gerçek zamanlı olarak test edip görselleştirecek masaüstü geliştirici tezgâhını (`crates/ink-sandbox/`, **`eframe` / `egui` / `winit`**) kurmak!
+- **Ne Yapılıyor:** Hem **Dev A (İmran / `@imran`)** hem **Dev B (Süleyman / `@suleyman`)** Windows bilgisayarlarda çalıştığı için, fiziksel Mac veya iPad'e ihtiyaç duymadan tüm `ink-math`, `ink-brushes` ve `ink-eraser` hattını gerçek zamanlı olarak test edip görselleştirecek masaüstü geliştirici tezgâhını (`crates/ink-sandbox/`, **`eframe` / `egui` / `winit`**) kurmak!
   - **Canlı Çizim Tuvali:** Windows fare, dokunmatik ekran veya Wacom/Surface kalem (varsa basınç/eğim, yoksa fare hız-kuvvet sentezi) ile anında çizim + tekerlek yakınlaştırma (`0.25× .. 8.0×`) + sağ tık/boşluk tuşuyla kaydırma.
   - **240 Hz CSV/JSON Vuruş Tekrar Oynatıcı (`ReplayController`):** `T-006` fikstürlerini veya gerçek iPad kayıtlarını `1.0×`, `0.25×` ağır çekim veya tek-örnek (`step +1 / -1`) modunda canlı oynatma; gecikmeli `ForceUpdate` olaylarını gerçek zamanlı enjekte etme.
   - **Açılıp Kapatılabilir Hata Ayıklama Katmanları (Debug Overlays):**

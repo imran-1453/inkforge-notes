@@ -2,7 +2,7 @@
 
 > **Durum:** Onaylı Temiz-Oda (*Clean-Room*) Referans Mimarisi (v1.0)  
 > **Hedef Platform:** iPadOS 18+ Birincil (Apple Silicon M1–M4 / A-serisi, ProMotion 120 Hz, Apple Pencil 240 Hz) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
-> **Geliştirici Ekibi:** 2 Arkadaş (**Dev A: Imran** & **Dev B: Friend**) — Her ikisi de **Windows PC + Antigravity (Gemini Pro)**  
+> **Geliştirici Ekibi:** **Dev A (İmran / `@imran`)** & **Dev B (Süleyman / `@suleyman`)** — Her ikisi de **Windows PC + Antigravity (`/swarm` + `gemini-4-neon-high`)**  
 > **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`AGENTS.md`](../AGENTS.md)
 
 ---
@@ -153,13 +153,13 @@ sequenceDiagram
 
 ## 4. Çift Windows PC → Gerçek iPad Geliştirme & Derleme Stratejisi
 
-Her iki geliştirici (**Imran** ve **Friend**) Windows PC kullanmaktadır. Apple'ın teknik gereksinimi gereği `UIKit`, `Metal`, `PDFKit` ve `Xcode` yalnızca macOS üzerinde derlenir. Bu kısıt, mimariyi zayıflatmak yerine **modüler ayrımı zorunlu kılarak avantaja dönüştürülür**:
+Her iki geliştirici (**İmran / `@imran`** ve **Süleyman / `@suleyman`**) Windows PC kullanmaktadır. Apple'ın teknik gereksinimi gereği `UIKit`, `Metal`, `PDFKit` ve `Xcode` yalnızca macOS üzerinde derlenir. Bu kısıt, mimariyi zayıflatmak yerine **modüler ayrımı zorunlu kılarak avantaja dönüştürülür**:
 
 ```mermaid
 flowchart LR
     subgraph WIN["2× Windows PC (%75-80 Günlük Geliştirme)"]
-        A["Dev A: Imran (Windows + Antigravity)\nink-math, ink-brushes, ink-eraser, ink-ffi, ink-sandbox"]
-        B["Dev B: Friend (Windows + Antigravity)\nink-doc, ink-storage, ink-crdt, ink-sync, ink-study"]
+        A["Dev A: İmran (Windows + Antigravity /swarm)\nink-math, ink-brushes, ink-eraser, ink-ffi, ink-sandbox"]
+        B["Dev B: Süleyman (Windows + Antigravity /swarm)\nink-doc, ink-storage, ink-crdt, ink-sync, ink-study"]
         LAB["cargo run -p ink-sandbox\n1.5 sn'de Windows Canlı Tuval & 240 Hz CSV Replay"]
         A --> LAB
     end
@@ -229,7 +229,7 @@ flowchart LR
 
 ## 7. Altı Sprintlik Teslimat Planı Özeti
 
-| Sprint | Odak | Dev A (Imran) | Dev B (Friend) | Çıkış Kapısı (Exit Gate) |
+| Sprint | Odak | Dev A (İmran) | Dev B (Süleyman) | Çıkış Kapısı (Exit Gate) |
 |---|---|---|---|---|
 | **Sprint 1** | Çekirdek Sözleşme & Matematik + `.lnote` Temeli | `T-001`..`T-006` | `T-024`..`T-026` | `ink-math` `< 60 µs/sample` + `.lnote` codec `%40+` tasarruf + Undo `100%` test |
 | **Sprint 2** | Fırçalar, Poligon Silgi, `ink-sandbox` + SQLite/Şablon/Kasa | `T-007`..`T-012` | `T-027`..`T-028` | Windows'ta canlı `ink-sandbox` + `i_overlay` silgi + FTS5/Argon2id kasa |

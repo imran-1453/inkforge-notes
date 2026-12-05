@@ -1,6 +1,6 @@
 # Spesifikasyon 07 — CRDT Senkronizasyon, Çoklu Bulut, Sürüm Geçmişi, Gerçek Zamanlı İşbirliği ve LAN Aktarımı (`T-033`..`T-036`)
 
-> **Sahip:** Dev B (Arkadaş — Storage, Sync, Collaboration, AI & Study Lead)  
+> **Sahip:** Dev B (Süleyman / `@suleyman` — Storage, Sync, Collaboration, AI & Study Lead)  
 > **Kapsam:** `T-033`, `T-034`, `T-035`, `T-036`  
 > **Hedef Modüller:** `crates/ink-crdt/`, `crates/ink-sync/`, `apple/InkForgeApp/Workspace/Sync/`, `apple/InkForgeApp/Collab/`, `apple/InkForgeApp/TransferViaHTTP/`  
 > **Üst Sözleşmeler:** [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [CONTRACTS.md](../CONTRACTS.md) · [TASKBOARD.md](../TASKBOARD.md) · [05_document_format_storage_and_undo.md](05_document_format_storage_and_undo.md)  

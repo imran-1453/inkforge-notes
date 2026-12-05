@@ -2,7 +2,7 @@
 
 > **120 Hz ProMotion / 240 Hz Apple Pencil, Sıfır-Kopya Rust Çekirdek + İnce Swift 6 / Metal 3 Kabuk, Android-Hazır, %100 Clean-Room Dijital Not Uygulaması**
 
-`inkforge-notes`, **iki arkadaşın (Dev A: Imran & Dev B: Friend)** her ikisi de **Windows PC** ve **Antigravity (Gemini Pro)** kullanarak geliştirdiği; iPadOS-öncelikli, sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
+`inkforge-notes`, **Dev A (İmran / `@imran`) ve Dev B (Süleyman / `@suleyman`)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm` + `gemini-4-neon-high`)** kullanarak geliştirilen; iPadOS-öncelikli, sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
 
 ---
 
@@ -27,8 +27,8 @@ Proje, iki büyük endüstriyel referans sınıfının (yüksek frekanslı 240 H
 ```mermaid
 flowchart TB
     subgraph DEV_ENV["Geliştirme Ortamı (2× Windows PC + GitHub + macOS CI / Ortak Mac mini)"]
-        DEV_A["Dev A: Imran (Windows + Antigravity)\nT-001..T-023: ink-math, brushes, eraser, ffi, sandbox, Metal 3, iPad UI"]
-        DEV_B["Dev B: Friend (Windows + Antigravity)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
+        DEV_A["Dev A: İmran (@imran • Windows + Antigravity /swarm)\nT-001..T-023: ink-math, brushes, eraser, ffi, sandbox, Metal 3, iPad UI"]
+        DEV_B["Dev B: Süleyman (@suleyman • Windows + Antigravity /swarm)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
         CI["GitHub Actions (windows-latest + ubuntu-latest + macos-15)\nRust CI + InkCore.xcframework + TestFlight"]
         DEV_A --> CI
         DEV_B --> CI
@@ -66,7 +66,7 @@ flowchart TB
 
 ## 3. Windows'ta 5 Dakikada Hızlı Başlangıç (Quickstart)
 
-Hem **Imran (Dev A)** hem **Friend (Dev B)** projenin `%75–80`'ini doğrudan kendi Windows PC'lerinde derleyip canlı görerek geliştirir:
+Hem **İmran (Dev A / `@imran`)** hem **Süleyman (Dev B / `@suleyman`)** projenin `%75–80`'ini doğrudan kendi Windows PC'lerinde derleyip canlı görerek geliştirir:
 
 ### Ön Koşullar (Windows 10/11)
 1. **Visual Studio Build Tools** ("Desktop development with C++" iş yükü — MSVC bağlayıcısı için)
@@ -99,30 +99,45 @@ cargo run -p ink-sandbox
 
 ---
 
-## 4. İki Arkadaş ve İki Antigravity AI Nasıl Çakışmadan Senkronize Çalışır?
+## 4. İmran (`@imran`) ve Süleyman (`@suleyman`) `/swarm` İle Nasıl Sıfır Çakışmayla Çalışır?
 
-Bu depo, iki bağımsız **Antigravity (Gemini Pro)** oturumunun **sıfır merge çakışmasıyla** haftalarca paralel çalışması için özel bir yönetişim katmanıyla kurulmuştur:
+Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm` + `gemini-4-neon-high`)** oturumlarının **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
 
-1. **Tek Anayasa (`AGENTS.md`):** Her iki arkadaşın Antigravity oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
+1. **Tek Anayasa (`AGENTS.md`):** Her iki geliştiricinin Antigravity oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
 2. **Sıfır Çakışmalı Sahiplik Haritası (`.agents/rules/ownership.md`):**
-   - **Dev A (Imran):** `T-001`..`T-023` (Mürekkep fiziği, fırçalar, poligon silgi, `ink-sandbox`, C-ABI, Metal 3, iPad dokunma & çoklu pencere).
-   - **Dev B (Friend):** `T-024`..`T-042` (`.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
-   - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca **her iki geliştiricinin PR onayıyla** değiştirilir.
-3. **Canlı Görev Tahtası & Devir Günlüğü:** Her tamamlanan PR, [docs/TASKBOARD.md](docs/TASKBOARD.md) durumunu ve [docs/HANDOFF_LOG.md](docs/HANDOFF_LOG.md) devir kaydını güncelleyerek diğer arkadaşın AI'ına kesin bağlam aktarır.
-4. **4 Yalın Antigravity Becerisi (`.agents/skills/`):** Gemini Pro kotasını verimli kullanmak için şişkin şablonlar yerine yalnızca 4 yüksek etkili beceri (`systematic-debugging`, `test-driven-development`, `verification-before-completion`, `pr-review`) kuruludur.
-5. **Kopyala-Yapıştır Görev Promptları:** Her görev (`T-001`..`T-042`) için hazır başlangıç promptları `docs/playbooks/` altındadır — tek yapmanız gereken ilgili görevin promptunu Antigravity sohbetine yapıştırmaktır!
+   - **Dev A (İmran / `@imran`):** `T-001`..`T-023` (`feat/imran-TXXX` — mürekkep fiziği, fırçalar, poligon silgi, `ink-sandbox`, C-ABI, Metal 3, iPad dokunma & çoklu pencere).
+   - **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` (`feat/suleyman-TXXX` — `.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
+   - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca **hem İmran hem Süleyman'ın PR onayıyla** değiştirilir.
+3. **Her Görevde 3 Katmanlı `/swarm` + `gemini-4-neon-high` Motoru:**
+   - Tüm görevler (`T-001`..`T-042`) **`gemini-4-neon-high` (Gemini 4 Neon (High))** modeline sabitlenmiş **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
+   - `code-verifier` 0 kusur onayladığında `handoff-releaser` otomatik olarak final testleri koşar, [docs/TASKBOARD.md](docs/TASKBOARD.md) ve [docs/HANDOFF_LOG.md](docs/HANDOFF_LOG.md) dosyalarını günceller, dalı push eder ve `gh pr create` ile PR açar.
+4. **Tek Tık Oturum Başı Senkronizasyonu:** İmran veya Süleyman PC'ye oturduğunda `git pull` yapıp kendi playbook'undaki tek satırlık `/swarm` komutunu yapıştırır; `pr-reviewer` açık takım arkadaşı PR'ını denetleyip birleştirir ve hemen sıradaki görev başlar!
+
+### 6 Zorunlu Antigravity Becerisi (`.agents/skills/` — Beceri Yönlendirme Tablosu)
+> **Model Politikası:** Aşağıdaki tüm roller istisnasız **`gemini-4-neon-high` (Gemini 4 Neon (High))** üzerinde çalıştırılır.
+
+| Beceri | Dosya | Hangi `/swarm` Rolü Kullanır? | Ne Zaman Zorunlu? |
+|---|---|---|---|
+| **Swarm Task Execution** | [swarm-task-execution/SKILL.md](.agents/skills/swarm-task-execution/SKILL.md) | `Coordinator` | Her `T-001`..`T-042` görevini 3 katmanlı `/swarm` düzeniyle başlatırken |
+| **Swarm Handoff & Sync** | [swarm-handoff-sync/SKILL.md](.agents/skills/swarm-handoff-sync/SKILL.md) | `handoff-releaser`, `Coordinator` | Görev sonu otomatik test/TASKBOARD/HANDOFF/PR (`gh pr create`) ve oturum başı `git pull` + PR inceleme/merge akışında |
+| **Test-Driven Development** | [test-driven-development/SKILL.md](.agents/skills/test-driven-development/SKILL.md) | `impl-*` | Her yeni Rust/Swift algoritma, codec, silgi veya CRDT kuralında (Red → Green → Refactor) |
+| **Systematic Debugging** | [systematic-debugging/SKILL.md](.agents/skills/systematic-debugging/SKILL.md) | `impl-*`, `code-verifier` | Her test hatası, sayısal sapma, `i_overlay` veya FFI/CRDT arızasında |
+| **Verification Before Completion** | [verification-before-completion/SKILL.md](.agents/skills/verification-before-completion/SKILL.md) | `code-verifier`, `handoff-releaser` | Görev onayı, `TASKBOARD.md` güncellemesi veya PR açılışı öncesi taze `fmt`/`clippy`/`test` kapısında |
+| **Peer PR Review** | [pr-review/SKILL.md](.agents/skills/pr-review/SKILL.md) | `code-verifier`, `pr-reviewer` | Görev içi salt-okunur kod denetiminde ve İmran ↔ Süleyman açık PR incelemelerinde |
 
 ---
 
 ## 5. Dokümantasyon ve Kaynak Dizini
 
 ### Yönetişim, Kurallar & Beceriler
-- [AGENTS.md](AGENTS.md) — İki AI oturumu için ortak anayasa ve çalışma protokolü
+- [AGENTS.md](AGENTS.md) — İki `/swarm` oturumu için ortak anayasa, model politikası (`gemini-4-neon-high`) ve beceri yönlendirme tablosu
 - [.agents/rules/architecture.md](.agents/rules/architecture.md) — Her zaman aktif mimari güvenlik korkulukları (`< 8.33 ms`, sıfır-kopya, `< 45 MB`, clean-room)
-- [.agents/rules/ownership.md](.agents/rules/ownership.md) — Dev A / Dev B kesin dizin ve görev sahiplik haritası
+- [.agents/rules/ownership.md](.agents/rules/ownership.md) — Dev A (İmran) / Dev B (Süleyman) kesin dizin ve görev sahiplik haritası
 - `.agents/skills/`:
-  - [systematic-debugging/SKILL.md](.agents/skills/systematic-debugging/SKILL.md)
+  - [swarm-task-execution/SKILL.md](.agents/skills/swarm-task-execution/SKILL.md)
+  - [swarm-handoff-sync/SKILL.md](.agents/skills/swarm-handoff-sync/SKILL.md)
   - [test-driven-development/SKILL.md](.agents/skills/test-driven-development/SKILL.md)
+  - [systematic-debugging/SKILL.md](.agents/skills/systematic-debugging/SKILL.md)
   - [verification-before-completion/SKILL.md](.agents/skills/verification-before-completion/SKILL.md)
   - [pr-review/SKILL.md](.agents/skills/pr-review/SKILL.md)
 
@@ -135,18 +150,18 @@ Bu depo, iki bağımsız **Antigravity (Gemini Pro)** oturumunun **sıfır merge
 ### Detaylı Mühendislik Spesifikasyonları (`docs/specs/`)
 | Spec Dosyası | Sorumlu | Görev Aralığı | Kapsam |
 |---|---|---|---|
-| [01_ink_math_signal_processing.md](docs/specs/01_ink_math_signal_processing.md) | Dev A (Imran) | `T-001`..`T-006` | `ink-contracts`, 3-kanallı `fit`/`window`, `120 ms` kuvvet, 3B RDP, Catmull-Rom/Bézier, 240 Hz benchmark |
-| [02_brushes_geometry_and_sandbox.md](docs/specs/02_brushes_geometry_and_sandbox.md) | Dev A (Imran) | `T-007`..`T-012` | Birleşik fırçalar, Masking Tape, 0-ms `DrawnShape`, `ScribbleToErase`, `i_overlay` silgi, `ink-sandbox` |
-| [03_rust_c_abi_and_metal3_renderer.md](docs/specs/03_rust_c_abi_and_metal3_renderer.md) | Dev A (Imran) | `T-013`..`T-018` | `extern "C"` + `xcframework`, `.storageModeShared` halka, Metal 3 shader, OKLab gece, Lazy Canvas, bellek kalkanı |
-| [04_ipad_touch_ui_and_multiwindow.md](docs/specs/04_ipad_touch_ui_and_multiwindow.md) | Dev A (Imran) | `T-019`..`T-023` | `InkTouchView` + `UIUpdateLink`, Palm/Pencil Pro, 4 görünüm modu, çoklu katman, 4'lü split + yüzen tarayıcı/PiP |
-| [05_document_format_storage_and_undo.md](docs/specs/05_document_format_storage_and_undo.md) | Dev B (Friend) | `T-024`..`T-028` | `.lnote` `packageV2`, kompakt stroke codec, Arena Undo/Redo, SQLite WAL/FTS5/LexoRank, şablonlar & şifreli kasa |
-| [06_pdf_offline_office_and_export.md](docs/specs/06_pdf_offline_office_and_export.md) | Dev B (Friend) | `T-029`..`T-032` | `PDFKit` + `PdfImageShrinker`, %100 çevrimdışı JS Office→PDF, Rich Text/LaTeX/VisionKit, bantlı JPEG & vektör PDF/PPTX |
-| [07_crdt_sync_cloud_and_collab.md](docs/specs/07_crdt_sync_cloud_and_collab.md) | Dev B (Friend) | `T-033`..`T-036` | Rust HLC + OR-Set CRDT (canlı Undo!), `CKSyncEngine` + WebDAV/BYOC, delta sync, canlı işbirliği & LAN HTTP |
-| [08_audio_ocr_ai_math_and_study.md](docs/specs/08_audio_ocr_ai_math_and_study.md) | Dev B (Friend) | `T-037`..`T-042` | 15 dk ses+`timeOffset`+Live Activity, cihaz içi STT, hibrit OCR/FTS5 (TR `1.08f`), 4-katmanlı AI, CAS, Feynman & FSRS/Anki |
+| [01_ink_math_signal_processing.md](docs/specs/01_ink_math_signal_processing.md) | Dev A (İmran) | `T-001`..`T-006` | `ink-contracts`, 3-kanallı `fit`/`window`, `120 ms` kuvvet, 3B RDP, Catmull-Rom/Bézier, 240 Hz benchmark |
+| [02_brushes_geometry_and_sandbox.md](docs/specs/02_brushes_geometry_and_sandbox.md) | Dev A (İmran) | `T-007`..`T-012` | Birleşik fırçalar, Masking Tape, 0-ms `DrawnShape`, `ScribbleToErase`, `i_overlay` silgi, `ink-sandbox` |
+| [03_rust_c_abi_and_metal3_renderer.md](docs/specs/03_rust_c_abi_and_metal3_renderer.md) | Dev A (İmran) | `T-013`..`T-018` | `extern "C"` + `xcframework`, `.storageModeShared` halka, Metal 3 shader, OKLab gece, Lazy Canvas, bellek kalkanı |
+| [04_ipad_touch_ui_and_multiwindow.md](docs/specs/04_ipad_touch_ui_and_multiwindow.md) | Dev A (İmran) | `T-019`..`T-023` | `InkTouchView` + `UIUpdateLink`, Palm/Pencil Pro, 4 görünüm modu, çoklu katman, 4'lü split + yüzen tarayıcı/PiP |
+| [05_document_format_storage_and_undo.md](docs/specs/05_document_format_storage_and_undo.md) | Dev B (Süleyman) | `T-024`..`T-028` | `.lnote` `packageV2`, kompakt stroke codec, Arena Undo/Redo, SQLite WAL/FTS5/LexoRank, şablonlar & şifreli kasa |
+| [06_pdf_offline_office_and_export.md](docs/specs/06_pdf_offline_office_and_export.md) | Dev B (Süleyman) | `T-029`..`T-032` | `PDFKit` + `PdfImageShrinker`, %100 çevrimdışı JS Office→PDF, Rich Text/LaTeX/VisionKit, bantlı JPEG & vektör PDF/PPTX |
+| [07_crdt_sync_cloud_and_collab.md](docs/specs/07_crdt_sync_cloud_and_collab.md) | Dev B (Süleyman) | `T-033`..`T-036` | Rust HLC + OR-Set CRDT (canlı Undo!), `CKSyncEngine` + WebDAV/BYOC, delta sync, canlı işbirliği & LAN HTTP |
+| [08_audio_ocr_ai_math_and_study.md](docs/specs/08_audio_ocr_ai_math_and_study.md) | Dev B (Süleyman) | `T-037`..`T-042` | 15 dk ses+`timeOffset`+Live Activity, cihaz içi STT, hibrit OCR/FTS5 (TR `1.08f`), 4-katmanlı AI, CAS, Feynman & FSRS/Anki |
 
-### Turnkey AI Çalıştırma Kılavuzları & CI (`docs/playbooks/`, `.github/`)
-- [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — Imran için `T-001`..`T-023` kopyala-yapıştır Antigravity promptları
-- [docs/playbooks/DEV_B_FRIEND_PLAYBOOK.md](docs/playbooks/DEV_B_FRIEND_PLAYBOOK.md) — Friend için `T-024`..`T-042` kopyala-yapıştır Antigravity promptları
+### Turnkey `/swarm` Çalıştırma Kılavuzları & CI (`docs/playbooks/`, `.github/`)
+- [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` (`gemini-4-neon-high`) promptları
+- [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@suleyman`) için `T-024`..`T-042` kopyala-yapıştır `/swarm` (`gemini-4-neon-high`) promptları
 - [docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md](docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) — Windows kurulum, GitHub Actions `macos-15` ve ortak Mac mini rehberi
 - [Cargo.toml](Cargo.toml) & [.cargo/config.toml](.cargo/config.toml) — Rust workspace & derleme/hizalama yapılandırması
 - [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml) & [.github/workflows/ios-xcframework.yml](.github/workflows/ios-xcframework.yml) — Otomatik CI boru hatları
