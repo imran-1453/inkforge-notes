@@ -1,4 +1,4 @@
-//! InkForge signal processing, smoothing, dynamic width, 3D RDP, and ribbon tessellation.
+//! `InkForge` signal processing, smoothing, dynamic width, 3D RDP, and ribbon tessellation.
 //!
 //! Owned by Dev A (Imran). See `docs/specs/01_ink_math_signal_processing.md` (`T-001`..`T-006`).
 

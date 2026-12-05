@@ -1,7 +1,7 @@
-//! Zero-copy `extern "C"` hot-path FFI bridge for Swift 6 / Metal 3 (iPadOS) & future Android JNI.
+//! Zero-copy `extern "C"` hot-path FFI bridge for Swift 6 / Metal 3 (`iPadOS`) & future Android JNI.
 //!
 //! Owned by Dev A (Imran). See `docs/CONTRACTS.md` & `docs/specs/03_rust_c_abi_and_metal3_renderer.md`.
-//! STRICT INVARIANT: Never serialize with JSON/Protobuf/UniFFI on the 240 Hz hot path.
+//! STRICT INVARIANT: Never serialize with JSON/Protobuf/`UniFFI` on the 240 Hz hot path.
 
 use core::slice;
 use std::panic::{catch_unwind, AssertUnwindSafe};

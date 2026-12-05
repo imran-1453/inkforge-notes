@@ -2,7 +2,7 @@
 //!
 //! Owned by Dev A (Imran). See `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-007`..`T-010`).
 
-/// Canonical brush families supported by InkForge Notes.
+/// Canonical brush families supported by `InkForge` Notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum BrushKind {
