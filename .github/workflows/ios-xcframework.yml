@@ -66,6 +66,17 @@ jobs:
       - name: Build libink_ffi.a for Apple Silicon iPad Simulator (aarch64-apple-ios-sim)
         run: cargo build -p ink-ffi --release --target aarch64-apple-ios-sim
 
+      - name: Strip debug symbols from staticlib slices
+        run: |
+          for SLICE in \
+            target/aarch64-apple-ios/release/libink_ffi.a \
+            target/aarch64-apple-ios-sim/release/libink_ffi.a; do
+            BEFORE_BYTES=$(stat -f%z "$SLICE")
+            xcrun strip -S "$SLICE"
+            AFTER_BYTES=$(stat -f%z "$SLICE")
+            echo "$SLICE stripped: ${BEFORE_BYTES} -> ${AFTER_BYTES} bytes"
+          done
+
       - name: Generate C header (ink_core.h) & Clang module.modulemap
         run: |
           mkdir -p build/include

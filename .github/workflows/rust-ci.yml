@@ -58,16 +58,19 @@ jobs:
         shell: bash
         run: |
           if [ "${RUNNER_OS}" = "Linux" ]; then
-            LIB="target/release/libink_ffi.a"
+            LIB="target/release/libink_ffi.so"
           else
-            LIB="target/release/ink_ffi.lib"
+            LIB="target/release/ink_ffi.dll"
           fi
           if [ -f "$LIB" ]; then
             SIZE_BYTES=$(wc -c < "$LIB")
             SIZE_MB=$((SIZE_BYTES / 1024 / 1024))
-            echo "ink-ffi static library size: ${SIZE_BYTES} bytes (~${SIZE_MB} MB)"
+            echo "ink-ffi linked shared library size: ${SIZE_BYTES} bytes (~${SIZE_MB} MB)"
             if [ "$SIZE_BYTES" -gt 15728640 ]; then
-              echo "::error::ink-ffi static lib exceeded 15 MB size gate!"
+              echo "::error::ink-ffi shared lib exceeded 15 MB size gate!"
               exit 1
             fi
+          else
+            echo "::error::Expected linked shared library $LIB was not produced!"
+            exit 1
           fi
