@@ -202,9 +202,11 @@ mod tests {
         let status = unsafe { ink_push_samples(engine, samples.as_ptr(), samples.len()) };
         assert_eq!(status, InkFfiStatus::Ok);
 
+        let patch_ptr = &raw mut patch;
+
         // SAFETY: Valid engine pointer and stack buffers.
         let packed =
-            unsafe { ink_tessellate_into(engine, verts.as_mut_ptr(), verts.len(), &mut patch) };
+            unsafe { ink_tessellate_into(engine, verts.as_mut_ptr(), verts.len(), patch_ptr) };
         assert_eq!(packed & 0xFFFF_FFFF, 1);
         assert_eq!(patch.vertex_count, 1);
         assert_eq!(verts[0].pos, [12.5, 34.5]);
