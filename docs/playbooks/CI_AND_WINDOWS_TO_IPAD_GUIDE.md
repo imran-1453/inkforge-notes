@@ -1,0 +1,258 @@
+# InkForge Notes — İki Windows PC'den Gerçek iPad'e CI/CD, Mac Kurulum ve Ekip Koordinasyon Rehberi
+
+> **Hedef Kitle:** **Dev A (İmran)** ve **Dev B (Arkadaşı)** — İkisi de Windows PC ve ayrı Antigravity (Gemini Pro) hesaplarıyla çalışan, iPadOS-öncelikli (gelecekte Android'e hazır) ultra düşük gecikmeli not uygulaması geliştirme ekibi.
+>
+> **Temel Gerçek:** Projenin **~%78'i saf Rust** (`crates/*`) olarak kendi Windows PC'lerinizde sıfır Apple bağımlılığıyla derlenir, test edilir ve `ink-sandbox` penceresinde canlı çizilir. Kalan **~%22'lik ince Swift 6 / Metal 3 / Apple API kabuğu** (`apple/*`) için GitHub Actions `macos-15`, günlük bulut Mac (Scaleway) veya ortak 1 adet ikinci el Mac mini M1/M2 (16 GB) kullanılır.
+
+---
+
+## 1. Birinci Gün (Day-1) Windows PC Kurulumu (Her İki Bilgisayarda)
+
+Aşağıdaki kurulumu hem **Dev A (İmran)** hem **Dev B (Arkadaşı)** kendi Windows 10/11 bilgisayarında bir kez yapar (~15 dakika).
+
+### 1.1 Gerekli Araçların Kurulumu (PowerShell)
+
+Windows PowerShell (Yönetici olarak değil, normal kullanıcı PowerShell'i yeterlidir; `winget` gerekli olduğunda UAC ister):
+
+```powershell
+# 1. Git ve GitHub CLI (gh)
+winget install --id Git.Git -e --source winget
+winget install --id GitHub.cli -e --source winget
+
+# 2. Visual Studio 2022 C++ Build Tools (Rust MSVC linker + SQLite/Zstd C derleyicisi için ZORUNLU)
+# Kurulum arayüzünde "Desktop development with C++" (C++ ile masaüstü geliştirme) iş yükünü işaretleyin!
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget
+
+# 3. Rustup (Rust derleyicisi, Cargo, Clippy, Rustfmt)
+winget install --id Rustlang.Rustup -e --source winget
+```
+
+Kurulumdan sonra **yeni bir PowerShell penceresi açın** ve araç zincirini sabitleyin:
+
+```powershell
+# Rust 1.82+ kararlı sürüm + zorunlu bileşenler
+rustup default stable
+rustup component add rustfmt clippy
+
+# C başlık üreticisi (cbindgen) ve hızlı test koşucusu (opsiyonel ama önerilir)
+cargo install cbindgen --locked
+
+# Sürüm doğrulaması
+rustc --version
+cargo --version
+clippy-driver --version
+git --version
+gh --version
+```
+
+> **Windows MSVC Tuzak Kontrolü:** Eğer `cargo test` sırasında `linker link.exe not found` hatası alırsanız, Visual Studio Installer'ı açıp **"Desktop development with C++"** paketinde **MSVC v143 build tools** ve **Windows 10/11 SDK** bileşenlerinin seçili olduğunu doğrulayın.
+
+### 1.2 GitHub Kimlik Doğrulama & Repo Klonlama
+
+```powershell
+# GitHub hesabınıza tarayıcı üzerinden giriş yapın
+gh auth login
+
+# Git kullanıcı imzası (kendi adınız ve GitHub e-postanız)
+git config --global user.name "Imran"            # Dev B kendi adını yazar
+git config --global user.email "email@ornek.com"
+git config --global pull.rebase true
+git config --global core.autocrlf input          # CRLF/LF satır sonu çakışmalarını önler!
+
+# Özel (private) repoyu yerel çalışma alanınıza klonlayın
+gh repo clone <org-veya-kullanici>/inkforge-notes C:\dev\inkforge-notes
+cd C:\dev\inkforge-notes
+```
+
+### 1.3 İlk Gün (Day-1) Duman Testi (Smoke Test)
+
+Klonladıktan hemen sonra aşağıdaki 4 komutun **sıfır hata ve sıfır uyarıyla** geçtiğini doğrulayın:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p ink-sandbox
+```
+
+Beklenen çıktı: Tüm 11 crate'in birim testleri geçer ve `ink-sandbox` Day-1 duman testi `tessellated 2 vertices` mesajını basar.
+
+### 1.4 Antigravity Workspace Kurulumu (İki Ayrı Gemini Pro Hesabı İçin)
+
+1. Antigravity'de aktif çalışma alanı (Workspace) olarak `C:\dev\inkforge-notes` klasörünü açın.
+2. Repo kökündeki şu dosyalar Antigravity tarafından otomatik bağlam / kural olarak kullanılır:
+   - [`AGENTS.md`](../../AGENTS.md) — Ortak proje anayasası (temiz-oda, gecikme/boyut sınırları, PR ve el değiştirme disiplini).
+   - [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md) — Her zaman açık mimari kalkanlar (`< 8.33 ms`, sıcak yolda sıfır `UniFFI`/JSON, `< 45 MB`, 16 KB ELF).
+   - [`.agents/rules/ownership.md`](../../.agents/rules/ownership.md) — Çakışmasız dizin ve görev sahipliği haritası.
+   - `.agents/skills/` — `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `pr-review`.
+3. Her görevden önce kendi playbook dosyanızdan ([`DEV_A_IMRAN_PLAYBOOK.md`](DEV_A_IMRAN_PLAYBOOK.md) veya [`DEV_B_FRIEND_PLAYBOOK.md`](DEV_B_FRIEND_PLAYBOOK.md)) ilgili `T-XXX` başlangıç promptunu kopyalayıp Antigravity'ye yapıştırın.
+
+---
+
+## 2. GitHub Actions Otomatik CI/CD Boru Hattı
+
+Projede iki adet üretim-kalitesi GitHub Actions iş akışı ilk günden hazırdır:
+
+```mermaid
+flowchart LR
+    A["Windows PC (Dev A / Dev B)<br/>git push feat/..."] --> B["GitHub Pull Request"]
+    B --> C["rust-ci.yml<br/>(ubuntu-latest + windows-latest)"]
+    C --> C1["cargo fmt --check"]
+    C --> C2["cargo clippy -D warnings"]
+    C --> C3["cargo test --workspace"]
+    C --> C4["ink-ffi size gate (< 15 MB)"]
+    B --> D["ios-xcframework.yml<br/>(macos-15 Apple Silicon)"]
+    D --> D1["aarch64-apple-ios<br/>(Gerçek iPad)"]
+    D --> D2["aarch64-apple-ios-sim<br/>(Apple Silicon Sim)"]
+    D1 & D2 --> D3["cbindgen ink_core.h +<br/>InkCore.xcframework"]
+    D3 --> D4["xcodebuild iPadOS +<br/>Artifact / TestFlight"]
+```
+
+### 2.1 `rust-ci.yml` — Her PR'da Çift İşletim Sistemi Kapısı
+
+Dosya: [`.github/workflows/rust-ci.yml`](../../.github/workflows/rust-ci.yml)
+
+- **Tetikleyici:** `main` dalına yapılan push'lar ve tüm Pull Request'ler.
+- **Matris:** Hem `ubuntu-latest` hem `windows-latest` üzerinde paralel çalışır (böylece Windows yol ayracı `\` / `/` veya MSVC-GCC farklılıkları anında yakalanır).
+- **Zorunlu 4 Kapı:**
+  1. `cargo fmt --all -- --check` — Kod biçimi %100 standart.
+  2. `cargo clippy --workspace --all-targets -- -D warnings` — Tek bir uyarı bile PR'ı durdurur.
+  3. `cargo test --workspace` — Tüm birim ve `proptest` özellik testleri geçer.
+  4. **Boyut Kapısı (`size-gate`):** `libink_ffi.a` / `ink_ffi.lib` release çıktısı `15 MB` üstüne çıkarsa derleme otomatik kırılır.
+
+### 2.2 `ios-xcframework.yml` — Windows'tan Mac'siz `.xcframework` & TestFlight Üretimi
+
+Dosya: [`.github/workflows/ios-xcframework.yml`](../../.github/workflows/ios-xcframework.yml)
+
+- **Donanım:** GitHub `macos-15` (3-çekirdek Apple Silicon M1, 7 GB RAM).
+- **Ne Yapar?**
+  1. `aarch64-apple-ios` (fiziksel iPad) ve `aarch64-apple-ios-sim` (Apple Silicon Simulator) hedeflerini kurar.
+  2. `cargo build -p ink-ffi --release --target ...` ile `opt-level = "s"`, `lto = "fat"`, `panic = "abort"`, `strip = true` bayraklarıyla iki statik kütüphane üretir.
+  3. `cbindgen --config crates/ink-ffi/cbindgen.toml` ile `ink_core.h` ve `module.modulemap` dosyalarını oluşturur.
+  4. `xcodebuild -create-xcframework` ile `build/InkCore.xcframework` paketini oluşturur ve 14 gün boyunca GitHub Actions Artifact olarak saklar.
+  5. `apple/InkForgeApp.xcodeproj` Sprint 4 (`T-013`) ile eklendiğinde otomatik iPadOS Simulator derlemesini de çalıştırır.
+
+### 2.3 Otomatik TestFlight Yüklemesi İçin GitHub Secrets (Sprint 4'te Eklenir)
+
+Gerçek iPad'lerinize kablosuz TestFlight kurulumu yapmak istediğinizde (Apple Developer Program `$99/yıl`, iki arkadaş bölüşür: `$49,5/yıl`), GitHub Repo → **Settings → Secrets and variables → Actions** altına şu 5 gizli anahtarı ekleyin (ASLA repoya yazmayın!):
+
+| Secret Adı | Açıklama |
+|---|---|
+| `APPLE_DIST_CERT_P12_BASE64` | Apple Distribution `.p12` sertifikasının Base64 metni |
+| `APPLE_DIST_CERT_PASSWORD` | `.p12` sertifika şifresi |
+| `IPAD_PROVISIONING_PROFILE_BASE64` | App Store / TestFlight `.mobileprovision` dosyasının Base64 metni |
+| `APP_STORE_CONNECT_API_KEY_BASE64` | App Store Connect `.p8` API anahtarı (Base64) |
+| `APP_STORE_CONNECT_KEY_ID` & `ISSUER_ID` | App Store Connect Key ID ve Issuer UUID |
+
+`v0.1.0-beta.1` gibi bir git etiketi (`git tag v0.1.0-beta.1 && git push --tags`) attığınızda `xcodebuild archive` → `xcodebuild -exportArchive` → `xcrun altool --upload-app` (veya `xcrun notarytool` / App Store Connect API) ile ~8 dakika içinde iki arkadaşın iPad'ine TestFlight bildirimi düşer.
+
+---
+
+## 3. Canlı iPad USB & Metal GPU Trace İçin Mac Stratejisi (Maliyet & Kurulum)
+
+GitHub Actions `macos-15` harika bir otomatik derleyicidir ancak **canlı Xcode penceresi, Metal GPU Frame Capture ve fiziksel USB iPad hata ayıklaması** sunmaz. Ekibimiz için 2 aşamalı en ekonomik ve en hızlı strateji:
+
+### Aşama 1 (Sprint 1–3, Ay 1–2 — Maliyet: €0 – €20)
+- **Günlük geliştirme:** Tamamen iki Windows PC'de (`cargo test`, `criterion`, `ink-sandbox`).
+- **Otomatik iOS doğrulama:** GitHub Actions `macos-15` (özel repoda ücretsiz dakika havuzu + gerekirse `$0,062/dk`).
+- **İlk Swift/Metal hafta sonu sprinti (Sprint 4 başında):** **Scaleway Mac mini M2 (16 GB)** kiralayın (`~€0,17/saat`, Apple 24 saat kuralıyla 1 tam gün `~€4,08`). VNC/SSH üzerinden Xcode + Simulator ile `T-013`..`T-016` kurulumunu bitirip sunucuyu kapatın.
+
+### Aşama 2 (Sprint 4–6+, Ürün Ciddileşince — En Ucuz & En Hızlı ★)
+İki arkadaş kişi başı **~$175–$250** koyarak **1 adet ikinci el Mac mini M1 veya M2 (mutlaka 16 GB RAM!)** alın. Birinizin evinde 7/24 açık kalsın (boşta yalnızca ~6W elektrik).
+
+#### Ortak Mac mini'ye İki Windows PC'den Güvenli Bağlantı (Tailscale + RustDesk + SSH)
+
+1. **Tailscale Kurulumu (Özel VPN — Port Açmadan):**
+   - Mac mini'ye ve iki Windows PC'ye [Tailscale](https://tailscale.com) kurun; aynı Tailnet hesabına (veya paylaşımlı makineye) bağlayın.
+   - Mac mini sabit bir özel IP alır (örn. `100.64.10.20`). İnternete tek bir port bile açılmaz!
+2. **SSH + `tmux` Kurulumu (Komut Satırı & Self-Hosted GitHub Runner):**
+   - Mac mini'de: *System Settings → General → Sharing → Remote Login (SSH)* açın (yalnızca kendi kullanıcınıza).
+   - İki Windows PC'den `ssh inkforge@100.64.10.20` ile bağlanıp `xcodebuild`, `xcrun devicectl`, `cargo build --target aarch64-apple-ios` çalıştırın.
+   - **Bonus ($0/ay Sınırsız CI):** Mac mini'ye GitHub Actions **Self-Hosted Runner** kurarsanız tüm iOS derlemeleriniz sınırsız, ücretsiz ve 3× daha hızlı çalışır!
+3. **RustDesk veya Parsec (Düşük Gecikmeli Uzak Xcode & Metal Trace Ekranı):**
+   - Mac mini'de HDMI dummy plug (~$5) takılı olursa 1080p/1440p donanım hızlandırmalı sanal ekran aktif kalır.
+   - RustDesk'i yalnızca Tailscale IP'si üzerinden (Direct IP access) kullanın; **Xcode Metal System Trace**, **Instruments Allocations**, ve **USB ile bağlı fiziksel iPad** üzerinde gerçek 240 Hz Apple Pencil gecikmesini canlı ölçün!
+
+| Ölçüm Aracı | Nerede Çalışır? | Hedef Eşik |
+|---|---|---|
+| `cargo bench -p ink-math` (`criterion`) | Windows PC (Her PR) | `< 60 µs/sample`, p99 `< 250 µs` |
+| `cargo run -p ink-sandbox --features gui` | Windows PC (Canlı görsel A/B) | Sıfır şerit katlanması, 0 ms şekil/karala-sil |
+| Xcode Metal System Trace (USB iPad) | Ortak Mac mini + Gerçek iPad Pro | Cam gecikmesi `<= 8.33 ms` (1 kare @ 120 Hz) |
+| 240 fps Telefon Ağır Çekim Video | Gerçek iPad + Apple Pencil | Kalem ucu ile mürekkep arası `<= 2 kare` |
+
+---
+
+## 4. İki Arkadaş + İki AI İçin Sıfır-Çakışma Günlük Koordinasyon Protokolü
+
+İki geliştirici ve iki Antigravity ajanı aynı repoda çalışırken merge çakışması yaşamamanın sırrı **katı dizin sınırları + küçük PR'lar + yazılı el değiştirme (`HANDOFF_LOG.md`)** disiplinidir.
+
+### 4.1 Günlük Git İş Akışı (Her Görev İçin Standart Döngü)
+
+```powershell
+# 1. Yeni göreve başlamadan önce daima main'i güncelle
+git checkout main
+git pull --rebase origin main
+
+# 2. Göreve özel dal aç (isimlendirme ZORUNLU!)
+# Dev A: feat/imran-T002    |    Dev B: feat/friend-T024
+git checkout -b feat/imran-T002
+
+# 3. Antigravity ile TDD uygula, testleri ve clippy'yi yerelde geçir
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 4. TASKBOARD.md durumunu güncelle + HANDOFF_LOG.md'ye kısa kayıt ekle, commit at
+git status
+git add -A
+git commit -m "feat(ink-math): T-002 implement 3-channel smoothing and sample merge"
+
+# 5. Push et ve PR aç (diğer arkadaşın AI'ı inceleyecek)
+git push -u origin feat/imran-T002
+gh pr create --fill --reviewer <diger-arkadas-github-kullanici>
+```
+
+> **Altın Merge Kuralı:** `main` dalına doğrudan `git push` YASAKTIR. GitHub Branch Protection ayarında `rust-ci.yml` yeşil olmadan ve karşı tarafın PR onayı gelmeden merge kilitli olmalıdır. Merge yöntemi olarak her zaman **Squash and merge** seçin (temiz tek commit geçmişi).
+
+### 4.2 Paylaşımlı Sözleşme Değişiklik Protokolü (`ink-contracts` & `docs/CONTRACTS.md`)
+
+`crates/ink-contracts/` ve `docs/CONTRACTS.md` her iki geliştiricinin ortak sınırıdır. Değişiklik gerektiğinde:
+
+1. Değişiklik **küçük ve izole tek bir PR** olarak açılır: `contract/TXXX-kisa-aciklama` (normal özellik koduyla karıştırılmaz!).
+2. `ABI_VERSION` kırıcı bir `#[repr(C)]` değişiminde mutlaka `+1` artırılır ve `size_of`/`align_of` testleri güncellenir.
+3. Karşı tarafın Antigravity ajanı `.agents/skills/pr-review/SKILL.md` ile sözleşme PR'ını kontrol eder ve onaylar.
+4. Sözleşme PR'ı `main`'e girdikten sonra her iki taraf `git pull --rebase origin main` yapar; `docs/HANDOFF_LOG.md`'ye sözleşme güncellemesi işlenir.
+
+### 4.3 AI'dan AI'a PR İnceleme (Cross-Review) Kopyala-Yapıştır Promptu
+
+Arkadaşın bir PR açtığında kendi Antigravity ajanına şunu yapıştır (ör. PR #14 için):
+
+```text
+GitHub PR #14'ü incele (`gh pr diff 14` ile değişiklikleri çek).
+Önce `.agents/skills/pr-review/SKILL.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md` ve `docs/CONTRACTS.md` dosyalarını oku.
+Aşağıdakileri tek tek denetle ve somut dosya:satır bulgularıyla Türkçe kısa bir inceleme raporu üret:
+1. Sahiplik sınırı ihlali var mı (karşı geliştiricinin dizinine dokunulmuş mu)?
+2. Sıcak yol yasakları çiğnenmiş mi (240 Hz yolda UniFFI/JSON/heap allocation/panic riski, wgpu/CoreML ağırlığı)?
+3. İlgili `docs/specs/0X_*.md` görevindeki tüm kabul kriterleri ve TDD testleri gerçekten yazılmış mı?
+4. `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncellenmiş mi?
+Sonuç olarak ONAY (Approve) veya DÜZELTME İSTE (Request Changes) kararı + kopyalanabilir PR yorumu ver.
+```
+
+### 4.4 Günlük 5 Dakikalık Senkronizasyon Ritmi
+
+- **Güne başlarken:** `git pull --rebase origin main` → `docs/HANDOFF_LOG.md`'nin son 3 girdisini oku → `docs/TASKBOARD.md`'den sıradaki bağımlılığı açılmış görevini al.
+- **Gün ortası / PR açılınca:** Arkadaşına mesaj at: *"PR #14 (`T-002`) hazır, AI review atabilirsin."*
+- **Günü kapatırken:** Yarım kalan iş varsa WIP dalına push et (`git push`), `main`'i asla kırık bırakma.
+
+---
+
+## 5. Sık Karşılaşılan Hatalar ve Hızlı Çözümler (Troubleshooting)
+
+| Belirti | Neden | Hızlı Çözüm |
+|---|---|---|
+| `cargo test` Windows'ta `link.exe not found` | VS C++ Build Tools eksik | Visual Studio Installer → "Desktop development with C++" kur, terminali yeniden başlat. |
+| `cargo fmt --check` Windows'ta tüm dosyaları farklı gösteriyor | Git CRLF satır sonu dönüştürmüş | `git config --global core.autocrlf input` + `git renorm` / `cargo fmt --all`. |
+| `cbindgen` `ink_core.h` içinde `RawTouchSample` bulamıyor | `cbindgen.toml` `parse_deps` eksik veya workspace kilidi yok | `crates/ink-ffi/cbindgen.toml` içinde `parse_deps = true` ve `include = ["ink-contracts"]` olduğunu doğrula; önce `cargo metadata` çalıştır. |
+| `rusqlite` derlemesi Windows'ta yavaş | İlk seferde gömülü C SQLite derlenir | Sadece 1 kez derlenir; `target/` temizlemediğin sürece önbellekten gelir. |
+| `ios-xcframework.yml` artifact boyutu `> 15 MB` | Debug sembolleri veya yanlışlıkla büyük crate eklendi | `Cargo.toml` `[profile.release]` (`opt-level="s"`, `lto="fat"`, `strip=true`) ayarını ve `cargo tree -p ink-ffi` çıktısını kontrol et. |
+| `ink-sandbox` Linux CI'da X11 hatası veriyor | `gui` özelliği varsayılan açılmış ama Linux sistem başlıkları yok | `gui` özelliğini opsiyonel tut (`cargo run -p ink-sandbox --features gui`) veya `rust-ci.yml`'de `ubuntu-latest` için `libgtk-3-dev libxkbcommon-dev` kur. |

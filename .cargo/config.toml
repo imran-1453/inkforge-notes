@@ -1,0 +1,47 @@
+# InkForge Notes — Cross-Target Cargo Configuration
+# Windows (Dev A & Dev B) -> iPadOS (macOS CI / Shared Mac mini) + Future Android (16 KB ELF)
+
+[build]
+# Use default host jobs; keep incremental builds fast on Windows PCs
+incremental = true
+
+# ---------------------------------------------------------------------------
+# iPadOS / iOS Targets (built on macOS CI `macos-15` or shared Mac mini)
+# ---------------------------------------------------------------------------
+[target.aarch64-apple-ios]
+rustflags = [
+    "-C", "target-cpu=apple-a14",
+    "-C", "relocation-model=pic",
+]
+
+[target.aarch64-apple-ios-sim]
+rustflags = [
+    "-C", "relocation-model=pic",
+]
+
+# ---------------------------------------------------------------------------
+# Future Android Targets — Google Play 16 KB Page Size Requirement (API 35+)
+# Ensures every PT_LOAD segment is 0x4000 (16384 B) aligned and internal
+# symbols stay hidden (-fvisibility=hidden parity).
+# ---------------------------------------------------------------------------
+[target.aarch64-linux-android]
+rustflags = [
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "link-arg=-Wl,-z,common-page-size=16384",
+    "-C", "link-arg=-Wl,--gc-sections",
+]
+
+[target.x86_64-linux-android]
+rustflags = [
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "link-arg=-Wl,-z,common-page-size=16384",
+    "-C", "link-arg=-Wl,--gc-sections",
+]
+
+# ---------------------------------------------------------------------------
+# Windows MSVC Developer Host (Dev A & Dev B local workflow)
+# ---------------------------------------------------------------------------
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+]

@@ -1,0 +1,109 @@
+# ==============================================================================
+# inkforge-notes — Comprehensive .gitignore (Rust + Apple/Xcode + Windows/macOS)
+# ==============================================================================
+
+# --- Rust / Cargo ---
+/target/
+**/target/
+Cargo.lock
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+criterion/
+flamegraph.svg
+
+# Generated FFI / bindings / XCFrameworks (rebuilt by CI or build scripts)
+crates/ink-ffi/include/generated/
+apple/Frameworks/*.xcframework/
+apple/Generated/
+*.a
+*.so
+*.dylib
+*.dll
+
+# --- Xcode / Apple / SwiftPM ---
+DerivedData/
+**/DerivedData/
+.build/
+**/.build/
+.swiftpm/
+**/.swiftpm/
+*.xcarchive/
+*.ipa
+*.dSYM.zip
+*.dSYM/
+*.xcuserstate
+*.xcuserdatad/
+*.xccheckout
+*.moved-aside
+*.hmap
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+*.xcconfig.local
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output/
+
+# --- Android (Future Parity Target) ---
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+
+# --- Secrets, Signing & Environment ---
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+*.key
+*.jks
+*.keystore
+AuthKey_*.p8
+secrets/
+credentials*.json
+
+# --- Local Test Data / User Notes / Logs ---
+*.lnote/
+*.lnote
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+tmp/
+temp/
+
+# --- IDEs & Editors ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS Junk (Windows & macOS) ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk

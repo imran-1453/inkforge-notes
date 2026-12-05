@@ -1,0 +1,667 @@
+# InkForge Notes — Ana Teknik Sözleşmeler (`CONTRACTS.md`)
+
+> **DEĞİŞİKLİK KURALI (ÇİFT ONAY ZORUNLU):** Bu dosya ve [`crates/ink-contracts/`](../crates/ink-contracts/) **Dev A (Imran)** ile **Dev B (Friend)** arasındaki tek resmi arayüz sözleşmesidir. Herhangi bir alan, boyut, hizalama, FFI fonksiyon imzası, dosya şeması veya hata kodu değişikliği **`contract/TXXX-...`** dalında açılmalı ve **her iki geliştiricinin onayı** olmadan `main`'e birleştirilmemelidir.
+
+---
+
+## 1. İki Şeritli Köprü İlkesi (Hot Path vs. Cold Path)
+
+| Şerit | Kullanılan Teknoloji | Kullanım Alanı | Gecikme / Bellek Kuralı |
+|---|---|---|---|
+| **Sıcak Şerit (Hot Path)** | Ham `#[repr(C)]` + `extern "C"` (`cbindgen` -> `ink_core.h`) + `.storageModeShared` `MTLBuffer` | 240 Hz dokunma girişi, kuvvet uzlaştırma, tessellation, predicted kuyruk, poligon silgi, kement/hit-test | `~2–5 ns` çağrı, **0 heap tahsisi**, **0 kopya**, **NO UniFFI / NO JSON** |
+| **Soğuk Şerit (Cold Path)** | `UniFFI` (`crates/ink-ffi/src/cold_path.rs`) | Belge aç/kaydet, sayfa/katman CRUD, Undo/Redo, SQLite/FTS5, CRDT sync, kasa, FSRS/Anki | Arka plan aktörü / thread havuzu; ana iş parçacığını ASLA kilitlemez |
+
+---
+
+## 2. Sıcak Yol `#[repr(C)]` Bellek Yapıları (`crates/ink-contracts/src/hot_path.rs`)
+
+Tüm yapılar Apple Silicon ARM64 (iPadOS), x86_64/ARM64 (Windows/macOS) ve ARM64 Android için sabit boyutlu ve hizalıdır (`const_assert!` ile `size_of` ve `align_of` derleme zamanında kilitlenir).
+
+### 2.1. `RawTouchSample` (`48 bytes`, `align(8)`)
+`InkTouchView` (`coalescedTouches` / `predictedTouches`) tarafından 240 Hz hızında doldurulup doğrudan Rust'a geçirilen ham dokunma örneği:
+
+```rust
+/// 240 Hz ham dokunma örneği (Swift/Metal <-> Rust C-ABI).
+/// Toplam boyut: 48 bayt, hizalama: 8 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawTouchSample {
+    /// Sayfa koordinat sisteminde X (PDF point, 1/72 inç).
+    pub x: f32,
+    /// Sayfa koordinat sisteminde Y (PDF point, 1/72 inç).
+    pub y: f32,
+    /// Normalize kalem basıncı [0.0, 1.0]. Tahmini ise flags içinde ESTIMATED_FORCE biti set edilir.
+    pub force: f32,
+    /// Kalem yükseklik açısı (radyan: 0 = yatay, PI/2 = dik).
+    pub altitude: f32,
+    /// Kalem yönelim (azimuth) açısı (radyan: [-PI, PI]).
+    pub azimuth: f32,
+    /// Apple Pencil Pro barrel roll açısı (radyan: [0, 2*PI]; destek yoksa 0.0).
+    pub roll_angle: f32,
+    /// Monotonik zaman damgası (saniye — UITouch.timestamp / CACurrentMediaTime).
+    pub timestamp_sec: f64,
+    /// Apple Pencil estimationUpdateIndex (kuvvet sonradan güncellenmeyecekse 0).
+    pub estimation_update_index: u64,
+    /// Dokunma fazı: 0=Began, 1=Moved, 2=Ended, 3=Cancelled, 4=Predicted.
+    pub phase: u8,
+    /// Giriş kaynağı: 0=Stylus, 1=Finger, 2=Mouse, 3=Trackpad.
+    pub input_kind: u8,
+    /// Bit bayrakları: bit0=ESTIMATED_FORCE, bit1=ESTIMATED_ALTITUDE, bit2=HAS_ROLL, bit3=HOVER.
+    pub flags: u16,
+    /// Aktif viewport zoom ölçeği (screen-space merge & zoom-aware 3D RDP için).
+    pub zoom_scale: f32,
+}
+// const_assert!(core::mem::size_of::<RawTouchSample>() == 48);
+// const_assert!(core::mem::align_of::<RawTouchSample>() == 8);
+```
+
+### 2.2. `CleanSample` (`40 bytes`, `align(4)`) & `StrokePoint` (`24 bytes`, `align(4)`)
+`ink-math` sinyal işleme boru hattının ara çıktısı (`CleanSample`) ve kalıcı bellek/codec nokta temsili (`StrokePoint`):
+
+```rust
+/// 3-kanallı filtreleme (konum fit ±30ms, kuvvet/hız window ±20ms) sonrası temiz örnek.
+/// Toplam boyut: 40 bayt, hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CleanSample {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,           // Analitik hız X (pt/s)
+    pub vy: f32,           // Analitik hız Y (pt/s)
+    pub force: f32,        // Uzlaştırılmış ve temizlenmiş kuvvet [0.0, 1.0]
+    pub radius: f32,       // Hesaplanmış yarıçap (width / 2.0, |dw/ds| <= 0.3 kıskacı sonrası)
+    pub altitude: f32,
+    pub azimuth: f32,
+    pub roll_angle: f32,
+    pub flags: u32,        // bit0=FROZEN, bit1=PENDING_FORCE, bit2=SHARP_CORNER
+}
+// const_assert!(core::mem::size_of::<CleanSample>() == 40);
+// const_assert!(core::mem::align_of::<CleanSample>() == 4);
+
+/// Bellek içi kompakt kalıcı vuruş noktası (3B RDP sonrası, SIMD dostu).
+/// Toplam boyut: 24 bayt, hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrokePoint {
+    pub x: f32,            // Sayfa uzayı (PDF pt)
+    pub y: f32,            // Sayfa uzayı (PDF pt)
+    pub width: f32,        // Önceden pişirilmiş çizgi kalınlığı (pt)
+    pub force: f32,        // [0.0, 1.0] (vektör kalemde disk codec'te atlanır)
+    pub tilt_packed: u32,  // Paketli (altitude_u10 | azimuth_u11 | roll_u11)
+    pub dt_micros: u32,    // Önceki noktadan geçen mikrosaniye (ses timeOffset & delta codec)
+}
+// const_assert!(core::mem::size_of::<StrokePoint>() == 24);
+```
+
+### 2.3. `InkVertex` (`56 bytes`, `align(4)`) & `InkRibbonVertex` (`24 bytes`, `align(4)`)
+Metal 3 shader'ları (`Shaders.metal`) ve gelecek Android GLES 3.2 VBO ile bit-birebir uyumlu köşe yapıları:
+
+```rust
+/// Tam özellikli GPU vuruş köşesi (dokulu/eğimli/AA şerit + Metal 3 / GLES 3.2 parite).
+/// Toplam boyut: 56 bayt (14 x f32 / u32), hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InkVertex {
+    pub pos: [f32; 2],         // Sayfa uzayı (x, y)
+    pub normal: [f32; 2],      // Birim dış normal (AA kenar yumuşatma için)
+    pub uv: [f32; 2],          // (u: yay uzunluğu / genişlik, v: [-1.0, +1.0] kenar mesafesi)
+    pub color: [f32; 4],       // Premultiplied doğrusal RGBA (veya sRGB->OKLab shader girişi)
+    pub width: f32,            // Yerel çizgi kalınlığı (pt)
+    pub arc_length: f32,       // Vuruş başlangıcından kümülatif yay uzunluğu (kesikli/doku fazı)
+    pub edge_aa: f32,          // Analitik kenar mesafesi (-1..+1, fwidth AA)
+    pub brush_flags: u32,      // bit0=HIGHLIGHTER, bit1=PREDICTED, bit2=TAPE, bit3=LASER
+}
+// const_assert!(core::mem::size_of::<InkVertex>() == 56);
+
+/// Hafif vektör şerit köşesi (yüksek yoğunluklu saf vektör kalemler için 2.3x daha küçük bant genişliği).
+/// Toplam boyut: 24 bayt, hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InkRibbonVertex {
+    pub pos: [f32; 2],         // 8 B
+    pub rgba_packed: u32,      // 4 B (BGRA8 veya RGBA8 premultiplied)
+    pub edge_dist: f32,        // 4 B ([-1.0, +1.0] analitik fwidth AA)
+    pub arc_length: f32,       // 4 B (kesikli/noktalı faz)
+    pub flags: u32,            // 4 B
+}
+// const_assert!(core::mem::size_of::<InkRibbonVertex>() == 24);
+```
+
+### 2.4. `StampInstance` (`32 bytes`, `align(4)`)
+Kurşun kalem (3 turlu LCG scatter), suluboya ve büyük damga fırçaları (`[[instance_id]]`) için donanım örneklemeli GPU yapısı:
+
+```rust
+/// Metal 3 / GLES 3.2 hardware-instanced damga örneği (half4 FP16 fragment çıktısı ile).
+/// Toplam boyut: 32 bayt, hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StampInstance {
+    pub center: [f32; 2],      // 8 B — Damga merkezi (x, y)
+    pub size: [f32; 2],        // 8 B — (yarıçap_x, yarıçap_y)
+    pub rotation_rad: f32,     // 4 B — Fragment UV dönüş açısı (fixed/random/ahead/period/fluid)
+    pub opacity: f32,          // 4 B — [0.0, 1.0] eğim/basınç modüleli opaklık
+    pub rgba_packed: u32,      // 4 B — Paketli renk
+    pub texture_slot_and_seed: u32, // 4 B — Alt 16 bit: atlas slot ID, üst 16 bit: deterministik LCG seed
+}
+// const_assert!(core::mem::size_of::<StampInstance>() == 32);
+```
+
+### 2.5. `StrokePatchHeader` (`48 bytes`, `align(8)`) & `BrushConfigC` (`48 bytes`, `align(4)`)
+Kısmi/artımlı yeniden tessellation (`120 ms` donmamış kuyruk veya `chunkSize = 48` dilim güncellemesi) için delta başlığı:
+
+```rust
+/// Triple-buffered MTLBuffer içine yazılan artımlı vuruş yaması (delta patch) üstbilgisi.
+/// Toplam boyut: 48 bayt, hizalama: 8 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrokePatchHeader {
+    pub stroke_id_lo: u64,     // 128-bit UUID alt 64 bit
+    pub stroke_id_hi: u64,     // 128-bit UUID üst 64 bit
+    pub first_vertex_offset: u32, // MTLBuffer içinde güncellenen başlangıç indeksi
+    pub vertex_count: u32,     // Bu yamada yazılan vertex sayısı
+    pub frozen_vertex_count: u32, // Dondurulmuş (değişmeyecek) vertex sınırı
+    pub stamp_count: u32,      // Yazılan StampInstance sayısı (dokulu fırça ise)
+    pub dirty_min: [f32; 2],   // Etkilenen AABB sol-üst (kısmi tile invalidation için)
+    pub dirty_max: [f32; 2],   // Etkilenen AABB sağ-alt
+}
+// const_assert!(core::mem::size_of::<StrokePatchHeader>() == 48);
+// const_assert!(core::mem::align_of::<StrokePatchHeader>() == 8);
+
+/// Sıcak yol aktif fırça parametre paketi.
+/// Toplam boyut: 48 bayt, hizalama: 4 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrushConfigC {
+    pub brush_kind: u8,        // 0=Fountain, 1=Ballpoint, 2=Technical, 3=Calligraphy, 4=Pencil,
+                               // 5=Highlighter, 6=Watercolor, 7=Dashed, 8=Laser, 9=MaskingTape
+    pub width_source: u8,      // 0=Fixed, 1=Force, 2=Speed, 3=ForceAndSpeed, 4=Nib
+    pub nib_rule: u8,          // 0=None, 1=DownStroke, 2=BroadEdge
+    pub rotation_mode: u8,     // 0=Fixed, 1=Random, 2=Ahead, 3=Period, 4=Fluid
+    pub base_width: f32,       // Temel kalınlık (pt)
+    pub min_width_mul: f32,    // Varsayılan 0.40
+    pub max_width_mul: f32,    // Varsayılan 2.02
+    pub nib_angle_rad: f32,    // Varsayılan PI/2 (90°), Pencil Pro rollAngle ile dinamik
+    pub nib_thin: f32,         // Varsayılan 0.60
+    pub streamline: f32,       // [0.0, 1.0] stabilizasyon şiddeti
+    pub opacity: f32,          // [0.0, 1.0]
+    pub rgba_packed: u32,      // Premultiplied renk
+    pub stamp_spacing: f32,    // Çap yüzdesi (ör. 0.15)
+    pub flags: u32,            // bit0=STRAIGHT_SNAP, bit1=NON_BUILDUP, bit2=PRESSURE_CONE_85_75
+    pub reserved: u32,         // 16-bayt hizalama ve ileri uyumluluk için ayrılmış (0)
+}
+// const_assert!(core::mem::size_of::<BrushConfigC>() == 48);
+// const_assert!(core::mem::align_of::<BrushConfigC>() == 4);
+```
+
+### 2.6. Bit-Paketli Delta Dönüş Sözleşmesi (`u64`)
+Yüksek frekanslı C-ABI çağrıları ek struct kopyasını önlemek için `(offset << 32) | count` kuralını destekler:
+- Üst 32 bit (`val >> 32`): hedef tamponda yazılan ilk eleman ofseti (`u32`).
+- Alt 32 bit (`val & 0xFFFF_FFFF`): yazılan geçerli eleman sayısı (`u32`).
+- `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`): hata göstergesi — kesin neden `ink_get_last_error(eng)` ile okunur.
+
+---
+
+## 3. Sıcak Yol `extern "C"` C-ABI Fonksiyon İmzaları (`crates/ink-ffi/src/hot_path.rs`)
+
+> **Güvenlik Değişmezleri:**
+> 1. Her fonksiyon `std::panic::catch_unwind` ile sarılıdır; panik C-ABI sınırını ASLA geçmez.
+> 2. Tüm işaretçiler (`eng`, `samples`, `out_verts`, `out_patch`) null kontrolünden geçer.
+> 3. `out_cap` aşımı tespit edildiğinde `InkFfiStatus::BufferTooSmall` döner ve bellek taşması engellenir.
+> 4. `cbindgen` bu dosyadan otomatik `ink_core.h` + `module.modulemap` üretir.
+
+```rust
+/// Opak motor tanıtıcısı (Swift tarafında OpaquePointer).
+pub struct InkEngine { /* crates/ink-ffi içinde özel durum */ }
+
+/// C-ABI durum kodları.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InkFfiStatus {
+    Ok = 0,
+    NullPointer = -1,
+    BufferTooSmall = -2,
+    InvalidHandle = -3,
+    InvalidArgument = -4,
+    OutOfMemory = -5,
+    StrokeNotActive = -6,
+    InternalPanic = -99,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_create(
+    max_vertex_capacity: usize,
+    max_stamp_capacity: usize,
+) -> *mut InkEngine;
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_destroy(eng: *mut InkEngine);
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_get_last_error(eng: *const InkEngine) -> InkFfiStatus;
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_stroke_begin(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    layer_id: u32,
+    brush: *const BrushConfigC,
+) -> InkFfiStatus;
+
+/// 240 Hz coalescedTouches paketini sıfır heap tahsisiyle işler.
+#[no_mangle]
+pub unsafe extern "C" fn ink_push_samples(
+    eng: *mut InkEngine,
+    samples: *const RawTouchSample,
+    sample_count: usize,
+) -> InkFfiStatus;
+
+/// Apple Pencil estimationUpdateIndex (15-87 ms gecikmeli gerçek kuvvet) uzlaştırması.
+#[no_mangle]
+pub unsafe extern "C" fn ink_update_force(
+    eng: *mut InkEngine,
+    estimation_update_index: u64,
+    real_force: f32,
+    real_altitude: f32,
+    real_azimuth: f32,
+) -> InkFfiStatus;
+
+/// Geçici predictedTouches paketini (asla kalıcı modele eklenmez) günceller.
+#[no_mangle]
+pub unsafe extern "C" fn ink_set_predicted_samples(
+    eng: *mut InkEngine,
+    predicted: *const RawTouchSample,
+    count: usize,
+) -> InkFfiStatus;
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_clear_predicted(eng: *mut InkEngine) -> InkFfiStatus;
+
+/// Doğrudan Apple Silicon .storageModeShared MTLBuffer işaretçisine sıfır-kopya yazar.
+/// Dönen değer: (first_offset << 32) | written_count (hata durumunda u64::MAX).
+#[no_mangle]
+pub unsafe extern "C" fn ink_tessellate_into(
+    eng: *mut InkEngine,
+    out_verts: *mut InkVertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64;
+
+/// Hafif vektör şerit köşesi (24 B) doğrudan MTLBuffer yazımı.
+#[no_mangle]
+pub unsafe extern "C" fn ink_tessellate_ribbon_into(
+    eng: *mut InkEngine,
+    out_verts: *mut InkRibbonVertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64;
+
+/// Dokulu / kurşun kalem / damga fırçaları için doğrudan StampInstance MTLBuffer yazımı.
+#[no_mangle]
+pub unsafe extern "C" fn ink_tessellate_stamps_into(
+    eng: *mut InkEngine,
+    out_stamps: *mut StampInstance,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64;
+
+/// Vuruşu sonlandırır, 3B RDP + 45° şerit + 0-ms ScribbleToErase/DrawnShape denetimi yapar.
+/// out_gesture_kind: 0=NormalStroke, 1=AutoShapeSnapped, 2=ScribbleErased.
+#[no_mangle]
+pub unsafe extern "C" fn ink_stroke_end(
+    eng: *mut InkEngine,
+    out_verts: *mut InkVertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+    out_gesture_kind: *mut u8,
+) -> InkFfiStatus;
+
+#[no_mangle]
+pub unsafe extern "C" fn ink_stroke_cancel(eng: *mut InkEngine) -> InkFfiStatus;
+
+/// Poligon silgi (i_overlay) & rstar R*-Tree sıcak yolu.
+/// mode: 0=WholeStroke, 1=PrecisionVectorSlice, 2=HighlighterOnly.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_move_slice(
+    eng: *mut InkEngine,
+    x: f32,
+    y: f32,
+    radius: f32,
+    mode: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// R*-Tree hızlı alan/kement sorgusu (< 10 us @ 100k stroke).
+#[no_mangle]
+pub unsafe extern "C" fn ink_hit_test_rect(
+    eng: *const InkEngine,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    out_ids_lo: *mut u64,
+    out_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+```
+
+---
+
+## 4. Soğuk Yol `UniFFI` Şemaları (`crates/ink-ffi/src/cold_path.rs`)
+
+> **Kural:** Bu arayüzler **yalnızca arka plan aktör/kuyruklarından** çağrılır; 240 Hz dokunma döngüsünden çağrılması yasaktır.
+
+### 4.1. Temel Kayıtlar (Records)
+```rust
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct DocumentMetaRecord {
+    pub doc_id: String,               // UUID v4 / ULID
+    pub title: String,
+    pub folder_id: Option<String>,
+    pub order_key: String,            // LexoRank fractional index
+    pub page_count: u32,
+    pub stroke_count: u64,
+    pub is_vault_encrypted: bool,
+    pub created_unix_ms: i64,
+    pub updated_unix_ms: i64,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct PageMetaRecord {
+    pub page_id: String,              // ULID
+    pub doc_id: String,
+    pub order_key: String,            // LexoRank O(1) reorder
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub rotation_deg: u16,            // 0, 90, 180, 270
+    pub template_spec_json: String,   // Prosedürel vektör şablonu (< 20 KB motor)
+    pub pdf_pointer: Option<PdfPagePointer>,
+    pub drawing_revision: u64,
+    pub ocr_dirty: bool,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct LayerSpecRecord {
+    pub layer_id: u32,
+    pub name: String,
+    pub z_order: i32,
+    pub opacity: f32,
+    pub is_visible: bool,
+    pub is_locked: bool,
+    pub blend_mode: u8,               // 0=Normal, 1=Multiply (Highlighter)
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct UndoSummaryRecord {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: u32,
+    pub redo_depth: u32,
+    pub last_action_tag: Option<String>,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct SearchHitRecord {
+    pub doc_id: String,
+    pub page_id: String,
+    pub snippet: String,
+    pub rank_score: f64,
+    pub match_kind: u8,               // 0=HandwritingOCR, 1=PdfText, 2=RichText, 3=AudioTranscript
+}
+```
+
+### 4.2. Soğuk Yol Nesne ve Callback Trait'leri
+```rust
+/// Belge, katman, undo ve CRDT oturumu (uniffi::Object — Send + Sync).
+pub trait DocumentSessionApi: Send + Sync {
+    fn open_document(&self, path: String) -> Result<DocumentMetaRecord, InkCoreError>;
+    fn save_document_atomic(&self, doc_id: String) -> Result<u64, InkCoreError>;
+    fn list_pages(&self, doc_id: String) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+    fn reorder_page(&self, page_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
+    fn manage_layer(&self, page_id: String, op_json: String) -> Result<Vec<LayerSpecRecord>, InkCoreError>;
+    fn undo_scoped(&self, doc_id: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
+    fn redo_scoped(&self, doc_id: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
+    fn search_fts5(&self, query: String, limit: u32) -> Result<Vec<SearchHitRecord>, InkCoreError>;
+    fn export_crdt_delta(&self, doc_id: String, since_vv_bytes: Vec<u8>) -> Result<Vec<u8>, InkCoreError>;
+    fn apply_crdt_delta(&self, doc_id: String, delta_bytes: Vec<u8>) -> Result<u32, InkCoreError>;
+}
+
+/// Platform (Swift CKSyncEngine / HTTP / Android WorkManager) bulut taşıyıcısı (uniffi::CallbackInterface).
+pub trait CloudStorageAdapter: Send + Sync {
+    fn head(&self, remote_path: String) -> Result<Option<RemoteObjectMeta>, InkCoreError>;
+    fn get_chunk(&self, sha256_hex: String) -> Result<Vec<u8>, InkCoreError>;
+    fn put_chunk_if_absent(&self, sha256_hex: String, zstd_bytes: Vec<u8>) -> Result<(), InkCoreError>;
+    fn put_manifest_if_match(
+        &self,
+        doc_id: String,
+        expected_etag: Option<String>,
+        manifest_bytes: Vec<u8>,
+    ) -> Result<String, InkCoreError>;
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct RemoteObjectMeta {
+    pub etag: String,
+    pub byte_size: u64,
+    pub updated_unix_ms: i64,
+}
+```
+
+---
+
+## 5. `.lnote` `packageV2` Belge Konteyneri & Binary Stroke Codec Şeması
+
+### 5.1. Dizin Konteyneri Düzeni
+Yerel çalışma kopyası (ve paylaşımda Zstd/ZIP dış zarfı) atomik, ileri-uyumlu ve içerik-adreslidir:
+
+```text
+<document_uuid>.lnote/
+├── manifest.lnm              # İleri uyumluluk kapısı (minReader, formatVersion, sayaçlar)
+├── basenote.json             # Hafif üstveri (strokeCountBeforeSaving, kapak, klasör, yer imleri)
+├── thumb.webp                # O(1) QuickLook kapağı (480x640, ~20-30 KB; sayfa/PDF açmadan okunur!)
+├── doc.sqlite                # Yerel WAL + append-only StrokeOp + FTS5 + FSRS-5
+├── pages/
+│   └── <page_ulid>.lpage     # Sayfa düzeni, katman ağacı, PdfPagePointer, aktif chunk referansları
+├── chunks/
+│   └── <sha256>.zst          # Değişmez (immutable) Zstd sıkıştırılmış vuruş/CRDT parçaları
+├── pdfs/
+│   └── <sha256>.pdf          # Tekilleştirilmiş PDF kaynağı (sayfa çoğaltmada 0 kopya!)
+└── audio/
+    └── <track_ulid>_000.opus # 15 dakikalık (900 s) kesinti-dayanıklı ses segmentleri
+```
+
+### 5.2. `manifest.lnm` JSON Sözleşmesi (`minReader` Kapısı)
+```json
+{
+  "format": "lnote-packageV2",
+  "formatVersion": 2,
+  "minReader": 2,
+  "writerVersion": "inkforge-0.1.0",
+  "documentId": "01JFX9Q8A2K7M4P3R6V8W0Y2Z4",
+  "writtenAt": "2026-12-05T13:00:00Z",
+  "pageCount": 12,
+  "pdfCount": 1,
+  "audioCount": 0,
+  "encryptedVault": false
+}
+```
+> **Zorunlu Kapı Kuralı:** Okuyucu sürümü `CURRENT_READER_VERSION < manifest.minReader` ise belgeyi **ASLA** açıp üzerine yazmaz; `InkCoreError::UnsupportedMinReader` döndürerek kullanıcıyı uygulama güncellemesine yönlendirir.
+
+### 5.3. `basenote.json` & `PdfPagePointer` Sözleşmesi
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PdfPagePointer {
+    /// pdfs/<pdf_hash>.pdf içindeki 64-karakter küçük harf SHA-256 özeti.
+    pub pdf_hash: String,
+    /// 0-tabanlı PDF sayfa indeksi.
+    pub page_index: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BaseNoteMeta {
+    pub document_id: String,
+    pub title: String,
+    pub folder_id: Option<String>,
+    pub order_key: String,
+    pub cover_id: Option<String>,
+    pub tags: Vec<String>,
+    /// Yazım öncesi doğrulama bekçisi: disk okuma sonrası vuruş sayısı eşleşmezse kayıt iptal/kurtarma tetiklenir!
+    pub stroke_count_before_saving: u64,
+    pub page_order: Vec<String>,      // ULID listesi (LexoRank ile tutarlı)
+    pub updated_hlc: HlcTimestamp,
+}
+```
+
+### 5.4. Kompakt Binary Stroke Codec (`crates/ink-doc/src/codec.rs`)
+Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) `force`, `altitude`, `azimuth`, `roll` kanallarını atlayarak **`%40–50` disk ve senkronizasyon tasarrufu** sağlar:
+
+| Alan | Bayt / Kodlama | Açıklama |
+|---|---|---|
+| `magic` | `4 B` (`b"INKS"`) | Biçim doğrulama |
+| `codec_version` | `1 B` (`0x01`) | İleri uyumluluk |
+| `channel_mask` | `1 B` | `bit0=WIDTH`, `bit1=FORCE`, `bit2=TILT_AZIMUTH`, `bit3=ROLL`, `bit4=OPACITY`, `bit5=AUDIO_OFFSET` |
+| `point_count` | `varint (u32)` | 3B RDP sonrası nokta sayısı |
+| `x_deltas`, `y_deltas` | `ZigZag varint` (`0.01 pt` nicemleme) | İlk nokta mutlak `i32`, sonrakiler 2. derece delta (`dx - prev_dx`) |
+| `width_deltas` | `ZigZag varint` (`0.01 pt`) | `bit0` açıksa |
+| `dt_micros` | `varint (u32)` | Ses senkronizasyonu (`timeOffset`) için göreli mikrosaniye |
+| `optional_channels` | Yalnızca `channel_mask` bitleri açıksa | Dokulu/kurşun/suluboya fırçalarda `u8`/`u16` nicemli kuvvet & eğim |
+| Dış Zarf | **Zstd (seviye 3)** | `chunks/<sha256>.zst` dosyasında depolanır |
+
+---
+
+## 6. CRDT & Canlı İşbirliği Sözleşmeleri (`crates/ink-crdt/`, `crates/ink-sync/`)
+
+CollaNote'un işbirliği modunda Undo/Redo'yu kapatma kısıtını aşmak için tüm belge mutasyonları deterministik **HLC + OR-Set CRDT** işlemleriyle temsil edilir:
+
+```rust
+/// Hibrit Mantıksal Saat (Hybrid Logical Clock) — toplam sıralama (Ord) garantili.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct HlcTimestamp {
+    /// Fiziksel saat (Unix milisaniye, monotonik olarak ileri taşınır).
+    pub wall_ms: u64,
+    /// Aynı milisaniyedeki nedensel sayaç.
+    pub logical: u16,
+    /// Deterministik eşitlik bozucu cihaz/oturum kimliği (hashlenmiş u64).
+    pub replica_id: u64,
+}
+
+/// Her atomik CRDT işleminin küresel benzersiz kimliği.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct OpId {
+    pub timestamp: HlcTimestamp,
+    pub actor_id: u64,
+    pub seq: u64,
+}
+
+/// 2x3 afin dönüşüm matrisi (kement taşıma/ölçekleme/döndürme).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Affine2D {
+    pub a: f32, pub b: f32, pub c: f32,
+    pub d: f32, pub tx: f32, pub ty: f32,
+}
+
+/// OR-Set + LWW-Map uyumlu vuruş ve katman CRDT işlem türleri.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum StrokeOpKind {
+    /// Yeni vuruş ekler (OR-Set add tag = OpId).
+    Add {
+        page_id: String,
+        layer_id: u32,
+        stroke_id: [u8; 16],
+        brush_blob: Vec<u8>,
+        codec_points_zst: Vec<u8>,
+        audio_track_id: Option<String>,
+        audio_offset_ms: Option<u64>,
+    },
+    /// Mevcut vuruşu mantıksal olarak siler (OR-Set observed tags -> tombstone).
+    Tombstone {
+        page_id: String,
+        stroke_id: [u8; 16],
+        observed_add_ops: Vec<OpId>,
+    },
+    /// i_overlay poligon silgi bölmesi: eski vuruşu tombstone'layıp yeni alt-vuruşları atomik ekler.
+    SplitByEraser {
+        page_id: String,
+        removed_stroke_id: [u8; 16],
+        observed_add_ops: Vec<OpId>,
+        replacement_strokes: Vec<([u8; 16], Vec<u8>)>,
+    },
+    /// Kement dönüşümü (komütatif değil -> HLC LWW veya kompozisyon zinciri).
+    Transform {
+        page_id: String,
+        stroke_ids: Vec<[u8; 16]>,
+        matrix: Affine2D,
+    },
+    /// Renk / opaklık / katman değişikliği (LWW per-field).
+    Restyle {
+        page_id: String,
+        stroke_ids: Vec<[u8; 16]>,
+        new_rgba: Option<u32>,
+        new_layer_id: Option<u32>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StrokeOp {
+    pub op_id: OpId,
+    /// Kullanıcı-kapsamlı Undo/Redo (ScopedUndoManager) için tersine çevrilen işlem referansı.
+    pub reverses_op: Option<OpId>,
+    /// İşlem grubu (ör. tek silgi süpürmesi = tek Undo adımı).
+    pub tx_group_id: Option<u64>,
+    pub kind: StrokeOpKind,
+}
+```
+
+### Canlı İşbirliği WebSocket Çerçeve Öneki Sözleşmesi
+- `0x01` (**Ephemeral / Geçici Kanal — 30 Hz**): Canlı çizim önizlemesi, imleç koordinatı, lazer işaretçi. CRDT günlüğüne ve diske **ASLA** yazılmaz.
+- `0x02` (**Durable / Kalıcı CRDT Kanalı**): Kalem kalkışında üretilen `StrokeOp` ikili paketi (Zstd/postcard, `~150–400 B`). Kopma dönüşünde yalnızca eksik `VersionVector` deltaları çekilir.
+- `0x03` (**Snapshot / Bootstrap Kanalı**): Geç katılan istemci için en güncel içerik-adresli parça listesi + `VersionVector`.
+
+---
+
+## 7. Merkezi Hata Sözleşmeleri (`InkCoreError`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] // uniffi::Error
+pub enum InkCoreError {
+    #[error("Storage I/O failure: {detail}")]
+    StorageIo { detail: String },
+
+    #[error("Corrupt .lnote package or chunk checksum mismatch: {detail}")]
+    CorruptPackage { detail: String },
+
+    #[error("Document requires newer reader version {required} (current: {current})")]
+    UnsupportedMinReader { required: u32, current: u32 },
+
+    #[error("Save integrity guard failed: expected {expected_strokes} strokes, found {actual_strokes}")]
+    IntegrityMismatch { expected_strokes: u64, actual_strokes: u64 },
+
+    #[error("Vault authentication or AEAD decryption failed")]
+    CryptoAuthFailed,
+
+    #[error("CRDT causal merge failed: {detail}")]
+    CrdtMergeError { detail: String },
+
+    #[error("Irreducible cloud sync conflict on document {doc_id} (etag: {remote_etag})")]
+    SyncConflict { doc_id: String, remote_etag: String },
+
+    #[error("Memory budget exceeded: requested {requested_bytes} B > ceiling {ceiling_bytes} B")]
+    OomBudgetExceeded { requested_bytes: u64, ceiling_bytes: u64 },
+
+    #[error("Invalid argument: {detail}")]
+    InvalidArgument { detail: String },
+}
+```
+
+---
+
+## 8. Sözleşme Değişiklik Protokolü (Dev A ↔ Dev B)
+
+1. Değişiklik ihtiyacını tespit eden geliştirici `/grill-me` ile tasarım etkisini netleştirir.
+2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
+3. PR açılır; hem **Dev A (Imran)** hem **Dev B (Friend)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
+4. `main`'e merge sonrası `docs/HANDOFF_LOG.md` güncellenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.

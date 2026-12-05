@@ -1,0 +1,93 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ink-contracts",
+    "crates/ink-math",
+    "crates/ink-brushes",
+    "crates/ink-eraser",
+    "crates/ink-doc",
+    "crates/ink-storage",
+    "crates/ink-crdt",
+    "crates/ink-sync",
+    "crates/ink-study",
+    "crates/ink-ffi",
+    "crates/ink-sandbox",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "LicenseRef-Proprietary"
+authors = ["Imran (Dev A)", "Friend (Dev B)"]
+repository = "https://github.com/<org>/inkforge-notes"
+
+[workspace.dependencies]
+# Internal workspace crates
+ink-contracts = { path = "crates/ink-contracts" }
+ink-math = { path = "crates/ink-math" }
+ink-brushes = { path = "crates/ink-brushes" }
+ink-eraser = { path = "crates/ink-eraser" }
+ink-doc = { path = "crates/ink-doc" }
+ink-storage = { path = "crates/ink-storage" }
+ink-crdt = { path = "crates/ink-crdt" }
+ink-sync = { path = "crates/ink-sync" }
+ink-study = { path = "crates/ink-study" }
+ink-ffi = { path = "crates/ink-ffi" }
+
+# Core math, geometry, spatial index & polygon clipping
+glam = "0.29"
+kurbo = "0.11"
+i_overlay = "1.9"
+rstar = "0.12"
+
+# Serialization, compression, IDs & hashing
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+zstd = { version = "0.13", default-features = false }
+sha2 = "0.10"
+ulid = { version = "1.1", features = ["serde"] }
+thiserror = "2.0"
+
+# Storage & cryptography (cold path)
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+
+# Windows live drawing workbench (optional feature in ink-sandbox until T-012)
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.29"
+
+# Testing & benchmarking
+proptest = "1.5"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+# Release profile tuned for iPadOS / Android mobile size (< 45 MB cap) & deterministic latency
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Benchmark profile keeps symbols for flamegraphs/criterion while staying fully optimized
+[profile.bench]
+inherits = "release"
+opt-level = 3
+strip = false
+debug = true

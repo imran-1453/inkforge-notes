@@ -1,0 +1,125 @@
+name: iOS XCFramework & iPadOS Build
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "crates/**"
+      - "apple/**"
+      - ".github/workflows/ios-xcframework.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/ink-contracts/**"
+      - "crates/ink-ffi/**"
+      - "apple/**"
+      - ".github/workflows/ios-xcframework.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-xcframework-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+jobs:
+  build-xcframework:
+    name: Build InkCore.xcframework (macos-15)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install Rust toolchain with Apple iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-xcframework
+
+      - name: Install cbindgen (cached via cargo bin)
+        run: |
+          if ! command -v cbindgen >/dev/null 2>&1; then
+            cargo install cbindgen --locked
+          fi
+          cbindgen --version
+
+      - name: Build libink_ffi.a for physical iPadOS (aarch64-apple-ios)
+        run: cargo build -p ink-ffi --release --target aarch64-apple-ios
+
+      - name: Build libink_ffi.a for Apple Silicon iPad Simulator (aarch64-apple-ios-sim)
+        run: cargo build -p ink-ffi --release --target aarch64-apple-ios-sim
+
+      - name: Generate C header (ink_core.h) & Clang module.modulemap
+        run: |
+          mkdir -p build/include
+          cbindgen --config crates/ink-ffi/cbindgen.toml \
+            --crate ink-ffi \
+            --output build/include/ink_core.h
+          cat <<'EOF' > build/include/module.modulemap
+          module InkCoreFFI {
+              header "ink_core.h"
+              export *
+          }
+          EOF
+          ls -la build/include
+
+      - name: Package InkCore.xcframework
+        run: |
+          rm -rf build/InkCore.xcframework
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libink_ffi.a \
+            -headers build/include \
+            -library target/aarch64-apple-ios-sim/release/libink_ffi.a \
+            -headers build/include \
+            -output build/InkCore.xcframework
+          du -sh build/InkCore.xcframework
+
+      - name: Enforce iOS static library size gate (< 15 MB per slice)
+        run: |
+          for SLICE in \
+            target/aarch64-apple-ios/release/libink_ffi.a \
+            target/aarch64-apple-ios-sim/release/libink_ffi.a; do
+            SIZE_BYTES=$(stat -f%z "$SLICE")
+            echo "$SLICE = ${SIZE_BYTES} bytes"
+            if [ "$SIZE_BYTES" -gt 15728640 ]; then
+              echo "::error::iOS static library $SLICE exceeded 15 MB gate!"
+              exit 1
+            fi
+          done
+
+      - name: Upload InkCore.xcframework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkCore-xcframework
+          path: build/InkCore.xcframework
+          retention-days: 14
+
+      - name: Optional Xcode iPadOS Simulator Build (active once apple/InkForgeApp.xcodeproj exists)
+        run: |
+          if [ -d "apple/InkForgeApp.xcodeproj" ]; then
+            cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
+            xcodebuild build \
+              -project apple/InkForgeApp.xcodeproj \
+              -scheme InkForgeApp \
+              -destination 'generic/platform=iOS Simulator' \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            echo "apple/InkForgeApp.xcodeproj not yet created (expected until Sprint 4 / T-013); skipping Xcode shell build."
+          fi

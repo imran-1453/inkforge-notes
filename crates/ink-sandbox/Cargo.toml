@@ -1,0 +1,23 @@
+[package]
+name = "ink-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# GUI dependencies stay behind `gui` on Day 1 so headless Linux CI passes without X11/Wayland headers.
+# Dev A enables `--features gui` (or sets default + CI apt libs) during T-012.
+default = []
+gui = ["dep:eframe", "dep:egui"]
+
+[dependencies]
+eframe = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+ink-brushes = { workspace = true }
+ink-contracts = { workspace = true }
+ink-eraser = { workspace = true }
+ink-math = { workspace = true }
+
+[lints]
+workspace = true

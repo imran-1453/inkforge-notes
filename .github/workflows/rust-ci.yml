@@ -1,0 +1,73 @@
+name: Rust Core CI (Linux & Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "crates/**"
+      - ".github/workflows/rust-ci.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check-fmt-clippy-test:
+    name: Rust Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable + rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit & property tests
+        run: cargo test --workspace
+
+      - name: Verify C-ABI FFI crate builds cleanly
+        run: cargo build -p ink-ffi --release
+
+      - name: Verify ink-ffi release library size budget (< 15 MB)
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            LIB="target/release/libink_ffi.a"
+          else
+            LIB="target/release/ink_ffi.lib"
+          fi
+          if [ -f "$LIB" ]; then
+            SIZE_BYTES=$(wc -c < "$LIB")
+            SIZE_MB=$((SIZE_BYTES / 1024 / 1024))
+            echo "ink-ffi static library size: ${SIZE_BYTES} bytes (~${SIZE_MB} MB)"
+            if [ "$SIZE_BYTES" -gt 15728640 ]; then
+              echo "::error::ink-ffi static lib exceeded 15 MB size gate!"
+              exit 1
+            fi
+          fi

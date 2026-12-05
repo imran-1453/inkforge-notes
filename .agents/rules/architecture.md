@@ -1,0 +1,46 @@
+---
+description: Always-on architectural guardrails for inkforge-notes (120Hz budget, zero-copy C-ABI, no wgpu/Vello on iPad, <45MB bundle cap, 16KB ELF alignment, strict clean-room).
+---
+
+# Mimari Güvenlik Korkulukları (`architecture.md`)
+
+Bu kurallar **her zaman aktiftir** ve hiçbir görevde (`T-001`..`T-042`) ihlal edilemez.
+
+## 1. 120 Hz ProMotion & 240 Hz Sıcak Yol Bütçesi (`< 8.33 ms`)
+- **Toplam Kare Bütçesi:** `1 / 120 s = 8.333 ms` (`8,333 µs`). iPadOS 18+ `UIUpdateLink` (`wantsLowLatencyEventDispatch = true`, `wantsImmediatePresentation = true`) ile **1 karelik** cam-gecikmesi korunur.
+- **CPU Sıcak Yol SLA:**
+  - Dokunma örneği işleme + tessellation: `p50 < 175 µs`, `p99 < 250 µs` (tek örnek `< 60 µs`).
+  - Poligon silgi (`i_overlay` + `rstar`): `p99 < 300 µs`.
+- **Sıcak Yolda Sıfır Heap Tahsisi:** `ink-math`, `ink-brushes`, `ink-eraser` ve `ink-ffi` sıcak yol fonksiyonları önceden ayrılmış arena tamponları veya doğrudan hedef dilimler (`&mut [InkVertex]`) üzerinde çalışır.
+- **Sıcak Yolda `UniFFI` / JSON / Protobuf KESİNLİKLE YASAKTIR:** 240 Hz dokunma, tahmin, silgi ve kement önizleme akışı yalnızca `#[repr(C)]` + ham `extern "C"` C-ABI (`~2–5 ns`) ile çalışır. `UniFFI` yalnızca **soğuk yolda** (dosya açma/kaydetme, klasör listesi, CRDT delta paketleme, ayarlar, FSRS) kullanılır.
+
+## 2. Apple Silicon Unified Memory Sıfır-Kopya Köprüsü
+- Swift katmanı başlangıçta **üçlü tamponlu (triple-buffered)** `.storageModeShared` `MTLBuffer` halkası ayırır (`DispatchSemaphore(value: 3)` + command-buffer completion handler ile senkronize edilir).
+- Swift, aktif dilimin `buffer.contents()` ham işaretçisini doğrudan Rust `extern "C"` fonksiyonuna geçirir; Rust üçgen/damga verilerini **doğrudan GPU'nun okuyacağı paylaşımlı RAM'e** yazar (`0 memcpy`, `0 ARC`, `0 CoW`).
+- Her `extern "C"` sınırı `std::panic::catch_unwind` ile sarılır ve `out_cap` sınırını açıkça doğrular; panik C-ABI sınırını ASLA aşamaz (`panic = "abort"` / caught status code).
+
+## 3. iPadOS GPU Kuralı: `wgpu` / `Vello` KESİNLİKLE YASAKTIR
+- iPadOS ve iOS üzerinde render motoru doğrudan **Swift 6 + Metal 3 (`MTLRenderCommandEncoder`, `CAMetalLayer`, `UIUpdateLink`)** olarak kalır.
+- `wgpu`, `Vello` veya çapraz-platform swapchain soyutlamaları iPadOS'ta `+1–2 kare` (`+8.33–16.67 ms`) gecikme ve `+8–15 MB` boyut eklediği için **yasaktır**.
+- `crates/ink-sandbox` yalnızca Windows geliştirici laboratuvarı (`egui`/`winit`) içindir; iOS ikilisine bağlanmaz.
+
+## 4. Paket Boyutu (`< 45 MB`) & Sıfır Gömülü ML Ağırlığı
+- **Çıkarılmış Uygulama Paketi Tavanı:** `< 45 MB` (Faz 1–3 çekirdek hedefi `< 25 MB`). Tek bir PR paket boyutunu `> 500 KB` büyütüyorsa mimari gerekçe ve çift onay şarttır.
+- **0 Bayt Gömülü Nöral Ağırlık:** Ana pakette `.mlmodelc`, `.gguf`, `.onnx` veya gömülü `CPython`/`SymPy` (`44 MiB`) bulunamaz.
+  - Şekil tanıma (`DrawnShape`) ve karalama silgisi (`ScribbleToErase`) **`%100` saf geometri** (`< 0.5 ms`) ile yazılır — CoreML donmaları (1.5–8 s) yasaktır.
+  - AI, OCR, STT ve Çeviri için öncelik Apple yerel OS çerçevelerindedir (`FoundationModels`, `PKStrokeRecognizer`/`Vision`, `Speech`, `Translation`) + ince `URLSession` SSE istemcisi (ağır 3. parti LLM SDK'ları yasak!).
+  - Ağır ASR/CAS/font/kapak/çıkartma paketleri yalnızca **On-Demand Resources (ODR) / isteğe bağlı indirme** ile gelir.
+- **Prosedürel Şablonlar:** Statik yüzlerce PDF kağıt şablonu gömmek yasaktır; tüm kağıt şablonları `< 20 KB` prosedürel vektör/shader motoruyla üretilir.
+
+## 5. Bellek Zırhı, Ana İş Parçacığı ve Depolama Güvenliği
+- **Bitmap Güvenlik Tavanı:** Tekil raster tahsisi `os_proc_available_memory() / 4` ve `16,384 px / 100 MP` sınırını geçemez; PDF sayfalarında `MetalCanvasView` tembel (`lazy`) tahsis edilir ve ekran dışı sayfalar boşaltılır.
+- **Ana İş Parçacığı Koruması:** `Watchdog` (`0.4 s` eşik) ve `MainThreadTripwire` 1. fazdan itibaren açıktır. Disk I/O, SQLite, PDF XObject küçültme ve OCR daima arka plan aktör/kuyruklarındadır.
+- **iCloud `code 1772` & `UIDocument` Yasağı:** Aktif çalışma belgeleri yerel sandbox'ta atomik `.lnote` + SQLite WAL ile tutulur (`UIDocument`/`NSFilePresenter` kullanılmaz); kişisel iCloud eşitlemesi yalnızca atomik `CKSyncEngine` (`CKRecord` + `CKAsset`) üzerinden yürütülür.
+
+## 6. Gelecek Android & Çapraz-Platform Hazırlığı
+- Tüm çekirdek Rust crate'leri (`ink-contracts`, `ink-math`, `ink-brushes`, `ink-eraser`, `ink-doc`, `ink-storage`, `ink-crdt`, `ink-sync`, `ink-study`, `ink-ffi`) sıfır Apple/UIKit bağımlılığıyla derlenir.
+- Gelecek Android ARM64 `cdylib` hedefleri için **16 KB (`0x4000`) ELF `PT_LOAD` sayfa hizalaması** (`-C link-arg=-Wl,-z,max-page-size=16384`) `.cargo/config.toml` içinde korunur ve render sınırı `CanvasRenderBackend` soyutlamasına uyar.
+
+## 7. %100 Clean-Room & Gizlilik Hijyeni
+- Üçüncü parti uygulamalardan kopya kaynak/ikili kod, tescilli varlık, DRM/lisans atlatma mantığı, karantina/sideload bileşeni veya sabit kodlanmış gizli anahtar/token **KESİNLİKLE YASAKTIR**.
+- Tüm kriptografik kasalar gerçek standartlarla (Keychain/Secure Enclave + Argon2id + ChaCha20-Poly1305 AEAD) kurulur; düz metin HTTP (`NSAllowsArbitraryLoads` / `usesCleartextTraffic`) yalnızca yerel kullanıcı onaylı LAN Wi-Fi aktarımıyla sınırlandırılır.

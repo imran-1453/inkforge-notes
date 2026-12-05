@@ -1,0 +1,762 @@
+# Teknik Şartname 04: iPadOS 240 Hz Dokunma Hattı, Apple Pencil Pro, Çoklu Katman ve Çoklu Pencere (`T-019` – `T-023`)
+
+> **Sahip:** Dev A (İmran) — `apple/InkForgeApp/Input/`, `apple/InkForgeApp/Canvas/`
+> **Mimari İlke:** `UIGestureRecognizer` gecikmesini atlayan doğrudan `UIResponder` + iPadOS 18+ `UIUpdateLink` **1-kare (~8,33 ms)** cam-gecikmesi, eksiksiz Apple Pencil Pro entegrasyonu (`Squeeze`, `Hover`, `Double-Tap`, `rollAngle`), 4 görünüm modlu tekil kamera, 11-komutlu Çoklu Katman yığını ve kesintisiz çoklu pencere / çalışma katmanları.
+> **Temiz-Oda Bildirimi:** Bu şartname, Freenotes ve CollaNote saha derslerinden sentezlenen %100 özgün, temiz-oda (`clean-room`) iPadOS 18+ / Swift 6 mühendislik tasarımıdır.
+
+---
+
+## İçindekiler ve Görev Haritası
+
+| Görev ID | Başlık | Ana Dizin / Modül | Birincil SLA / Hedef |
+| :--- | :--- | :--- | :--- |
+| **`T-019`** | Doğrudan `UIResponder` `InkTouchView` ve iOS 18+ `UIUpdateLink` 1-Kare Hattı | `apple/InkForgeApp/Input/InkTouchView.swift` | 240 Hz `coalesced`, `UIUpdateLink` ≤ 8,33 ms (1 kare), `predicted` kalıcı değil |
+| **`T-020`** | `PalmRejectionEngine` ve Tam Apple Pencil Pro + Fiziksel 1:1 Cetvel Entegrasyonu | `apple/InkForgeApp/Input/PalmRejectionEngine.swift` | `62/72/82 pt` eşik, otomatik kalem kilidi, `ArcMenuView`, `Hover`, `rollAngle`, `DevicePpi` |
+| **`T-021`** | 4 Viewport/Kaydırma Modu, Sonsuz Tuval, Sayfa Genişletme ve Zoom Kilidi | `apple/InkForgeApp/Canvas/ViewportCamera2D.swift` | Tekil Metal bağlamıyla 4 mod, `ExtendPage`, `Pull-to-Add`, `ZoomLock` |
+| **`T-022`** | Çoklu Katman Kompozitörü ve Katman Yönetimi Arayüzü | `apple/InkForgeApp/Canvas/LayerStackManager.swift` | 11 Undo/Redo komutu, karışık Z-sıralı birleştirme, gizli katman VRAM tahliyesi |
+| **`T-023`** | 4 Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Multi-Window ve Kayan Çalışma Araçları | `apple/InkForgeApp/Canvas/SplitWorkspaceView.swift` | İlk temasta kalem odağı, "Reading in Duplicate", Stage Manager, PiP Tarayıcı/Video |
+
+---
+
+## `T-019`: Doğrudan `UIResponder` `InkTouchView` ve iOS 18+ `UIUpdateLink` 1-Kare Düşük Gecikme Hattı
+
+### 1. Görev Özeti & Kapsam
+Standart `UIPanGestureRecognizer`, kalem dokunduktan sonra ~10 pt hareket eşiği bekleyerek 1–2 kare gecikme ekler ve ilk noktaları yutar. Standart `CADisplayLink` ise UIKit çift tamponlaması nedeniyle dokunma anından ekrandaki cama ulaşana kadar **2 kare (~16,67 ms @ 120 Hz)** gecikme üretir (`CollaNote DK2LivePanel` donanım ölçümü).
+- **Kapsam:**
+  1. `UIGestureRecognizer` katmanını tamamen atlayan doğrudan `UIResponder` alt sınıfı **`InkTouchView`** (`touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, **`touchesEstimatedPropertiesUpdated`**).
+  2. Tüm **240 Hz `coalescedTouches`** örneklerinin (`preciseLocation`, `force`, `altitude`, `azimuth`, `roll_angle`, `timestamp_sec`, `estimation_update_index`, `zoom_scale`) sıfır-kopya yığın tamponu (`InlineTouchBatch`) ile toplanıp `ink_push_samples` + `ink_tessellate_ribbon_into` / `ink_tessellate_into` / `ink_tessellate_stamps_into` C-ABI çağrılarıyla sıfır-kopya işlenmesi.
+  3. **`predictedTouches`** örneklerinin yalnızca geçici tahmin katmanına (`ink_set_predicted_samples` / `ink_clear_predicted`) yönlendirilmesi ve **asla kalıcı veri modeline kaydedilmemesi**.
+  4. **`touchesEstimatedPropertiesUpdated(_:)`** geri çağırımından `15–90 ms` gecikmeyle gelen gerçek Apple Pencil kuvvet/eğim verilerinin `estimation_update_index` anahtarıyla Rust `ink_update_force` fonksiyonuna iletilmesi.
+  5. iPadOS 18+ **`UIUpdateLink`** (`wantsLowLatencyEventDispatch = true`, `wantsImmediatePresentation = true`, `CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)`) ile **1-kare (~8,33 ms)** sunum + iPadOS 17 için otomatik `CADisplayLink` geri dönüşü + `Info.plist` `CADisableMinimumFrameDurationOnPhone = true`.
+  6. Gerçek zamanlı **örnekten-cama (sample-to-glass)** gecikme telemetrisi (`glassMillis`, `lateFrames`, `longestFrameGap`, p50/p90/p99).
+
+### 2. Kesin Dosya & Modül Haritası
+
+```text
+apple/InkForgeApp/
+├── Info.plist                             # CADisableMinimumFrameDurationOnPhone = true
+└── Input/
+    ├── InkTouchView.swift                 # UIResponder sıcak yol yakalayıcı (0 GestureRecognizer gecikmesi)
+    ├── LowLatencyFrameDriver.swift        # UIUpdateLink (iOS 18+) / CADisplayLink (< iOS 18) sürücüsü
+    ├── TouchSamplePacker.swift            # UITouch -> RawTouchSample (48 B) yığın tamponu dönüştürücüsü
+    └── LatencyTelemetryTracker.swift      # Sample-to-glass ms, p50/p90/p99, lateFrames, longestFrameGap
+```
+
+### 3. Tam Struct / Protocol / Class Sözleşmeleri
+
+```swift
+import UIKit
+import QuartzCore
+import InkCoreFFI
+
+/// 240 Hz sıcak yolda heap tahsisatsız yığın tamponu (en fazla 32 coalesced + 8 predicted / çağrı).
+public struct InlineTouchBatch {
+    public static let maxCoalesced = 32
+    public static let maxPredicted = 8
+    // Swift 6 UnsafeMutableBufferPointer (start'ta 1 kez ayrılır, her karede yeniden kullanılır)
+}
+
+/// Düşük gecikme kare sürücüsü soyutlaması (UIUpdateLink vs CADisplayLink).
+@MainActor
+public protocol FrameDriverDelegate: AnyObject {
+    func frameDriverDidTick(
+        modelTime: CFTimeInterval,
+        targetPresentationTime: CFTimeInterval,
+        frameInterval: CFTimeInterval
+    )
+}
+
+@MainActor
+public final class LowLatencyFrameDriver {
+    public weak var delegate: FrameDriverDelegate?
+    public var lowLatencyEnabled: Bool = true { didSet { reconfigure() } }
+    public private(set) var isActive: Bool = false
+
+    /// iOS 18+ UIUpdateLink: wantsLowLatencyEventDispatch = true, wantsImmediatePresentation = true
+    /// < iOS 18: CADisplayLink (preferredFrameRateRange = 80..120, preferred 120)
+    public init(hostView: UIView)
+    public func setDrawingActive(_ active: Bool) // Kalem ekrandayken 120 Hz, boşta duraklatılır!
+}
+
+/// Doğrudan UIResponder yakalayıcı.
+public final class InkTouchView: UIView {
+    public weak var renderDelegate: InkTouchRenderDelegate?
+    public let palmRejection: PalmRejectionEngine
+    public let latencyTracker = LatencyTelemetryTracker()
+
+    private var activeTouch: UITouch?
+    private var coalescedScratch: UnsafeMutableBufferPointer<RawTouchSample>
+    private var predictedScratch: UnsafeMutableBufferPointer<RawTouchSample>
+    private var currentZoomScale: CGFloat = 1.0
+    private var canvasOriginOffset: CGPoint = .zero
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?)
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?)
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?)
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?)
+    public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>)
+}
+
+public struct LatencyMetricsSnapshot: Sendable {
+    public let sampleCount: UInt64
+    public let p50GlassMillis: Double
+    public let p90GlassMillis: Double
+    public let p99GlassMillis: Double
+    public let penDownFrames: UInt64
+    public let lateFrames: UInt64          // dt > frameInterval * 1.35
+    public let longestFrameGapMillis: Double
+    public let lateEstimatedForceUpdates: UInt64
+}
+```
+
+### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
+
+```mermaid
+sequenceDiagram
+    participant AP as "Apple Pencil (240 Hz)"
+    participant TV as "InkTouchView (UIResponder)"
+    participant UL as "UIUpdateLink (120 Hz Low-Latency)"
+    participant RUST as "crates/ink-ffi (~3 ns)"
+    participant MTL as "Metal 3 + CAMetalLayer"
+
+    AP->>TV: "touchesMoved + coalescedTouches (2-4 örnek) + predictedTouches"
+    TV->>TV: "PalmRejection & Multi-touch kontrolü -> coalescedScratch[] (0 heap)"
+    TV->>RUST: "ink_push_samples + ink_tessellate_ribbon_into(..., mtlBufferPtr)"
+    TV->>RUST: "ink_set_predicted_samples(...) -> ephemeral MTLBuffer"
+    AP-->>TV: "15-90 ms sonra: touchesEstimatedPropertiesUpdated (estimation_update_index)"
+    TV->>RUST: "ink_update_force(eng, idx, realForce, alt, azi) + ink_tessellate_ribbon_into"
+    UL->>MTL: "wantsLowLatencyEventDispatch + wantsImmediatePresentation -> 1 karede cama sun!"
+    MTL-->>TV: "LatencyTelemetryTracker: targetPresentationTime - newestSampleTime (~8.3 ms)"
+```
+
+1. **Tek-Kare `UIUpdateLink` Konfigürasyonu (`LowLatencyFrameDriver.swift`):**
+   ```swift
+   if #available(iOS 18.0, *) {
+       let link = UIUpdateLink(for: hostView)
+       link.requiresContinuousUpdates = false // Yalnızca aktif vuruş/animasyonda çalışır
+       link.wantsLowLatencyEventDispatch = lowLatencyEnabled
+       link.wantsImmediatePresentation = lowLatencyEnabled
+       link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+       link.addAction { [weak self] _, info in
+           self?.delegate?.frameDriverDidTick(
+               modelTime: info.modelTime,
+               targetPresentationTime: info.estimatedPresentationTime,
+               frameInterval: 1.0 / Double(UIScreen.main.maximumFramesPerSecond)
+           )
+       }
+       link.isEnabled = true
+   }
+   ```
+2. **`UITouch` → `RawTouchSample` Dönüşüm Kuralları (`TouchSamplePacker.swift`):**
+   - Konum: Daima `touch.preciseLocation(in: pageCoordinateView)` kullanılır (`location(in:)` tam piksele yuvarlar ve 240 Hz eğri kalitesini bozar!).
+   - Kuvvet: `touch.maximumPossibleForce > 0 ? Float(touch.force / touch.maximumPossibleForce) : 0.5`.
+   - Gecikmeli Güncelleme Bayrağı: `let awaitsForce = touch.estimatedPropertiesExpectingUpdates.contains(.force)`; `flags |= awaitsForce ? 1 : 0` (`ESTIMATED_FORCE`); `estimation_update_index = touch.estimationUpdateIndex?.uint64Value ?? 0`; `zoom_scale = Float(currentZoomScale)`.
+   - `roll_angle`: `#available(iOS 17.5, *)` ile `Float(touch.rollAngle)` okunur (`flags |= (1 << 2)` `HAS_ROLL`), eski cihazlarda `0.0`.
+   - `isMultipleTouchEnabled = true`: İkinci parmak ekrana değdiğinde `touchesBegan` içinde `touches.count > 1 || (activeTouch != nil && activeTouch != incoming && incoming.type == .direct)` algılanır → aktif parmak vuruşu henüz `< 60 ms` ise **`ink_stroke_cancel`** ile temizce iptal edilip kontrol `UIScrollView` pinch/pan tanıyıcısına devredilir! (Ancak aktif dokunma `.pencil` ise avuç/parmak teması kalemi kesmez!)
+3. **Sample-to-Glass Telemetrisi (`LatencyTelemetryTracker`):**
+   - Her karede `glassMillis = (targetPresentationTime - newestRealSampleTimestamp) * 1000.0` (1024 elemanlı dairesel tamponda saklanır).
+   - `lateFrame`: ardışık iki `penDown` karesi arasındaki fark `dt > frameInterval * 1.35` (`11,25 ms @ 120 Hz`) ise `lateFrames += 1`.
+   - Hedef SLA: 120 Hz iPad Pro'da `p50GlassMillis <= 9.5 ms`, `lateFrames / penDownFrames < 0.005` (`%0,5`).
+4. **Uç Durumlar:**
+   - **Sistem Hareketi Kesintisi (`touchesCancelled`):** Ekran kenarından Control Center/Multitasking çekildiğinde `ink_stroke_cancel` yerine eğer vuruş `> 120 ms` sürmüşse ve `.pencil` ise vuruş korunup `ink_stroke_end` çağrılır (kullanıcının uzun cümlesi kaybolmaz); `< 120 ms` kazara kenar teması ise iptal edilir.
+   - **Düşük Güç Modu (`ProcessInfo.processInfo.isLowPowerModeEnabled`):** ProMotion 60 Hz'e (`16,67 ms`) iner; `frameInterval` dinamik okunduğu için `lateFrames` yanlış alarm vermez.
+
+### 5. Test Planı & Kabul Kriterleri
+- **Birim & Entegrasyon Testleri:**
+  1. `testCoalescedOrderIsStrictlyMonotonic`: 4 coalesced örnekli sentetik `UIEvent` tek çağrıda kronolojik sırayla `coalescedScratch` içine paketlenir ve 0 heap tahsisi doğrulanır.
+  2. `testPredictedTouchesNeverEnterPersistentStroke`: 50 `predicted` örnekten sonra `ink_stroke_end` çağrıldığında kalıcı vuruş noktalarının hiçbiri `predicted` koordinat içermez.
+  3. `testEstimatedForceUpdatesUnfrozenTail`: `estimation_update_index = 42`, `force = 0.333` ile gelen örnekten 50 ms sonra `touchesEstimatedPropertiesUpdated` (`force = 0.85`) geldiğinde `ink_update_force` `InkFfiStatus.Ok` ve ardından `ink_tessellate_ribbon_into` `count > 0` döner.
+  4. `testTwoFingerPinchCancelsShortFingerStrokeButNeverCancelsPencil`: `< 60 ms` parmak çizimi 2. parmak gelince iptal edilir; `.pencil` çizimi sırasında parmak/avuç gelince kesilmez.
+- **Mac CI Komutu:**
+  ```bash
+  xcodebuild test -project apple/InkForgeApp.xcodeproj -scheme InkForgeApp \
+    -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M4)' \
+    -only-testing:InkForgeAppTests/InkTouchViewTests
+  ```
+
+### 6. Hata Tuzakları & Yapılmayacaklar
+- **YAPMA:** Çizim yakalama için `UIPanGestureRecognizer` kullanma — ilk ~10 pt hareket gecikmesi ve `touchesEstimatedPropertiesUpdated` kaybı yaşarsın.
+- **YAPMA:** `UIUpdateLink.requiresContinuousUpdates = true` bırakıp kalem ekranda değilken de 120 Hz çalıştırma — iPad pilini 2 saatte tüketir!
+- **YAPMA:** `touch.location(in:)` kullanma; her zaman alt-piksel hassasiyetli `touch.preciseLocation(in:)` kullan.
+
+---
+
+## `T-020`: `PalmRejectionEngine` ve Tam Apple Pencil Pro + Fiziksel 1:1 Cetvel Entegrasyonu
+
+### 1. Görev Özeti & Kapsam
+Apple Pencil kullanıcılarının %90'ı elinin kenarını doğrudan ekrana yaslayarak yazar; kalemle parmak arasında akıcı geçiş, kazara avuç çizgilerinin sıfırlanması ve Apple Pencil Pro donanım özelliklerinin (Sıkma / Hover / Barrel Roll / Çift Dokunma) 1. günden eksiksiz desteklenmesi kritik bir kalite ayrımıdır.
+- **Dersler (CollaNote v5.1.2 `PalmRejectionManager`, `SqueezeManager`, `ArcMenuView`, `HoverPreviewView`, `DevicePpi`):**
+  - Kesin doğrulanmış 3 kademeli `majorRadius` eşikleri: **`62.0 pt` (Yüksek)**, **`72.0 pt` (Orta — varsayılan)**, **`82.0 pt` (Düşük)**.
+  - Otomatik **`isPencilSeen`** kilidi: Kalem henüz sayfaya değmediyse tek parmak yazabilir; ilk `.pencil` dokunuşu görüldüğü anda tek parmak otomatik kaydırmaya (`scroll/pan`) geçer (`drawWithFinger = false` iken).
+  - İki parmakla dokunma = **Geri Al (Undo)**, üç parmakla dokunma = **Yinele (Redo)** (avuç reddi filtresinden geçirilerek!).
+  - **`UIPencilInteractionDelegate`:** Double-Tap (Kalem ↔ Silgi / Son Araç / `ArcMenuView`) ve **Apple Pencil Pro Squeeze** → yay biçimli radyal **`ArcMenuView`** (genişlik yayı + renk yayı).
+  - **`UIHoverGestureRecognizer` + `HoverPreviewView`:** Damla (`droplet`) imleç, gerçek zamanlı fırça çapı/açı/eğim halkası, lazer/gökkuşağı imleç ve damga fırçası önizlemesi.
+  - **`DevicePpi` + `PhysicalRulerView`:** `sysctlbyname("hw.machine")` ile gerçek cihaz PPI tablosundan (`264` iPad, `326` iPad mini, `460` OLED iPhone) fiziksel **1:1 santimetre ve inç** cetvel çizimi!
+
+### 2. Kesin Dosya & Modül Haritası
+
+```text
+apple/InkForgeApp/Input/
+├── PalmRejectionEngine.swift       # 62/72/82 pt eşikleri, isPencilSeen pencere takibi, el-yazısı jest filtresi
+├── MultiFingerUndoGestures.swift   # 2-parmak Undo / 3-parmak Redo (TouchType + majorRadius korumalı)
+├── PencilProCoordinator.swift      # UIPencilInteractionDelegate (Double-Tap + Squeeze) + UIHoverGestureRecognizer
+├── ArcMenuView.swift               # Apple Pencil Pro Squeeze radyal araç/kalınlık/renk yay menüsü
+├── HoverPreviewView.swift          # Damla imleç, canlı fırça ucu / eğim / rollAngle / damga önizlemesi
+├── DevicePpi.swift                 # hw.machine -> fiziksel PPI tablosu (M4 iPad Pro dahil)
+└── PhysicalRulerView.swift         # Fiziksel 1:1 cm/inch cetvel + kenar yapışma (ruler_guided)
+```
+
+### 3. Tam Enum / Struct / Class Sözleşmeleri
+
+```swift
+import UIKit
+
+public enum PalmRejectionSensitivity: Int, CaseIterable, Codable, Sendable {
+    case high   = 0  // majorRadius >= 62.0 pt reddedilir
+    case medium = 1  // majorRadius >= 72.0 pt reddedilir (varsayılan)
+    case low    = 2  // majorRadius >= 82.0 pt reddedilir
+
+    public var radiusThresholdPt: CGFloat {
+        switch self {
+        case .high:   return 62.0
+        case .medium: return 72.0
+        case .low:    return 82.0
+        }
+    }
+}
+
+public enum TouchDecision: Equatable, Sendable {
+    case drawStroke
+    case scrollOrPan
+    case rejectAsPalm
+}
+
+@MainActor
+public final class PalmRejectionEngine {
+    public static let defaultsKey = "inkforge.palmRejection.sensitivity"
+
+    public var sensitivity: PalmRejectionSensitivity = .medium
+    public var allowDrawWithFinger: Bool = false
+    public private(set) var isPencilSeenInSession: Bool = false
+    public private(set) var lastPencilContactTime: CFTimeInterval = 0
+    /// Kalem kalktıktan sonraki 350 ms içinde el bileği dokunuşlarını ek koruma ile reddeder
+    public static let postPencilCooldownSec: CFTimeInterval = 0.35
+
+    public func classify(_ touch: UITouch, allTouchesCount: Int, now: CFTimeInterval) -> TouchDecision
+    public func resetPencilSeenForTesting()
+}
+
+public enum PencilDoubleTapAction: Int, Codable, Sendable {
+    case switchPenAndEraser = 0
+    case switchLastTool     = 1
+    case showArcMenu        = 2
+    case showColorPalette   = 3
+    case ignore             = 4
+}
+
+public enum OverArcType: Equatable, Sendable {
+    case none
+    case widthSlider(minPt: CGFloat, maxPt: CGFloat, currentPt: CGFloat)
+    case colorPicker(palette: [UIColor], selectedIndex: Int)
+}
+
+/// Apple Pencil Pro Squeeze radyal menü bileşeni.
+public final class ArcMenuView: UIView {
+    public struct ToolSlot {
+        public let id: String
+        public let iconName: String
+        public let tint: UIColor
+        public let isSelected: Bool
+    }
+    public var onSelectSlot: ((String) -> Void)?
+    public var onWidthChanged: ((CGFloat) -> Void)?
+    public var onColorSelected: ((UIColor) -> Void)?
+
+    /// Sıkma konumunda (ekran kenarından taşmadan!) yay menüyü açar.
+    public func present(at pointInContainer: CGPoint, in container: UIView, slots: [ToolSlot], overArc: OverArcType)
+    public func dismiss(animated: Bool)
+}
+
+public enum HoverCursorStyle: Int, Codable, Sendable {
+    case toolTipOutline = 0  // Gerçek fırça çapı + nibAngle/rollAngle elipsi
+    case dropletIcon    = 1  // Seçili araç simgeli damla imleç
+    case laserDot       = 2  // Kırmızı çekirdekli lazer nokta
+    case rainbowRing    = 3  // Animasyonlu gökkuşağı halka
+    case stampPreview   = 4  // Dekoratif/dokulu damga önizleme
+}
+
+public final class HoverPreviewView: UIView {
+    public var cursorStyle: HoverCursorStyle = .toolTipOutline
+    public func updateHover(
+        location: CGPoint,
+        zOffset: CGFloat,      // 0.0 (cam) .. 1.0 (uzak ~12 mm)
+        altitudeRad: CGFloat,
+        azimuthRad: CGFloat,
+        rollAngleRad: CGFloat,
+        brushWidthPt: CGFloat,
+        zoomScale: CGFloat,
+        brushColor: UIColor,
+        stampImage: UIImage?
+    )
+    public func hide()
+}
+
+/// Fiziksel 1:1 cetvel için donanım PPI çözümleyicisi.
+public enum DevicePpi {
+    public enum LookupResult: Sendable {
+        case known(ppi: CGFloat)
+        case unknownFallback(ppi: CGFloat, machineId: String) // Varsayılan 264.0 pt-uyumlu iPad PPI
+    }
+    public static func current() -> LookupResult
+    /// 1 fiziksel santimetre kaç UIKit ekran noktasına (pt) eşittir?
+    public static func pointsPerCentimeter(screenScale: CGFloat) -> CGFloat
+    /// 1 fiziksel inç kaç UIKit ekran noktasına eşittir?
+    public static func pointsPerInch(screenScale: CGFloat) -> CGFloat
+}
+```
+
+### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
+
+1. **Avuç İçi Reddi Karar Ağacı (`PalmRejectionEngine.classify`):**
+   1. Eğer `touch.type == .pencil`: `isPencilSeenInSession = true`, `lastPencilContactTime = now` → daima `.drawStroke`.
+   2. Eğer `touch.majorRadius >= sensitivity.radiusThresholdPt` (`62 / 72 / 82 pt`): anında `.rejectAsPalm` (tüm parmak/jest işlemleri reddedilir).
+   3. Eğer `allTouchesCount >= 2`: `.scrollOrPan` (veya 2/3-parmak tap adayı).
+   4. Eğer `isPencilSeenInSession && !allowDrawWithFinger`:
+      - `(now - lastPencilContactTime) < 0.35`: `.rejectAsPalm` (kalem kalktıktan hemen sonraki bilek sürtünmesini yok eder).
+      - Aksi halde: `.scrollOrPan` (tek parmakla sayfa kaydırma).
+   5. Eğer `!isPencilSeenInSession || allowDrawWithFinger`: `.drawStroke`.
+2. **İki Parmak Undo / Üç Parmak Redo (`MultiFingerUndoGestures`):**
+   - Her iki `UITapGestureRecognizer` için `allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]` (yalnızca parmak, Apple Pencil tetiklemez!).
+   - `gestureRecognizer(_:shouldReceive touch:)`: `touch.majorRadius < palmRejection.sensitivity.radiusThresholdPt` şartı zorunlu — böylece avuç içi 2 temas noktası oluşturduğunda yanlışlıkla `Undo` çalışmaz!
+   - Maksimum dokunma süresi `<= 0.25 s`, maksimum kayma `<= 14 pt`.
+3. **Apple Pencil Pro Squeeze & `ArcMenuView`:**
+   - `pencilInteraction(_:didReceiveSqueeze squeeze:)`:
+     - `.ended` fazında (`squeeze.hoverPose?.location(in: containerView)` varsa orada, yoksa son kalem konumunda) `ArcMenuView` açılır.
+     - Kenar kelepçelemesi: Merkez koordinat `safeAreaInsets` + `menuRadius (118 pt)` içine çekilir ki menü ekran dışına taşmasın.
+     - Kullanıcı yay üzerinde kalınlık (`ArcSliderView`, logaritmik `0.5 pt..60 pt`) veya renk (`colorPicker`) seçtiğinde hafif `UISelectionFeedbackGenerator` haptik geri bildirimi verilir.
+4. **`HoverPreviewView` & `rollAngle` Gölgelendirme:**
+   - `UIHoverGestureRecognizer` (iPadOS 16.4+ `altitudeAngle`, `azimuthAngle`, `zOffset`; iPadOS 17.5+ `rollAngle`).
+   - Kaligrafi (`broadEdge`) veya eğimli kurşun kalemde önizleme halkası gerçek `(brushWidthPt * zoomScale)` genişliğinde ve `(nibAngle + rollAngle)` açısında elips/dikdörtgen olarak döner; `zOffset` büyüdükçe imleç hafifçe saydamlaşır (`alpha = 1.0 - 0.55 * zOffset`) ve kalem gölgesi `azimuthAngle` yönünde kaydırılır.
+5. **Fiziksel 1:1 Cetvel (`DevicePpi` + `PhysicalRulerView`):**
+   - `sysctlbyname("hw.machine")` ile model okunur:
+     - `iPad16,3..6` (M4 iPad Pro 11"/13"), `iPad14,3..11` (M2 Pro/Air), `iPad13,*` → `264.0 PPI`.
+     - `iPad14,1..2`, `iPad16,1..2` (iPad mini 6/7) → `326.0 PPI`.
+     - `iPhone15..17,*` (OLED ProMotion) → `460.0 PPI`.
+   - `pointsPerInch = ppi / screenScale` (`264 / 2.0 = 132.0 pt/inç`), `pointsPerCm = pointsPerInch / 2.54` (`51.9685 pt/cm`).
+   - Kullanıcı cetvel kenarına `<= 12 pt` yakınlıktan çizdiğinde Swift tarafında koordinat cetvelin doğrusuna dik izdüşümlenir ve aktif `BrushConfigC.flags |= 1` (`STRAIGHT_SNAP`) ile Rust şerit motoruna düz çizgi modu bildirilir!
+
+### 5. Test Planı & Kabul Kriterleri
+- **Birim Testleri:**
+  1. `testPalmRejectionThresholds`: `sensitivity = .high` iken `majorRadius = 62.0` → `.rejectAsPalm`, `61.9` → `.drawStroke` (kalem görülmemişse); `.medium` (`72.0`) ve `.low` (`82.0`) doğrulanır.
+  2. `testPencilSeenLocksSingleFingerDrawing`: İlk `.pencil` sonrası tek parmak (`radius = 20`) `.scrollOrPan` döner; `allowDrawWithFinger = true` yapılınca `.drawStroke` döner.
+  3. `testPostPencilCooldownRejectsWristDrop`: Kalem kalkışından `200 ms` sonra gelen parmak dokunuşu `.rejectAsPalm`, `400 ms` sonra gelen `.scrollOrPan` döner.
+  4. `testDevicePpiPhysicalCentimeterMath`: `264 PPI`, `@2x` ekranda `10 cm == 519.685 pt ± 0.05 pt`; `326 PPI`, `@2x` iPad mini'de `10 cm == 641.732 pt ± 0.05 pt`.
+  5. `testArcMenuClampsInsideSafeArea`: `(5, 5)` köşesinde squeeze tetiklendiğinde `ArcMenuView.frame` tamamen `safeAreaLayoutGuide` içinde kalır.
+
+### 6. Hata Tuzakları & Yapılmayacaklar
+- **YAPMA:** `UITouch.force` üzerinde Objective-C method swizzling yapma (`CollaNote` eski PencilKit borcu) — kendi `InkTouchView` katmanında basınç hassasiyeti basit bir `Bool` bayrakla Rust'a aktarılır.
+- **YAPMA:** İki parmak `Undo` jestini `majorRadius` denetimi olmadan bağlama — avuç içi ekrana iki noktadan temas edince notu silmeye başlar!
+- **YAPMA:** `UIHoverGestureRecognizer`'ı iPadOS 16 altı veya hover donanımı olmayan iPad'lerde korumasız `zOffset`/`rollAngle` okuyarak çökertme (`#available` + `responds(to:)` kullan).
+
+---
+
+## `T-021`: 4 Viewport/Kaydırma Modu, Sonsuz Tuval, Sayfa Genişletme ve Zoom Kilidi
+
+### 1. Görev Özeti & Kapsam
+Freenotes üç ayrı kaydırma modu için üç ayrı `Fragment` + `ViewPager` + `BottomDragView` sarmalayıcısı kullandığı için jest çakışması ve mod değişiminde EGL/Metal bağlamı kaybı riski doğurur. Biz tüm **4 görünüm modunu tek bir matematiksel `PageLayoutEngine` + tek bir `ViewportCamera2D` + tek bir Metal/ScrollView ev sahibi** üzerinden yöneterek mod geçişinde **0 ms bağlam sıfırlama** ve 120 Hz akıcılık sağlıyoruz!
+- **Kapsam:**
+  1. **4 Görünüm Modu (`ViewportMode`):**
+     - `verticalContinuous`: Dikey sürekli sayfa akışı (`pageGapPt = 16 pt`).
+     - `horizontalContinuous`: Yatay sürekli sayfa akışı (RTL uyumlu).
+     - `singlePage(pageCurl3D: Bool)`: Sayfa-sayfa geçiş + opsiyonel **3D fiziksel sayfa çevirme okuyucu modu** (`NoteBookLeaf` Metal shader'ı: çift yüzlü doku + Lambertian ışık + yükseklik gölgesi + `fwidth` kenar AA).
+     - `infiniteCanvas`: Sınırsız sanal koordinat uzayı (`[-1_000_000, +1_000_000] pt`), 512×512 sanal karo indeksi, çift tıkla orijine sıfırlama ve mini-harita konumlayıcısı.
+  2. **Sayfa Kenar Boşluğu Genişletme (`ExtendPageConfig`):** Mevcut PDF veya şablon sayfalarının Sol / Sağ / İki Yön / Üst / Alt kenarlarına **tahribatsız** ekstra not alma alanı ekleme (kendi prosedürel şablonu, çizgi/kağıt rengi ve kapsamı: bu sayfa / tüm sayfalar; kapak sayfası koruması).
+  3. **Çek-ve-Sayfa-Ekle (`PullToAddPageController`):** Son sayfanın sınır ötesinde yaylı çekme göstergesi (`CircularProgressView` `0.0 → 1.0`, `70×70 pt`, `2 pt` halka, eşikte `UIImpactFeedbackGenerator(.medium)` haptik tık) — bırakınca önceki şablonla veya varsayılan şablonla yeni sayfa ekler.
+  4. **Zoom Kilidi ve Ön Ayarlar (`ZoomLockView`):** Canlı `%` göstergesi, tek dokunuşlu kilit (pinch-zoom'u engeller, pan serbest kalır), hazır ön ayarlar (`Fit Width`, `Fit Page`, `100%`, `150%`, `200%`, `300%`) ve `strokeScaleWithCanvas` anahtarı.
+
+### 2. Kesin Dosya & Modül Haritası
+
+```text
+apple/InkForgeApp/Canvas/
+├── ViewportCamera2D.swift          # Pan, zoom, min/max zoom, ZoomLock, animated zoom presets
+├── PageLayoutEngine.swift          # 4 modun 2B dünya koordinatı yerleştirmesi & görünür sayfa sorgusu
+├── InfiniteCanvasTileGrid.swift    # Sonsuz tuval sanal karo koordinatörü + orijin sıfırlama + lokatör
+├── ExtendPageEditorView.swift      # Tahribatsız kenar boşluğu sürükleme kolu + şablon/renk seçici
+├── PullToAddPageIndicator.swift    # Yaylı overscroll dairesel ilerleme halkası (dikey & yatay)
+├── ZoomLockView.swift              # Canlı "%100" hapı + kilit ikonu + ön ayar pop-over menüsü
+└── NoteBookLeaf3DPass.swift        # Opsiyonel 3D fiziksel sayfa çevirme Metal geçişi
+```
+
+### 3. Tam Struct / Enum / Class Sözleşmeleri
+
+```swift
+import CoreGraphics
+import UIKit
+
+public enum ViewportMode: Equatable, Codable, Sendable {
+    case verticalContinuous
+    case horizontalContinuous
+    case singlePage(use3DPageCurl: Bool)
+    case infiniteCanvas
+}
+
+public struct ExtendPageMargins: Equatable, Codable, Sendable {
+    public var leftPt: CGFloat = 0
+    public var rightPt: CGFloat = 0
+    public var topPt: CGFloat = 0
+    public var bottomPt: CGFloat = 0
+    public var marginTemplateKind: UInt32 = 1   // 0=Plain, 1=Ruled, 2=Grid, 3=Dot
+    public var marginPaperColorRGBA: UInt32 = 0xFFFF_FFFF
+    public var marginLineColorRGBA: UInt32  = 0xFFDC_E1E8
+    public var applyToAllPages: Bool = false
+
+    public var isExtended: Bool { leftPt > 0 || rightPt > 0 || topPt > 0 || bottomPt > 0 }
+}
+
+public struct PageWorldRect: Equatable, Sendable {
+    public let pageIndex: Int
+    public let pageId: UUID
+    public let contentRect: CGRect       // Orijinal PDF / kağıt dikdörtgeni (dünya uzayı)
+    public let extendedRect: CGRect      // ExtendPageMargins dahil toplam yazılabilir alan
+}
+
+public enum ZoomPreset: Equatable, Sendable {
+    case fitWidth
+    case fitPage
+    case percent(CGFloat) // 1.0, 1.5, 2.0, 3.0
+}
+
+@MainActor
+public final class ViewportCamera2D {
+    public var mode: ViewportMode = .verticalContinuous
+    public var panOffsetWorld: CGPoint = .zero
+    public var zoomScale: CGFloat = 1.0
+    public var minZoomScale: CGFloat = 0.25
+    public var maxZoomScale: CGFloat = 8.0      // %800 yakınlaştırma
+    public var isZoomLocked: Bool = false
+    public var strokeScaleWithCanvas: Bool = false
+
+    /// Sayfa uzayı <-> Ekran noktası dönüşümleri (64-bit CGFloat, Metal'e 32-bit float4x4)
+    public func viewProjectionMatrix(forViewportSizePt size: CGSize) -> simd_float4x4
+    public func inverseViewProjectionMatrix(forViewportSizePt size: CGSize) -> simd_float4x4
+    public func applyPinch(scaleDelta: CGFloat, anchorInView: CGPoint) // isZoomLocked ise no-op!
+    public func animate(to preset: ZoomPreset, pageRect: CGRect, viewportSize: CGSize)
+}
+
+public final class PageLayoutEngine {
+    public var pageGapPt: CGFloat = 16.0
+    public var isRightToLeft: Bool = false
+
+    /// O(N) yerleşim üretir (N <= 10.000 sayfa için < 0.2 ms)
+    public func computeLayout(
+        pages: [(id: UUID, baseSizePt: CGSize, margins: ExtendPageMargins)],
+        mode: ViewportMode
+    ) -> [PageWorldRect]
+
+    /// Görünür görünüm alanı (visibleWorldRect) ile kesişen sayfaları ikili arama ile O(log N + k) döner
+    public func visiblePages(in visibleWorldRect: CGRect, layout: [PageWorldRect], prefetchMarginPages: Int = 1) -> [PageWorldRect]
+}
+```
+
+### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
+
+1. **Mod Değişiminde Sıfır Bağlam Kaybı:**
+   - Kullanıcı Dikey Sürekli'den Yatay Sürekli'ye veya Tek Sayfa'ya geçtiğinde, mevcut aktif sayfanın merkez noktası kaydedilir, `PageLayoutEngine.computeLayout` yeniden hesaplanır ve `ViewportCamera2D.panOffsetWorld` aynı sayfayı ekranın merkezinde tutacak şekilde güncellenir — Metal `MTLDevice`, `TripleBufferRing` ve önbellekler asla yeniden oluşturulmaz!
+2. **Tahribatsız `ExtendPageMargins` Koordinat Sistemi:**
+   - Orijinal PDF / kağıt sol-üst köşesi daima `(0, 0)` olarak kalır!
+   - Sol genişletme `leftPt > 0` eklendiğinde yeni yazılabilir X aralığı `[-leftPt, baseWidth + rightPt]` olur. **Kritik Kazanım:** Orijinal PDF üzerine daha önce alınmış tüm el yazısı vuruşlarının `(x, y)` koordinatları **tek bir piksel bile kaymaz**, PDF bağlantıları (`CGPDFDictionary`) ve metin seçimi bozulmaz!
+   - Genişletilmiş kenar boşlukları `fragment_procedural_paper` ile kendi şablonu ve renkleriyle çizilir; kapak sayfasında (`pageIndex == 0 && doc.hasCover`) genişletme iptali/çakışması `coverGuard` ile korunur.
+3. **Pull-to-Add-Page (`PullToAddPageIndicator`):**
+   - `triggerDistancePt = 92.0 pt`.
+   - Overscroll miktarı `overscrollPt = max(0, scrollOffset - maxContentOffset)`.
+   - `progress = min(1.0, overscrollPt / triggerDistancePt)` (`CircularProgressView` yayı `0..2π * progress`).
+   - `progress` ilk kez `1.0` eşiğini geçtiğinde `UIImpactFeedbackGenerator(style: .medium).impactOccurred()` tetiklenir ve ok/etiket *"Bırakarak yeni sayfa ekle"* durumuna geçer; kullanıcı parmağını bıraktığında `InsertPageCommand` yürütülür ve yeni sayfaya yumuşak kaydırılır.
+   - `singlePage` ve `infiniteCanvas` modlarında `PullToAddPage` devre dışıdır (`infiniteCanvas` zaten sınırsızdır).
+4. **Zoom Lock & `%300` Önerilen Yazım Ön Ayarı:**
+   - `ZoomLockView`, yakınlaştırma değiştiğinde görünür (`fade-in 150 ms`), `isZoomLocked == false` ise `2.5 s` hareketsizlikte gizlenir; `isZoomLocked == true` iken kilit ikonu görünür kalır ve `applyPinch` çağrılarını yoksayar.
+   - `strokeScaleWithCanvas == true` iken `BrushConfigC.base_width` Rust'a `userWidthPt / zoomScale` olarak aktarılır (yakınlaştırılmış küçük PDF kenar notları için ekran-sabit ince uç).
+5. **Sonsuz Tuval (`infiniteCanvas`) Uç Durumu:**
+   - Çizimler sanal `512 × 512 pt` karo anahtarlarına (`struct TileKey { let tx: Int32; let ty: Int32 }`) bölünür; yalnızca görünür `TileKey`'ler çizilir.
+   - Kullanıcı boş alanda kaybolursa yüzen `Reset View` hapına tek dokunuş `%100` yakınlaştırmaya, çift dokunuş `(0, 0)` başlangıç konumuna (veya ilk vuruşun merkezine) döner.
+
+### 5. Test Planı & Kabul Kriterleri
+- **Birim Testleri:**
+  1. `testExtendMarginsPreserveOriginalPdfCoordinates`: Sol marj `200 pt` eklendiğinde orijinal sayfa üzerindeki `(50, 100)` vuruşu hâlâ `(50, 100)` noktasındadır; `extendedRect.minX == -200`.
+  2. `testZoomLockBlocksPinchAllowsPan`: `isZoomLocked = true` iken `applyPinch(scaleDelta: 2.0)` sonrası `zoomScale` değişmez; `panOffsetWorld` güncellenir.
+  3. `testPageLayoutBinarySearchMatchesBruteForce`: 1.000 sayfalık belgede dikey ve yatay modda `visiblePages()` çıktısı kaba-kuvvet kesişimle %100 aynıdır ve `< 50 µs` sürer.
+  4. `testPullToAddTriggersOnlyAtFullThreshold`: `overscroll = 80 pt` (`progress = 0.87`) bırakıldığında sayfa eklenmez; `overscroll = 96 pt` (`progress = 1.0`) bırakıldığında tam 1 sayfa eklenir.
+
+### 6. Hata Tuzakları & Yapılmayacaklar
+- **YAPMA:** Dikey/Yatay/Tek-Sayfa modları için 3 ayrı `UIViewController` / `UIPageViewController` yaratıp mod geçişinde Metal yüzeylerini yıkıp yeniden kurma.
+- **YAPMA:** Sol marj genişletmesinde mevcut tüm vuruşların `x` değerlerini `+leftPt` kaydırarak veriyi kirletme — negatif koordinatlı tahribatsız `extendedRect` kullan.
+- **YAPMA:** Sayfa döndürmede (`90°/180°/270°`) yalnızca arka plan şablonunu döndürüp el yazısını sabit bırakma (Freenotes'un kullanıcı şikayeti üreten hatası!); dönüşüm sayfanın tüm katmanlarına atomik uygulanmalıdır.
+
+---
+
+## `T-022`: Çoklu Katman Kompozitörü ve Katman Yönetimi Arayüzü
+
+### 1. Görev Özeti & Kapsam
+Profesyonel not alma ve teknik çizimde kullanıcılar PDF üzerine çözümlerini ayrı bir katmanda yazıp sınav öncesi tek tıkla gizlemek, çalışma kâğıdı katmanları oluşturmak veya katmanları kilitlemek ister.
+- **Dersler (Freenotes Çoklu Katman Mimarisi — Bölüm 02.7):**
+  - Ana katman (`Layer 1`) silinemez.
+  - **Tam 11 katman işlemi** geri alınabilir (`Undo/Redo` Command Pattern): `Add`, `Insert`, `Remove`, `Rename`, `Reorder (Move)`, `ToggleVisibility`, `SetOpacity`, `ToggleLock`, `Duplicate`, `ClearPage / ClearAllPages`, `MergeDown`, `MoveSelectionToLayer`, `SwitchActiveLayer`.
+  - **Freenotes'un İki Zayıflığını Aşma:**
+    1. Freenotes'ta `Merge Layers` resim/metin eklerini her zaman el yazısının altına düşürüyordu → Biz her öğeye (vuruş, resim, metin kutusu, çıkartma, bant) katman içinde monoton `zIndex: u64` vererek birleştirmede görsel Z-sırasını **%100 koruyoruz**!
+    2. Freenotes `GL_MAX_TEXTURE_IMAGE_UNITS` sınırı nedeniyle eşzamanlı görünür katman sayısını sert biçimde kısıtlıyordu → Biz Metal'de **2 adet ping-pong offscreen `MTLTexture`** ile alttan üste sıralı kompozisyon yaparak donanım texture-unit sınırına takılmadan sınırsız görünür katmanı sabit bellek bütçesinde birleştiriyoruz!
+
+### 2. Kesin Dosya & Modül Haritası
+
+```text
+apple/InkForgeApp/Canvas/
+├── LayerStackManager.swift         # Katman listesi durumu, 11 Undo/Redo komutu, aktif katman koruması
+├── PingPongLayerCompositor.swift   # 2 ping-pong MTLTexture ile sınırsız görünür katman GPU birleştirici
+├── LayerPanelView.swift            # SwiftUI yüzen/docked katman yöneticisi (sürükle-sırala, opaklık, göz, kilit)
+└── LayerThumbnailGenerator.swift   # 60x60 pt @2x (120x120 px) asenkron katman önizleme üreticisi
+```
+
+### 3. Tam Veri Modeli & Protocol Sözleşmeleri
+
+```swift
+import Foundation
+import Metal
+import SwiftUI
+
+public enum LayerKind: UInt8, Codable, Sendable {
+    case pdfOrPaperBase = 0  // Z=0 sabit alt katman (silinemez, üzerine doğrudan mürekkep yazılmaz)
+    case inkAndObjects  = 1  // Kullanıcı katmanı (vuruş + ekler ortak zIndex ile)
+}
+
+public struct CanvasLayerModel: Identifiable, Equatable, Codable, Sendable {
+    public let id: UUID
+    public var numericId: UInt32          // Rust FFI layer_id eşlemesi
+    public var name: String               // Varsayılan "Layer 1", "Layer 2"...
+    public var kind: LayerKind
+    public var isMainLayer: Bool          // true -> silinemez rozeti
+    public var isVisible: Bool            // false -> GPU FBO/doku tahliye edilir, çizim atlanır
+    public var isLocked: Bool             // true -> yazma/silme/kement engellenir
+    public var opacity: Float             // 0.0 ... 1.0 (varsayılan 1.0)
+    public var blendMode: UInt8           // 0=Normal (SourceOver), 1=Multiply
+    public var orderKey: String           // LexoRank kesirli sıralama anahtarı (CRDT uyumlu!)
+}
+
+/// 11+ geri alınabilir katman komutu (Dev B'nin Rust Undo/Redo Arena'sına bağlanır).
+public enum LayerCommand: Sendable {
+    case add(layer: CanvasLayerModel, atIndex: Int)
+    case remove(layerId: UUID)
+    case rename(layerId: UUID, oldName: String, newName: String)
+    case reorder(layerId: UUID, fromIndex: Int, toIndex: Int)
+    case setVisibility(layerId: UUID, isVisible: Bool)
+    case setOpacity(layerId: UUID, oldOpacity: Float, newOpacity: Float)
+    case setLocked(layerId: UUID, isLocked: Bool)
+    case duplicate(sourceLayerId: UUID, duplicatedLayer: CanvasLayerModel)
+    case mergeDown(topLayerId: UUID, bottomLayerId: UUID)
+    case clear(layerId: UUID, scopeAllPages: Bool)
+    case moveSelectionToLayer(itemIds: [UUID], fromLayerId: UUID, toLayerId: UUID)
+    case switchActiveLayer(fromLayerId: UUID, toLayerId: UUID)
+}
+
+@MainActor
+public protocol LayerCompositorProtocol {
+    /// Alttan üste tüm görünür katmanları 2 ping-pong MTLTexture üzerinde birleştirir.
+    func compositeVisibleLayers(
+        layers: [CanvasLayerModel],
+        layerTextures: [UUID: MTLTexture],
+        activeStrokeLayerId: UUID?,
+        activeStrokeTexture: MTLTexture?,
+        targetTexture: MTLTexture,
+        commandBuffer: MTLCommandBuffer
+    )
+}
+```
+
+### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
+
+1. **Ping-Pong GPU Kompozitör Algoritması (`PingPongLayerCompositor`):**
+   - Yalnızca görünür (`isVisible == true && opacity > 0.004`) katmanlar Z-sırasıyla filtrelenir.
+   - `visibleLayers.count <= 2` ve aktif katman dışında efekt yoksa ping-pong kullanılmadan doğrudan `fragment_dual_compositor` ile hedefe çizilir (sıfır ekstra geçiş!).
+   - `visibleLayers.count > 2` için iki adet `.storageModePrivate` `MTLTexture` (`ping`, `pong`) dönüşümlü okunup yazılır:
+     - `for layer in visibleLayers`: `src = readTex`, `dst = writeTex`; katman opaklığı `layer.opacity` uniform ile çarpılarak `SourceOver` / `Multiply` birleştirilir; eğer `layer.id == activeStrokeLayerId` ise aynı geçişte `texActiveStroke` da birleştirilir; `swap(&readTex, &writeTex)`.
+   - Gizli yapılan (`isVisible = false`) her katmanın önbelleklenmiş Metal dokusu anında serbest bırakılır (`MemoryCensus` güncellenir).
+2. **Aktif Katman Koruma Kuralları:**
+   - Kullanıcı gizli bir katmana yazmaya kalkarsa çizim engellenir ve müdahalesiz üst bildirim (*toast*) gösterilir: *"Aktif katman gizli — yazmak için görünür yapın veya başka katman seçin."* (Tek tıkla *"Görünür Yap"* aksiyonu ile).
+   - Kilitli bir katmana (`isLocked == true`) yazma veya silme girişiminde kısa kilit sallanma animasyonu + toast gösterilir.
+   - Tüm katmanlar gizlenirse *"Tüm katmanlar gizli"* bilgi hapı gösterilir.
+   - Ana katman (`isMainLayer == true`) silme düğmesi pasiftir ve `LayerCommand.remove` motor düzeyinde reddedilir.
+3. **Z-Sırası Koruyucu `MergeDown`:**
+   - Üst katmandaki tüm öğeler (vuruş + resim + metin kutusu) alt katmana aktarılırken `mergedZ = bottomMaxZ + 1 + relativeTopOrder` atanır → üst katmandaki bir resim alt katmandaki el yazısının **üstünde** kalmaya devam eder (Freenotes'taki *"resimler hep alta düşer"* sorunu tamamen çözülür!).
+4. **Arama Sonucu Gizli Katman Entegrasyonu:**
+   - El yazısı/metin araması `isVisible == false` bir katmanda eşleşme bulursa kullanıcıya *"Sonuç gizli katmanda: `<Katman Adı>`"* rozeti + tek tıkla **"Katmanı Göster"** düğmesi sunulur.
+
+### 5. Test Planı & Kabul Kriterleri
+- **Birim Testleri:**
+  1. `testMainLayerCannotBeDeleted`: `isMainLayer == true` katmanda `remove` hata döner, katman listesi değişmez.
+  2. `testAll11LayerCommandsRoundtripUndoRedo`: 11 komutun her biri uygulanıp `undo` + `redo` yapıldığında katman listesi, öğe `zIndex` değerleri ve aktif katman ID'si bit-birebir eski haline döner.
+  3. `testMergeDownPreservesMixedAttachmentZOrder`: Alt katmanda vuruş (`z=1`), üst katmanda resim (`z=1`) + vuruş (`z=2`) birleştirildiğinde yeni sıralama `[altVuruş(1), üstResim(2), üstVuruş(3)]` olur.
+  4. `testHiddenLayerEvictsMetalTexture`: Katman gizlendiğinde `MemoryCensus.textureCount` ve `textureBytes` düşer; tekrar açıldığında yeniden üretilir.
+  5. `testPingPongCompositorSupports16VisibleLayers`: 16 görünür katmanla sabit bellek (yalnızca 2 ping-pong doku) ile 120 Hz bütçesinde (`< 1,5 ms` GPU) doğru kompozisyon üretilir.
+
+### 6. Hata Tuzakları & Yapılmayacaklar
+- **YAPMA:** Her katman için kalıcı tam-ekran `MTLTexture` ayırıp 10 katmanda 200+ MB VRAM yakma — yalnızca görünür & Metal mürekkebi olan katmanlar için doku tut, vektör katmanları paylaşımlı karo havuzunda çiz.
+- **YAPMA:** Katman gizleme/sıralama/aktif değiştirme işlemlerini Undo yığınının dışında bırakma (yanlışlıkla bir katmanı birleştiren veya temizleyen kullanıcı anında geri alabilmelidir).
+
+---
+
+## `T-023`: 4 Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Multi-Window ve Kayan Çalışma Araçları
+
+### 1. Görev Özeti & Kapsam
+Öğrenciler ders PDF'i okurken yan tarafta boş deftere not alır, aynı kitabın soru sayfasıyla cevap anahtarını yan yana açar ("Reading in Duplicate") veya ders videosunu/web kaynağını izlerken not alır.
+- **Dersler (Freenotes `FDDocumentMultiWindowView`, `FDDocumentTagListView`, `BrowserWebView`, `DragConstraintLayout` + CollaNote SwiftUI `WindowGroup`):**
+  1. **4 Yönlü Uygulama İçi Bölünmüş Ekran (`SplitWorkspaceView`):** Sol/Sağ veya Üst/Alt bölmeler, `26 pt` sürüklenebilir ayırıcı (`0.25..0.75` oranı), bölme yeri değiştir (`swapPanes`), eksen çevir (`flipAxis`), kenar çubuğundan sürükle-bırak önizleme (`DropZoneHighlight`), dar ekranda en-boy oranı koruması.
+  2. **İlk Temasta Kesintisiz Kalem Odağı:** Kalem aktif olmayan bölmeye değdiği anda (`touchesBegan`) aktif odak + paylaşımlı araç çubuğu + Undo yığını o bölmeye geçer, **ancak `touchesBegan` olayı tüketilmez** → kullanıcı fazladan odaklama dokunuşu yapmadan 1. milisaniyede yazmaya başlar!
+  3. **"Reading in Duplicate" (Aynı Belgeyi Çift Açma):** İki bölme aynı `DocumentSession` nesnesine iki bağımsız `ViewportHandle` (farklı sayfa, farklı zoom/scroll) ile bağlanır → 0 disk kilidi çakışması ve 0 ms anlık vuruş yansıması!
+  4. **Çoklu Sekme Çubuğu (`DocumentTabBarView`):** Üst şerit (`36 pt` yükseklik), sürükle-sırala, kilit rozeti, *"Yeni Pencerede Aç"*, *"Diğer Sekmeleri Kapat"*.
+  5. **iPadOS Yerel Çoklu Pencere (`UIApplicationSupportsMultipleScenes = true`):** SwiftUI `WindowGroup(for: NoteWindowRoute.self)` + Stage Manager + OS Split View; zaten açık olan bir notu tekrar açmaya çalışınca mevcut `UIWindowScene` öne getirilir; `MemoryBudgetGuard` açık pencere sayısını (`openWindowCount`) canlı izler.
+  6. **Kayan Çalışma Araçları (PiP):**
+     - **Kayan Çalışma Tarayıcısı (`FloatingStudyBrowserView` — `WKWebView`):** Adres/arama çubuğu, Hızlı Erişim, gruplanmış geçmiş, boyutlandırma tutamacı, *"Video Listesine Ekle"* köprüsü.
+     - **Kayan Video / YouTube Oynatıcısı (`FloatingStudyVideoView`):** `AVPlayer` (yerel/doğrudan akış) + `WKWebView` YouTube IFrame JS köprüsü (`PLAYING` iken 100 ms zaman yoklaması, `PAUSED` iken zamanlayıcı kapalı!), 8 oynatma hızı (`0.5x, 0.8x, 1.0x, 1.2x, 1.5x, 2.0x, 2.5x, 3.0x` + uzun basışta anlık `3x`), `±10 s` atlama, çok bölümlü ders listesi, **tek dokunuşla video karesi ekran görüntüsü → tuvale yapıştır**, **Ekran Kenarına Katlama (`Edge-Tuck` `23×95 pt` kulakçık)** (ses arka planda çalarken tuval %100 açılır!).
+  7. **Kement Yüzen Eylem Çubuğu (`LassoFloatingActionBar`):** Kement sınır kutusunun üstüne akıllı konumlanan hap menü (`Kes`, `Kopyala`, `Sil`, `Çoğalt`, `Renk Değiştir`, `Katmana Taşı`, `Metne Çevir`, `Ekran Görüntüsü`, `AI'ya Sor`).
+
+### 2. Kesin Dosya & Modül Haritası
+
+```text
+apple/InkForgeApp/
+├── Info.plist                              # UIApplicationSupportsMultipleScenes = true
+├── InkForgeApp.swift                       # SwiftUI @main WindowGroup(for: NoteWindowRoute.self)
+└── Canvas/
+    ├── SplitWorkspaceView.swift            # 4 yönlü bölünmüş ekran + 26 pt ayırıcı + drag-drop önizleme
+    ├── DocumentSessionRegistry.swift       # Referans sayımlı paylaşımlı DocumentSession ("Reading in Duplicate")
+    ├── DocumentTabBarView.swift            # Üst belge sekme şeridi (36 pt, kapat/kilitle/yeni pencere)
+    ├── FloatingStudyBrowserView.swift      # Sürüklenebilir/boyutlanabilir WKWebView çalışma tarayıcısı
+    ├── FloatingStudyVideoView.swift        # PiP AVPlayer + YouTube IFrame köprüsü + 8 hız + Edge-Tuck + Screenshot
+    ├── YouTubeStudyBridge.html             # Minimal, güvenli WKScriptMessageHandler YouTube IFrame köprüsü
+    └── LassoFloatingActionBar.swift        # Kement yüzen bağlam eylem çubuğu
+```
+
+### 3. Tam Struct / Enum / Class Sözleşmeleri
+
+```swift
+import SwiftUI
+import UIKit
+import WebKit
+import AVFoundation
+
+/// iPadOS Multi-Window (Stage Manager / Split View) sahne rotası.
+public struct NoteWindowRoute: Hashable, Codable, Sendable {
+    public let windowId: UUID
+    public var openTabDocumentIds: [UUID]
+    public var primaryDocumentId: UUID?
+    public var secondaryDocumentId: UUID? // Bölünmüş ekranda 2. bölme (aynı ID = "Reading in Duplicate")
+    public var splitAxis: SplitAxis = .none
+    public var splitFraction: Double = 0.5
+}
+
+public enum SplitAxis: UInt8, Hashable, Codable, Sendable {
+    case none = 0
+    case verticalSideBySide = 1   // Sol | Sağ
+    case horizontalTopBottom = 2  // Üst / Alt
+}
+
+public enum SplitDropEdge: Equatable, Sendable {
+    case left, right, top, bottom
+}
+
+/// "Reading in Duplicate" için tek doğruluk kaynağı kayıt defteri.
+@MainActor
+public final class DocumentSessionRegistry {
+    public static let shared = DocumentSessionRegistry()
+
+    /// Aynı documentId birden çok bölmede veya pencerede açıldığında AYNI DocumentSession döner;
+    /// her bölme kendi bağımsız ViewportHandle(pageIndex, camera2D) örneğini tutar.
+    public func acquireSession(for documentId: UUID) -> DocumentSession
+    public func releaseSession(for documentId: UUID)
+    public var activeWindowSceneCount: Int { UIApplication.shared.connectedScenes.filter { $0.activationState == .foregroundActive }.count }
+}
+
+public final class SplitPaneController: ObservableObject {
+    public static let minPaneFraction: CGFloat = 0.25
+    public static let maxPaneFraction: CGFloat = 0.75
+    public static let dividerThicknessPt: CGFloat = 26.0
+    public static let minSplitWindowWidthPt: CGFloat = 580.0 // Dar Slide Over'da bölmeyi engelle
+
+    @Published public var axis: SplitAxis = .none
+    @Published public var splitFraction: CGFloat = 0.5
+    @Published public var activePaneIndex: Int = 0 // 0 = Birincil, 1 = İkincil
+
+    /// Kalem ilk temasında olayı TÜKETMEDEN (return false) aktif odak ve araç çubuğunu geçirir.
+    public func handleStylusContactOnPane(_ paneIndex: Int)
+    public func swapPanes()
+    public func flipSplitAxis()
+    public func canSplit(in containerSize: CGSize) -> Bool
+    public func openDuplicateReading() // secondaryDocumentId = primaryDocumentId
+}
+
+/// Kayan PiP Çalışma Video Oynatıcısı Durumu.
+public enum FloatingDockState: Equatable, Sendable {
+    case floating(frame: CGRect)
+    case tuckedLeft(yPt: CGFloat)   // 23 x 95 pt sol kenar kulakçığı
+    case tuckedRight(yPt: CGFloat)  // 23 x 95 pt sağ kenar kulakçığı
+}
+
+public enum StudyPlaybackRate: Float, CaseIterable, Sendable {
+    case x0_5 = 0.5, x0_8 = 0.8, x1_0 = 1.0, x1_2 = 1.2
+    case x1_5 = 1.5, x2_0 = 2.0, x2_5 = 2.5, x3_0 = 3.0
+}
+
+public enum LassoAction: String, CaseIterable, Sendable {
+    case cut, copy, duplicate, delete, recolor, resize, moveToLayer, convertToText, screenshot, askAI
+}
+```
+
+### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
+
+```mermaid
+flowchart TD
+    APP["InkForgeApp (SwiftUI WindowGroup + Multi-Scene)"] --> TAB["DocumentTabBarView (36 pt Üst Sekmeler)"]
+    APP --> TB["Paylaşımlı Tek Araç Çubuğu (Aktif Bölmeye Bağlı)"]
+    APP --> SPLIT["SplitWorkspaceView (26 pt Ayırıcı: 0.25..0.75)"]
+    SPLIT --> P1["Bölme 0: ViewportHandle A"]
+    SPLIT --> P2["Bölme 1: ViewportHandle B"]
+    P1 --> REG["DocumentSessionRegistry (Reading in Duplicate = Aynı Session!)"]
+    P2 --> REG
+    APP --> PIP1["FloatingStudyBrowserView (WKWebView + Hızlı Erişim)"]
+    APP --> PIP2["FloatingStudyVideoView (AVPlayer / YouTube + Edge-Tuck 23x95 pt)"]
+    P1 --> LASSO["LassoFloatingActionBar (Kement Üstü Bağlam Hapı)"]
+```
+
+1. **Tek Paylaşımlı Araç Çubuğu & İlk Temasta Kalem Odağı:**
+   - İki bölme aynı anda açıkken araç çubuğu ikiye kopyalanmaz; üstte tek bir paylaşımlı araç çubuğu bulunur (`Freenotes` en iyi uygulaması).
+   - Aktif olmayan bölmenin `InkTouchView.touchesBegan` metodu ilk satırda `splitController.handleStylusContactOnPane(paneIndex)` çağırır: araç çubuğu, Undo/Redo yığını ve katman paneli anında o bölmeye bağlanır; ardından çizim akışı kesintisiz devam eder.
+   - Aktif bölmenin kenarında `2 pt` yumuşak vurgu çerçevesi (`accentColor.opacity(0.45)`) hangi bölmenin odakta olduğunu gösterir.
+2. **"Reading in Duplicate" Senkronizasyonu:**
+   - Bölme 0 ve Bölme 1 aynı `documentId`'yi `DocumentSessionRegistry.acquireSession` ile alır.
+   - Bölme 0'da bir vuruş eklendiğinde veya silindiğinde `DocumentSession` `didMutatePage(pageId, dirtyRect)` olayını yayınlar; Bölme 1 aynı `pageId`'yi gösteriyorsa yalnızca `dirtyRect` karosunu anında geçersizleştirir (0 ms gecikme, 0 disk yazma yarışı).
+   - Her bölme kendi bağımsız şifreli-not kilit görünümüne sahiptir; kilitli bir notun açılması diğer bölmedeki açık notu etkilemez.
+3. **Kayan Video Oynatıcısı (`FloatingStudyVideoView`) Dokunma & Edge-Tuck Fiziği:**
+   - **YouTube `WKWebView` Dokunma Ayrımı:** WebView üst başlık sürükleme şeridi (`28 pt`) ve kenar/köşe boyutlandırma tutamaçları (`32×32 pt`) `TouchMaskOverlay` ile WebView'dan ayrılır; video içi dokunmalar (play/pause/seek) doğrudan oynatıcıya geçer.
+   - **100 ms Pil Korumalı Zaman Yoklaması:** `YouTubeStudyBridge.html` yalnızca `YT.PlayerState.PLAYING` durumunda `setInterval(..., 100)` ile `window.webkit.messageHandlers.inkforgeVideo.postMessage(...)` gönderir; `PAUSED`/`ENDED`/`BUFFERING` anında `clearInterval` çağrılır.
+   - **Edge-Tuck Mıknatısı:** Kullanıcı oynatıcıyı sol veya sağ ekran kenarına `< 24 pt` yaklaştırıp bıraktığında (veya *"Kenara Katla"* düğmesine bastığında) oynatıcı yay animasyonuyla (`spring(response: 0.28, dampingFraction: 0.82)`) `23×95 pt` yarım-hap kulakçığa katlanır; `AVPlayer` / YouTube sesi kesintisiz çalmaya devam eder.
+   - **Tek Tık Video Karesi → Tuval (`Capture Frame`):** `AVPlayer` için `AVPlayerItemVideoOutput.copyPixelBuffer(forItemTime:)` ile anlık yüksek çözünürlüklü kare çekilip (YouTube DRM/WebView kısıtında ise `WKWebView.takeSnapshot` ile) aktif bölmedeki aktif katmana yeni görüntü eki olarak eklenir!
+4. **Kayan Tarayıcı & Video Bellek Koruması:**
+   - `WKWebView` ayrı bir `WebContent` süreci (~40–80 MB) açtığı için, kullanıcı kayan tarayıcıyı kapattığında `WKWebView` hiyerarşiden sökülüp `nil` yapılır (`MemoryBudgetGuard` düşük bellekte gizli/arkada kalmış tarayıcıyı otomatik sonlandırır).
+5. **Kement Yüzen Eylem Çubuğu (`LassoFloatingActionBar`):**
+   - Kement tamamlandığında seçim AABB'sinin `14 pt` üstüne (üstte yer yoksa `14 pt` altına) ortalanarak açılır; yatay kaydırılabilir hap tasarımıyla dar bölünmüş ekranlarda bile ekran dışına taşmaz.
+
+### 5. Test Planı & Kabul Kriterleri
+- **Birim & UI Testleri (`XCTest`):**
+  1. `testSplitDividerClampsBetween25And75Percent`: Sürükleme deltası `-5000 pt` veya `+5000 pt` verildiğinde `splitFraction` daima `[0.25, 0.75]` içinde kalır.
+  2. `testNarrowSlideOverRejectsInAppSplit`: `containerSize.width = 375 pt` (Slide Over) iken `canSplit == false` döner.
+  3. `testReadingInDuplicateSharesSingleSessionInstance`: İki bölme aynı `UUID` ile açıldığında `sessionA === sessionB` (`ObjectIdentifier` özdeş) ve `viewportA.currentPageIndex != viewportB.currentPageIndex` bağımsızdır.
+  4. `testStylusContactSwitchesFocusWithoutConsumingEvent`: Pasif Bölme 1'e dokunulduğunda `activePaneIndex == 1` olur ve ilk dokunma örneği doğrudan Bölme 1'in `InkTouchView` vuruş başlangıcına ulaşır.
+  5. `testFloatingVideoEdgeTuckSnapsWithin24Pt`: `frame.minX = 12 pt` bırakıldığında `dockState == .tuckedLeft(...)` ve kulakçık genişliği `23 pt` olur.
+  6. `testFloatingBrowserDeallocatesWebViewOnClose`: Kayan tarayıcı kapatıldığında zayıf `weakWebView` referansı `nil` olur (0 `WebContent` sızıntısı).
+- **Mac CI Doğrulama Komutu:**
+  ```bash
+  xcodebuild build-for-testing -project apple/InkForgeApp.xcodeproj -scheme InkForgeApp \
+    -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M4)'
+  ```
+
+### 6. Hata Tuzakları & Yapılmayacaklar
+- **YAPMA:** "Reading in Duplicate" kipinde aynı belgeyi diskten iki kez ayrı `DocumentSession` olarak açma — otomatik kayıt çakışması ve veri kaybı garanti edilir!
+- **YAPMA:** Kapalı veya kenara gizlenmiş bir `FloatingStudyBrowserView` içinde canlı `WKWebView` bırakma — boşta 60+ MB RAM tüketir ve düşük bellekte Jetsam riskini artırır.
+- **YAPMA:** YouTube IFrame köprüsünde `PAUSED` durumunda 100 ms `setInterval` çalıştırmaya devam etme — boşta pil ve CPU tüketir.
+- **YAPMA:** Storyboard/NIB ağırlıklı `SceneDelegate` labirenti kurma (CollaNote'un 39 storyboard borcu); iPadOS çoklu pencereyi modern SwiftUI `WindowGroup(for: NoteWindowRoute.self)` ile temiz kur.

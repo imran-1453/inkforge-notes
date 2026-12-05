@@ -1,0 +1,19 @@
+[package]
+name = "ink-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "ink_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+ink-brushes = { workspace = true }
+ink-contracts = { workspace = true }
+ink-eraser = { workspace = true }
+ink-math = { workspace = true }
+
+[lints]
+workspace = true
