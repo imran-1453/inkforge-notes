@@ -2,7 +2,9 @@
 
 > **Sahibi:** **Dev B (Süleyman — `@suleyman`)** — `.lnote` Belge Formatı, Kompakt Kodek, Undo/Redo, SQLite WAL/FTS5/LexoRank, Prosedürel Şablonlar & Şifreli Kasa, PDF/Çevrimdışı Office/Export, HLC+OR-Set CRDT, Çoklu Bulut & İşbirliği, Ses/STT, Hibrit OCR, 4-Katmanlı AI, CAS ve Öğrenci Ekosistemi.
 >
-> **Takım Arkadaşı:** **Dev A (İmran — `@imran`)** — Playbook: [`DEV_A_IMRAN_PLAYBOOK.md`](./DEV_A_IMRAN_PLAYBOOK.md) (`T-001` – `T-023`).
+> **Takım Ortağı:** **Dev A (İmran — `@imran`)** — Playbook: [`DEV_A_IMRAN_PLAYBOOK.md`](./DEV_A_IMRAN_PLAYBOOK.md) (`T-001` – `T-023`).
+>
+> **Zorunlu Kanonik Referanslar:** [`AGENTS.md`](../../AGENTS.md) · [`.agents/model-policy.json`](../../.agents/model-policy.json) · [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md) · [`.agents/rules/ownership.md`](../../.agents/rules/ownership.md) · [`docs/CONTRACTS.md`](../CONTRACTS.md) *(Bölüm 8 Soğuk Yol UI/UX Sözleşmeleri dahil)* · [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) · [`docs/TASKBOARD.md`](../TASKBOARD.md)
 >
 > **Münhasır Dizinlerin (`.agents/rules/ownership.md`):**
 > `crates/ink-doc/`, `crates/ink-storage/`, `crates/ink-crdt/`, `crates/ink-sync/`, `crates/ink-study/` *(ve `T-039`/`T-041` ile eklenen `crates/ink-ocr-prep/`, `crates/ink-math-cas/`)*, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/InkForgeApp/PDF/`, `apple/InkForgeApp/OfficeConvert/`, `apple/InkForgeApp/AudioAI/`, `apple/InkForgeApp/Study/`, `apple/InkForgeApp/Collab/`, `apple/InkForgeApp/TransferViaHTTP/`, `apple/Extensions/`
@@ -19,7 +21,7 @@ Süleyman Windows PC'sini açtığında sadece **bu tek `/swarm` komutunu** Anti
 Koordinatör önce `.agents/model-policy.json` (`default_swarm_model`), `.agents/skills/swarm-task-execution/SKILL.md`, `.agents/skills/swarm-handoff-sync/SKILL.md`, `docs/TASKBOARD.md` ve `docs/handoff/` içindeki son devir dosyalarını okusun.
 1. Terminalde `git checkout main; git pull --ff-only origin main` ve `gh pr list --state open` çalıştır.
 2. Eğer Dev A (İmran — `@imran`) tarafından açılmış açık bir PR varsa, `.agents/model-policy.json` (`default_swarm_model`) modeliyle bir `pr-reviewer` alt ajanı başlat:
-   - `pr-reviewer` `.agents/skills/pr-review/SKILL.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md` ve `docs/CONTRACTS.md` dosyalarını yüklesin; `gh pr diff <PR>` + `gh pr checks <PR> --watch` ile sahiplik, sıcak-yol kuralları, sözleşme uyumu ve CI/test kanıtını denetlesin.
+   - `pr-reviewer` `.agents/skills/pr-review/SKILL.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `docs/CONTRACTS.md` ve `docs/specs/09_ui_ux_design_system.md` dosyalarını yüklesin; `gh pr diff <PR>` + `gh pr checks <PR> --watch` ile sahiplik, sıcak-yol kuralları, HIG/UI tasarım sistemi uyumu, sözleşme uyumu ve CI/test kanıtını denetlesin.
    - Sorun yoksa **`APPROVE — MERGE READY (İnsan Onayı Bekleniyor)`** raporunu Süleyman'a sunsun (asla insan onayı olmadan `gh pr merge` çağırmasın; `contract/*` ve altyapı PR'larında otomatik merge kesinlikle yasaktır!); sorun varsa somut `dosya:satır` bulgularıyla `gh pr review <PR> --request-changes` bıraksın.
 3. Ardından `docs/TASKBOARD.md` içindeki Dev B (Süleyman) (`T-024`..`T-042`) tablosundan bağımlılıkları `Done` olmuş ve açık PR'ı bulunmayan sıradaki ilk `Todo` görevi tespit et, `docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md` içindeki ilgili `T-XXX` `/swarm` reçetesini aynen yükleyip tüm alt ajanları `.agents/model-policy.json` (`default_swarm_model`) politikasıyla başlat!
 ```
@@ -56,11 +58,11 @@ Dev A (İmran) Sprint 1–4 boyunca `ink-math`, `ink-brushes`, `ink-eraser` ve M
 | Sprint | Görev Aralığı | Odak Alanı | Şartname (Spec) |
 |---|---|---|---|
 | **Sprint 1** | `T-024` – `T-026` | `.lnote` `packageV2`, ikili vuruş kodeki, Arena Undo/Redo | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) |
-| **Sprint 2** | `T-027` – `T-028` | SQLite WAL/FTS5/LexoRank + QuickLook, Prosedürel Şablon + Şifreli Kasa | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) |
+| **Sprint 2** | `T-027` – `T-028` | SQLite + Cold-Path UI Tercihleri + Adaptif Workspace + 5-Kategorili Ayarlar/İkonlar + QuickLook; 50/50 Canlı Önizlemeli Şablonlar + Dual-CTA + Şifreli Kasa | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
 | **Sprint 3** | `T-029` – `T-032` | PDFKit + `PdfImageShrinker`, Çevrimdışı Office, Zengin Metin/LaTeX, Bantlı Export | [`06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) |
 | **Sprint 4** | `T-033` – `T-036` | HLC+OR-Set CRDT (İşbirlikçi Undo!), CloudKit/WebDAV Delta Sync, WS & LAN HTTP | [`07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) |
-| **Sprint 5** | `T-037` – `T-039` | 15-dk Ses + Live Activity, Cihaz İçi STT, Hibrit El Yazısı OCR + FTS5 | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) |
-| **Sprint 6** | `T-040` – `T-042` | 4-Katmanlı 0-Ağırlıklı AI, Sembolik Matematik CAS, FSRS/Anki/Feynman Ekosistemi | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) |
+| **Sprint 5** | `T-037` – `T-039` | 15-dk Ses + Yüzen Ses Kapsülü (`SegmentedSeekBar`) + Live Activity, Cihaz İçi STT, Hibrit OCR + `~300pt` Güzelleştirme Paneli + FTS5 | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
+| **Sprint 6** | `T-040` – `T-042` | 4-Katmanlı 0-Ağırlıklı AI (`AI / Convert to Text`), Sembolik Matematik CAS, FSRS/Anki/Feynman + Yüzen Sayaç Hapı & `LinkBreadcrumb` | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
 
 ---
 
@@ -188,16 +190,16 @@ cargo clippy -p ink-doc --all-targets -- -D warnings; cargo test -p ink-doc undo
 
 ## SPRINT 2 — SQLite Metadata, Prosedürel Şablonlar & Şifreli Kasa (`T-027` – `T-028`)
 
-### `T-027` — Yerel Metadata Deposu (`crates/ink-storage/` — SQLite WAL/FTS5/LexoRank) & $O(1)$ QuickLook Uzantısı
+### `T-027` — Yerel Metadata Deposu (`meta.sqlite`), UI/Kalem Ergonomisi Kalıcılığı (`UniFFI`), Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook
 
 - **Bağımlılık Kontrolü:** `T-024` `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-027` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
+- **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-027` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 4 & Bölüm 8 Soğuk Yol UI Sözleşmeleri).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-027: SQLite WAL/FTS5/LexoRank Deposu & O(1) QuickLook Uzantısı
+/swarm Dev B (Süleyman / @suleyman) — T-027: SQLite WAL/FTS5/LexoRank Deposu, Cold-Path UI/Kalem Tercihleri (UniFFI), Adaptif Workspace, 5-Kategorili Ayarlar & O(1) QuickLook
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/05_document_format_storage_and_undo.md` (`T-027`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (özellikle Bölüm 8: `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` ve `docs/specs/05_document_format_storage_and_undo.md` (`T-027`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T027`.
 - Windows'ta SQLite `:memory:` ve geçici klasör fikstürleriyle %100 test edilebilir kur; İmran'ın iOS hedefini bekleme.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
@@ -206,40 +208,40 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 1. `sqlite-core-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-storage/Cargo.toml`, `crates/ink-storage/src/db.rs`, `migrations.rs`, `lexorank.rs`, `lib.rs`
-   - Görev: `meta.sqlite` (`PRAGMA journal_mode=WAL;`, `user_version` v1 migrasyonları: `folders`, `documents`, `pages`, `tags`, `bookmarks`, Türkçe `unicode61 remove_diacritics 2` `ocr_fts5`, R-Tree, `sync_state`) + Base-36 $O(1)$ LexoRank (`between`, `mid`, çakışma/rebalance) motoru.
+   - Görev: `meta.sqlite` (`PRAGMA journal_mode=WAL;`, `foreign_keys=ON;`, `user_version` v1 migrasyonları: `folders`, `documents`, `pages`, `tags`, `bookmarks`, Türkçe `unicode61 remove_diacritics 2` `ocr_fts5`, R-Tree, `sync_state` VE `CONTRACTS.md` §8.6 kanonik `ui_preferences` tablosu) + Base-36 $O(1)$ LexoRank (`between`, `mid`, çakışma/rebalance) motoru.
 2. `storage-repos-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
-   - Münhasır Dosyalar: `crates/ink-storage/src/folder_repo.rs`, `doc_repo.rs`, `page_repo.rs`, `search_repo.rs`, `trash_repo.rs`, `sync_repo.rs`, `crates/ink-storage/tests/storage_tests.rs`
-   - Görev: Klasör/belge/sayfa/çöp kutusu (30 günlük soft-delete)/sync CRUD depoları; 500 sayfalık sentetik defterde soğuk Türkçe FTS5 aramasının `< 5 ms` sürdüğünü kanıtlayan performans testi ve LexoRank stres testleri.
+   - Münhasır Dosyalar: `crates/ink-storage/src/{folder_repo.rs,doc_repo.rs,page_repo.rs,search_repo.rs,trash_repo.rs,sync_repo.rs,ui_prefs_repo.rs}`, `crates/ink-ffi/src/cold_path.rs`, `crates/ink-storage/tests/storage_tests.rs`
+   - Görev: Klasör/belge/sayfa/çöp kutusu (30 günlük soft-delete)/sync CRUD depoları + **`ui_prefs_repo.rs` & `crates/ink-ffi/src/cold_path.rs` (`UniFFI` `UiPreferencesApi`)**: `CustomPenCaseConfig` & `PenSlotConfig` (çoklu kalem slotları + `BrushConfigC` parametreleri + 3 hızlı kalınlık + dinamik hızlı renkler, min-1-kalem silme kilidi & maks-16 slot), `ToolbarLayoutConfig` (`floating` vs `topSticky`, sol/sağ fonksiyon sırası, gizli araçlar, dock kenarı), `EraserPreferences` (3 mod, `auto_deselect_after_use`, `erase_highlighter_only`, `erase_masking_tapes`) + `LassoFilterMask`, **Araç Bazlı %100 İzole `ToolPaletteLibrary`** (`NamedColorPalette`, araç başına bağımsız aktif palet + özel adlandırılmış paletler + `.json` import/export) ve `AppearanceEyeCareConfig` (Sistem/Açık/Koyu, OKLab Akıllı Koyu Kağıt, Sıcak Krem kağıt sıcaklığı, Dışa Aktarmada Orijinal Açık Kağıt) kalıcılığını sağla ki İmran'ın Editör UI katmanı SQLite bağımlılığı olmadan tüketsin! 500 sayfada `< 5 ms` soğuk Türkçe FTS5, LexoRank stres ve UI tercih round-trip testlerini yaz.
 3. `workspace-quicklook-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
-   - Münhasır Dosyalar: `apple/InkForgeApp/Workspace/{WorkspaceRootView.swift,FolderSidebarView.swift,NoteGridView.swift,BatchActionBar.swift,WorkspaceViewModel.swift}`, `apple/Extensions/ThumbnailExtension/{Info.plist,ThumbnailProvider.swift,PackageThumbReader.swift}`
-   - Görev: Uyarlanabilir Pad/Phone çalışma alanı UI + 8 toplu işlem çubuğu ve sayfaları/PDF'i açmadan yalnızca `thumb.webp`/`basenote.json` okuyan `< 15 ms` $O(1)$ QuickLook `ThumbnailProvider` (`.icloud` placeholder korumalı).
+   - Münhasır Dosyalar: `apple/InkForgeApp/Workspace/{WorkspaceRootView.swift,FolderSidebarView.swift,NoteGridView.swift,PhoneQuickCreatePill.swift,BatchActionBar.swift,WorkspaceViewModel.swift}`, `apple/InkForgeApp/Workspace/Settings/{WorkspaceSettingsSplitView.swift,AlternateIconPickerView.swift}`, `apple/Extensions/ThumbnailExtension/{Info.plist,ThumbnailProvider.swift,PackageThumbReader.swift}`
+   - Görev: Akıcı `UICollectionViewCompositionalLayout` / `LazyVGrid(.adaptive(minimum: 150))` Çalışma Alanı (sabit dar `112pt` kart hilesi ve iç içe `ScrollView` YASAK; iPad tam ekran / Stage Manager / Split View + kompakt iPhone alt başparmak kapsülü & oluşturma alt sayfası, gerçek `1:1 pt` ölçekleme — `0.84×` küçültme YASAK, tüm etkileşim alanları `>= 44x44pt` Apple HIG, `Dynamic Type`, tek kaynaklı Liquid Glass semantik token'lar) + 8 eylemli toplu işlem çubuğu; **Yalın 5 Kategorili `NavigationSplitView` Ayarlar** (`Appearance & Icons`, `Pen Case & Apple Pencil Pro`, `Paper & Defaults`, `Cloud & Sync`, `Privacy & Vault` — 0 promosyon banner'ı, 0 debug dizesi) + `UIApplication.shared.setAlternateIconName(_:)` ile **yeniden başlatmasız 8–10 küratörlü alternatif uygulama ikonu**; ve `< 15 MB` RAM / `< 15 ms` $O(1)$ QuickLook `ThumbnailProvider` (`.icloud` placeholder korumalı).
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: Türkçe FTS5 diakritik arama doğruluğu, `< 5 ms` soğuk arama kanıtı, LexoRank taşma/yeniden dengeleme, kilitli klasör silme koruması, `cargo fmt --all -- --check`, `cargo clippy -p ink-storage --all-targets -- -D warnings` ve `cargo test -p ink-storage` denetimi. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: `docs/CONTRACTS.md` Bölüm 8 şema paritesi (`CustomPenCaseConfig`, `ToolbarLayoutConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`), araç bazlı palet izolasyonu, min-1-kalem koruması, `>= 44x44pt` HIG hedefleri, 0 promosyon banner'ı / 0 debug dizesi, yeniden başlatmasız ikon değişimi, `< 5 ms` Türkçe FTS5, LexoRank, kilitli klasör silme koruması; `cargo fmt --all -- --check`, `cargo clippy -p ink-storage -p ink-ffi --all-targets -- -D warnings`, `cargo test -p ink-storage` ve `cargo test --release -p ink-ffi` denetimi. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de `T-027`'yi `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (Workspace belge seçici protokolü, `StorageEngine` hazır fonksiyonları & çağrı örnekleri, açılan `T-023` çoklu sekme/Split Screen ve `T-028`/`T-031`/`T-039` görevleri); `feat/suleyman-T027` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-027`'yi `Done` yap; yeni `docs/handoff/T-027.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (hazır `UiPreferencesApi` soğuk-yol `UniFFI` fonksiyonları, Workspace belge seçici protokolü, açılan `T-019`..`T-023` Editör UI ve `T-028`/`T-031`/`T-039` görevleri); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T027` üzerinde commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
-cargo clippy -p ink-storage --all-targets -- -D warnings; cargo test -p ink-storage
+cargo clippy -p ink-storage -p ink-ffi --all-targets -- -D warnings; cargo test -p ink-storage; cargo test --release -p ink-ffi
 ```
-- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** Çalışma Alanı (Workspace) belge seçici protokolü hazır olur; İmran'ın `T-023` çoklu sekme & bölünmüş ekran (Split Screen) görevini açar.
+- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** Çalışma Alanı belge seçici protokolü ve `crates/ink-ffi/src/cold_path.rs` üzerindeki `UiPreferencesApi` (`CustomPenCaseConfig`, `ToolbarLayoutConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`) hazır olur; İmran'ın `T-019`..`T-023` kalem kutusu, araç çubuğu, kement ve bölünmüş ekran görevlerini sıfır SQLite bağımlılığıyla besler.
 
 ---
 
-### `T-028` — Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`) & Kriptografik Not Kasası
+### `T-028` — Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`), 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Kriptografik Not Kasası
 
 - **Bağımlılık Kontrolü:** `T-027` `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-028` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
+- **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-028` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-028: Prosedürel Vektör Kağıt Şablon Motoru (< 20 KB) & Argon2id Şifreli Kasa
+/swarm Dev B (Süleyman / @suleyman) — T-028: Prosedürel Vektör Kağıt Şablon Motoru (< 20 KB), 50/50 Canlı Önizlemeli Create Note, Dual-CTA Şablon Değiştirici & Argon2id Şifreli Kasa
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (< 20 KB prosedürel şablon, gerçek AEAD şifreleme, 0 sabit anahtar!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/05_document_format_storage_and_undo.md` (`T-028`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (< 20 KB prosedürel şablon, gerçek AEAD şifreleme, 0 sabit anahtar!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `AppearanceEyeCareConfig` dahil), `docs/specs/09_ui_ux_design_system.md` (Bölüm 7–8) ve `docs/specs/05_document_format_storage_and_undo.md` (`T-028`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T028`.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
 
@@ -247,27 +249,27 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 1. `template-assets-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-storage/src/template/{mod.rs,paper_size.rs,schema.rs,generator.rs,presets.rs}`, `crates/ink-storage/src/assets/{mod.rs,manifest.rs,cache.rs}`
-   - Görev: Kesin ISO 216 & US PostScript noktaları (A3/A4/A5/Letter/Legal/Özel — 0 1-pt MediaBox hatası!), 15 stil (ızgara, nokta, çizgi, Cornell, McKinsey, 2/3 sütun, müzik portesi, altıgen/izometrik), `< 20 KB` JSON katalog + 4 kovalı ODR kapak/çıkartma/font önbellek yöneticisi.
+   - Görev: Kesin ISO 216 & US PostScript noktaları (A3/A4/A5/A6/Letter/Legal/Tabloid/Custom — sıfır 1-pt MediaBox hatası!), 16 stil (`Blank`, `Ruled`, `CollegeRule`, `Grid`, `DotGrid`, `CornellRuled`, `CornellGrid`, `McKinsey`, `2/3 Sütun`, `MusicStaff`, `IsometricGrid`, `HexGrid`, `EbbinghausReview`/Planlayıcı), `TemplateApplyScope` (`CurrentPage` vs `AllPages`), `blend_paper_warmth_rgba` (`Saf Beyaz #FFFFFF <-> Göz Koruyucu Sıcak Krem #FFFEEA`), `< 20 KB` JSON katalog + 4 kovalı ODR kapak/çıkartma/font önbellek yöneticisi.
 2. `vault-crypto-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-storage/src/vault/{mod.rs,kdf.rs,aead.rs,header.rs,session.rs}`, `crates/ink-storage/Cargo.toml`, `crates/ink-storage/src/lib.rs` (template/assets/vault export)
-   - Görev: Argon2id (`m=65536 KiB, t=3, p=4`) KDF + parça başı benzersiz nonce ve AAD bağlı ChaCha20-Poly1305 AEAD, `INKV` MEK/DEK sarma başlığı, `ZeroizeOnDrop` oturum kilidi — sıfır sabit anahtar!
-3. `vault-swift-tests-dev` (`model-policy.json`)
+   - Görev: Argon2id (`m=65536 KiB, t=3, p=4`) KDF + parça başı benzersiz CSPRNG nonce ve `doc_id` AAD bağlı ChaCha20-Poly1305 AEAD, `INKV` iki katmanlı MEK/DEK sarma başlığı, `ZeroizeOnDrop` oturum kilidi — sıfır sabit anahtar!
+3. `template-vault-swift-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
-   - Münhasır Dosyalar: `apple/InkForgeApp/Workspace/Vault/{KeychainEnclaveBridge.swift,VaultUnlockSheet.swift}`, `crates/ink-storage/tests/template_vault_tests.rs`
-   - Görev: `SecAccessControl (.biometryCurrentSet)` + FaceID/TouchID köprüsü, kilit açma/kurtarma ekranı; Rust tarafında ISO-216 geometri doğrulaması, `< 20 KB` bütçe testi ve kriptografik round-trip / yanlış parola / kurcalanmış ciphertext (tamper) reddi testleri.
+   - Münhasır Dosyalar: `apple/InkForgeApp/Workspace/Templates/{CreateNoteDialogView.swift,LivePaperPreviewCanvas.swift,TemplateSwitcherSheet.swift}`, `apple/InkForgeApp/Workspace/Vault/{KeychainEnclaveBridge.swift,VaultUnlockSheet.swift}`, `crates/ink-storage/tests/template_vault_tests.rs`
+   - Görev: **50/50 Bölünmüş iPad Not Oluşturma Diyaloğu (`CreateNoteDialogView`)**: sol yarıda her değişikliğe 60/120 Hz anında tepki veren canlı prosedürel kağıt & kapak önizlemesi (`LivePaperPreviewCanvas`), sağ yarıda yapışkan şablon kategorileri (iç içe yatay karusel YASAK!), kağıt arka plan rengi + Sıcak Krem göz koruma tonu, çizgi rengi, **kesintisiz satır aralığı kaydırıcısı + `±` butonları**, sayfa boyutu & dikey/yatay yön seçici (`>= 44x44pt` HIG dokunma hedefleri, `Dynamic Type` — sabit metin boyutu hatası YASAK!); **Editör İçi Çift Hedefli (`Dual-CTA`) Şablon Değiştirici (`TemplateSwitcherSheet`)**: canlı önizlemeyle açık **`Sadece Bu Sayfa` (`Current Page`)** vs **`Tüm Sayfalar` (`All Pages`)** onay butonları + `T-026` Undo entegrasyonu; `SecAccessControl (.biometryCurrentSet)` FaceID/TouchID + `VaultUnlockSheet`; ve Rust ISO-216 / `< 20 KB` / `CurrentPage` vs `AllPages` / AEAD tamper reddi testleri.
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: Sabit anahtar/nonce tekrarı/AAD eksikliği güvenlik taraması, `< 20 KB` şablon boyutu ve ISO 216 kesinliği denetimi, `cargo fmt --all -- --check`, `cargo clippy -p ink-storage --all-targets -- -D warnings` ve `cargo test -p ink-storage vault template` çalıştır. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: Sabit anahtar/nonce tekrarı/AAD eksikliği güvenlik taraması, `< 20 KB` şablon boyutu ve ISO 216 kesinliği, 50/50 canlı önizleme & Dual-CTA (`Sadece Bu Sayfa` vs `Tüm Sayfalar`) bağlantısı, `>= 44x44pt` dokunma alanları ve `Dynamic Type` denetimi; `cargo fmt --all -- --check`, `cargo clippy -p ink-storage --all-targets -- -D warnings` ve `cargo test -p ink-storage vault template` çalıştır. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de `T-028`'i `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için KRİTİK devir notu ekle (`T-016` prosedürel kağıt Metal shader'ında GPU uniform'u olarak okunacak kesin `PaperTemplateSpec` struct alanları ve örnek JSON); `feat/suleyman-T028` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-028`'i `Done` yap; yeni `docs/handoff/T-028.md` dosyasına **İmran'ın ajanı (`@imran`)** için KRİTİK devir notu ekle (`T-016` prosedürel kağıt Metal shader'ında GPU uniform'u olarak okunacak kesin `PaperTemplateSpec` + `blend_paper_warmth_rgba` alanları ve editör içi `TemplateSwitcherSheet` Dual-CTA bağlantısı); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T028` üzerinde commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-storage --all-targets -- -D warnings; cargo test -p ink-storage vault template
 ```
-- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** **KRİTİK!** Prosedürel şablon parametre struct'ı (`PaperTemplateSpec`) `docs/handoff/` içine eklenir; İmran `T-016` prosedürel kağıt Metal shader'ında birebir bu parametreleri GPU uniform'u olarak okuyacak!
+- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** **KRİTİK!** Prosedürel şablon parametre struct'ı (`PaperTemplateSpec`), kağıt sıcaklığı harmanlama fonksiyonu ve `TemplateSwitcherSheet` Dual-CTA (`Sadece Bu Sayfa` / `Tüm Sayfalar`) arayüzü `docs/handoff/T-028.md` içine eklenir; İmran `T-016` Metal kağıt shader'ında ve `T-021`/`T-023` editör menüsünde birebir bunları tüketir!
 
 ---
 
@@ -606,16 +608,16 @@ cargo clippy -p ink-sync --all-targets -- -D warnings; cargo test -p ink-sync co
 
 ## SPRINT 5 — Ses-Vuruş Senkronu, Cihaz İçi STT & El Yazısı OCR (`T-037` – `T-039`)
 
-### `T-037` — Kesinti-Dirençli 15-dk Segmentli Ses Kaydı (`timeOffset`) & WidgetKit Live Activity
+### `T-037` — Kesinti-Dirençli 15-dk Segmentli Ses Kaydı (`timeOffset`), Yüzen Ses Kapsülü (`SegmentedSeekBar`) & WidgetKit Live Activity
 
 - **Bağımlılık Kontrolü:** `T-024`, `T-027` `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-037` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
+- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-037` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 & 8) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-037: 15-dk Segmentli Ses Kaydı (timeOffset) & WidgetKit Live Activity
+/swarm Dev B (Süleyman / @suleyman) — T-037: 15-dk Segmentli Ses Kaydı (timeOffset), Yüzen Ses Kapsülü (SegmentedSeekBar) & WidgetKit Live Activity
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (`InkPoint.timeOffset`) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-037`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (`StrokePoint.dt_micros` / `InkPoint.timeOffset`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 6 Yüzen Ses Kapsülü & Bölüm 8 Liquid Glass / HIG token'ları) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-037`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T037`.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
 
@@ -623,21 +625,21 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 1. `audio-record-dsp-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/Recording/{AudioRecordingService.swift,AudioSegmentStitcher.swift,AudioLevelingDSP.swift}`
-   - Görev: **15 dakikalık (`900 s`) segmentli Opus/AAC kayıt motoru**, `AVAudioSession` çağrı/kesinti kurtarma, çökme sonrası yetim parça birleştirme (`AudioSegmentStitcher`) ve opsiyonel hafif WebRTC AGC2 + `vDSP` dalga formu zarfı.
+   - Görev: **15 dakikalık (`900 s`) segmentli Opus/AAC kayıt motoru**, `AVAudioSession` çağrı/kesinti kurtarma, çökme sonrası yetim parça birleştirme (`AudioSegmentStitcher`) ve opsiyonel hafif WebRTC AGC2 + `vDSP` dalga formu zarfı (`waveformPeaks`).
 2. `audio-playback-ui-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
-   - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/Recording/{AudioStrokePlaybackEngine.swift,AudioPlayerOverlayView.swift,LiveActivityCoordinator.swift}`
-   - Görev: Her `InkPoint.timeOffset` zaman damgasına kilitli `CADisplayLink` 60/120 Hz $O(\log N)$ oynatma vurgusu (`reachedWhilePlaying`), `0.5x..3.0x` oynatma hızı, dalga formu scrubbing (±5s/±10s) ve `ActivityKit` köprüsü.
+   - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/Recording/{AudioStrokePlaybackEngine.swift,AudioPlayerOverlayView.swift,SegmentedSeekBarView.swift,LiveActivityCoordinator.swift}`
+   - Görev: Tek kaynaklı **Liquid Glass Yüzen Ses Kapsülü (`AudioPlayerOverlayView` — `~360x54pt` açık kapsül <-> `~54pt` kenara yapışabilen daraltılmış hap, tüm kontrollerde `>= 44x44pt` HIG dokunma hedefi, Yüzer/Sabit Kalem Kutusu ve Yüzen Sayaç Hapı ile çakışmasız kenetlenme)** + 15 dakikalık (`900 s`) parça sınırlarını, dalga formunu ve **yer imi sıçrama işaretçilerini (`AudioBookmarkMarker`)** gösteren **`SegmentedSeekBarView`** + `0.5x..3.0x` oynatma hızı seçicisi + ±5s/±10s sarma + her `InkPoint.timeOffset` zaman damgasına kilitli `CADisplayLink` 60/120 Hz $O(\log N)$ vuruş oynatma vurgusu & vuruşa dokunarak sese atlama + `ActivityKit` köprüsü.
 3. `live-activity-ext-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `apple/Extensions/LiveActivityExtension/{Info.plist,InkForgeLiveActivityBundle.swift,RecordingActivityAttributes.swift,RecordingLiveActivityView.swift,StopRecordingIntent.swift,ClockActivityAttributes.swift,ClockLiveActivityView.swift}`, `apple/InkForgeTests/AudioSyncTests.swift`
-   - Görev: Kilit Ekranı & Dynamic Island (`43200 s` / 12 saat kıskaçlı süre + uygulamayı açmadan durduran `StopRecordingIntent(openAppWhenRun = false)` Darwin/AppGroup sinyali + 0-CPU `Text(timerInterval:pauseTime:countsDown:)` Pomodoro/Sayaç Live Activity) ve birim testleri.
+   - Görev: Kilit Ekranı & Dynamic Island (`43200 s` / 12 saat kıskaçlı süre + uygulamayı açmadan durduran `StopRecordingIntent(openAppWhenRun = false)` Darwin/AppGroup sinyali + 0-CPU `Text(timerInterval:pauseTime:countsDown:)` Pomodoro/Sayaç Live Activity) ve `SegmentedSeekBar` parça/yer imi + senkron birim testleri.
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: `900 s` parçalama, `43200 s` tavan, kesinti/çökme kurtarma, `openAppWhenRun = false` ve `AudioCoordinator` (sesli oda dışlaması) uyumu + `cargo test --workspace` denetimi. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: `900 s` parçalama, `SegmentedSeekBarView` 15-dk segment çentikleri + yer imi sıçrama noktaları, `0.5x–3.0x` hız seçici, `>= 44x44pt` HIG dokunma hedefleri, çakışmasız kenar hapı, `43200 s` tavan, kesinti/çökme kurtarma, `openAppWhenRun = false` ve `AudioCoordinator` uyumu + `cargo test --workspace` denetimi. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final doğrulamayı çalıştır; `docs/TASKBOARD.md`'de `T-037`'yi `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (aktif ses kaydı sırasında tuvaldeki her yeni noktaya yazılacak `activeAudioTimeOffsetMs()` sağlayıcısı ve çağrı örneği); `feat/suleyman-T037` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final doğrulamayı çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-037`'yi `Done` yap; yeni `docs/handoff/T-037.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (aktif ses kaydı sırasında her yeni noktaya yazılacak `activeAudioTimeOffsetMs()` sağlayıcısı ve `AudioPlayerOverlayView` çakışmasız kenar yuvası koordinat sözleşmesi); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T037` commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows / macOS CI Doğrulama Komutu:**
 ```powershell
@@ -688,16 +690,16 @@ cargo clippy -p ink-study --all-targets -- -D warnings; cargo test -p ink-study 
 
 ---
 
-### `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı OCR & Arka Plan `ocrDirty` SQLite FTS5 İndeksleyici
+### `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı OCR, `~300pt` El Yazısı Güzelleştirme Paneli & Arka Plan `ocrDirty` SQLite FTS5 İndeksleyici
 
-- **Bağımlılık Kontrolü:** `T-027` (`meta.sqlite` FTS5) `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-039` bölümü).
+- **Bağımlılık Kontrolü:** `T-027` (`meta.sqlite` FTS5 & `LassoFilterMask`) `main` dalına merge edilmiş olmalı.
+- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-039` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Popup #10 & #11) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 8 `LassoFilterMask`).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-039: Sıfır-Ağırlıklı Hibrit El Yazısı OCR & Arka Plan ocrDirty SQLite FTS5 İndeksleyici
+/swarm Dev B (Süleyman / @suleyman) — T-039: Sıfır-Ağırlıklı Hibrit El Yazısı OCR, ~300pt El Yazısı Güzelleştirme Paneli & Arka Plan ocrDirty SQLite FTS5
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-039`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 4: `~300pt` Birleşik Popover Kart Kabuğu, Kement 5-Birincil Eylem Çubuğu & El Yazısı Güzelleştirme Paneli) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-039`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T039`.
 - Workspace Notu: `crates/ink-ocr-prep/` bağımsız crate olarak kök `Cargo.toml` üyelerine eklenir ve `crates/ink-study/` tarafından `pub use ink_ocr_prep as ocr_prep;` şeklinde yeniden ihraç edilir.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
@@ -706,42 +708,42 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 1. `ocr-prep-rust-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-ocr-prep/{Cargo.toml,src/{lib.rs,profiles.rs,histogram.rs,skew.rs,merge.rs}}`, `Cargo.toml` (yalnızca workspace member ekleme), `crates/ink-study/Cargo.toml`, `crates/ink-study/src/lib.rs` (`pub use ink_ocr_prep as ocr_prep;`)
-   - Görev: 0 harici ağırlıklı saf Rust geometrik satır/blok bölücü: 12+ dil profili (**Türkçe `tr-TR: 1.08f` kelime-boşluğu katsayısı!**, `en-US: 1.00f`, CJK, RTL/Arabic), `±30°` eğimli açı taraması + `%78` nokta dağılım doğrulaması, near-zero vadi-kesme histogramı, DFS satır birleştirme ve noktalama/aksan absorbe.
+   - Görev: 0 harici ağırlıklı saf Rust geometrik satır/blok bölücü ve satır hizalama motoru: 12+ dil profili (**Türkçe `tr-TR: 1.08f` diyakritik/kelime-boşluğu katsayısı!**, `en-US: 1.00f`, CJK, RTL/Arabic), `±30°` eğimli açı taraması + `%78` nokta dağılım doğrulaması, near-zero vadi-kesme histogramı, DFS satır birleştirme, noktalama/aksan absorbe ve El Yazısı Güzelleştirme için `compute_beautification_offsets` geometrisi.
 2. `ocr-fts5-storage-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-storage/src/ocr_index.rs`, `crates/ink-storage/src/lib.rs` (ocr_index export), `crates/ink-ocr-prep/tests/ocr_prep_tests.rs`, `crates/ink-storage/tests/ocr_fts5_tests.rs`
    - Görev: `ocr_dirty` kuyruk sorguları, `ocr_fts5` upsert, FTS5 `MATCH` + snippet + bounds arama; Türkçe & İngilizce eğimli el yazısı satır bölme ve 500 sayfada `< 5 ms` soğuk FTS5 arama testleri.
 3. `ocr-swift-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
-   - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/OCR/{HandwritingOcrCoordinator.swift,AppleVectorStrokeEngine.swift,VisionRasterOcrEngine.swift,BackgroundOcrQueue.swift,ConvertToTextSheet.swift}`
-   - Görev: Çift motor yönlendiricisi (iOS 27+ `.appleVector` `PKStrokeRecognizer` actor — `if #available(iOS 27.0, *)` + SDK/derleyici koruması ZORUNLU! — ve iOS 17+ `.visionRaster` `VNRecognizeTextRequest` actor), çift bütçeli LRU, boş sayfayı 0 ms'de atlayan ve bellek baskısında duraklayan `BackgroundOcrQueue` ve kement "Metne Dönüştür" UI.
+   - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/OCR/{HandwritingOcrCoordinator.swift,AppleVectorStrokeEngine.swift,VisionRasterOcrEngine.swift,BackgroundOcrQueue.swift,HandwritingBeautificationPopover.swift,ConvertToTextSheet.swift}`
+   - Görev: Çift motor yönlendiricisi (iOS 27+ `.appleVector` `PKStrokeRecognizer` actor — `if #available(iOS 27.0, *)` + SDK/derleyici koruması ZORUNLU! — ve iOS 17+ `.visionRaster` `VNRecognizeTextRequest` actor), çift bütçeli LRU, boş sayfayı 0 ms'de atlayan ve bellek baskısında duraklayan `BackgroundOcrQueue`; **`HandwritingBeautificationPopover.swift`** (`09_ui_ux_design_system.md` ortak `~300pt` Liquid Glass kart kabuğu: üst üste modal yığmadan yerinde geçiş, canlı `BeautificationPreviewCanvas`, satır içi toggle, 5 kademeli `neatnessStrength` kaydırıcısı + `±` ince adım butonları, `Dynamic Bold` anahtarı, `>= 44x44pt` dokunma hedefleri, `T-026` geri alınabilir vektör uygulama); ve Dev A'nın Kement 5-Birincil Eylem Çubuğundaki **`AI / Convert to Text`** düğmesine (`LassoFilterMask` uyumlu) bağlanan `ConvertToTextSheet.swift`.
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: 0 gömülü ağırlık, Türkçe `1.08f` profili, `±30°` eğim uç durumları, boş sayfa 0 ms atlama, `cargo fmt --all -- --check`, `cargo clippy -p ink-ocr-prep -p ink-study -p ink-storage --all-targets -- -D warnings` ve `cargo test -p ink-ocr-prep -p ink-study -p ink-storage` denetimi. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: 0 gömülü ağırlık, Türkçe `1.08f` profili, `±30°` eğim uç durumları, boş sayfa 0 ms atlama, `~300pt` yerinde `HandwritingBeautificationPopover` (0 üst üste modal, `>= 44x44pt` HIG hedefleri), `cargo fmt --all -- --check`, `cargo clippy -p ink-ocr-prep -p ink-study -p ink-storage --all-targets -- -D warnings` ve `cargo test -p ink-ocr-prep -p ink-study -p ink-storage` denetimi. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de `T-039`'u `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (`T-023` kement yüzen eylem çubuğundaki "Metne Dönüştür" düğmesinin çağıracağı `recognizeStrokes(_:)` giriş noktası & çağrı örneği); `feat/suleyman-T039` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-039`'u `Done` yap; yeni `docs/handoff/T-039.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (`T-023` Kement 5-Birincil Eylem Çubuğundaki `"AI / Convert to Text"` düğmesinin çağıracağı `recognizeStrokes(_:)` ve araç çubuğuna bağlanacak `HandwritingBeautificationPopover` giriş noktaları); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T039` commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows / macOS CI Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-ocr-prep -p ink-study -p ink-storage --all-targets -- -D warnings; cargo test -p ink-ocr-prep -p ink-study -p ink-storage
 ```
-- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** Kement yüzen eylem çubuğundaki (`T-023`) "Metne Dönüştür" düğmesi için `recognizeStrokes(_:)` giriş noktası `docs/handoff/` içinde İmran ile paylaşılır.
+- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** Kement 5-Birincil Eylem Çubuğundaki (`T-023`) `"AI / Convert to Text"` giriş noktası (`recognizeStrokes(_:)`) ve `~300pt` `HandwritingBeautificationPopover` bileşeni `docs/handoff/T-039.md` içinde İmran ile paylaşılır.
 
 ---
 
 ## SPRINT 6 — 4-Katmanlı AI Asistanı, Sembolik Matematik CAS & Öğrenci Ekosistemi (`T-040` – `T-042`)
 
-### `T-040` — Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & `AI Pen` Merkezi
+### `T-040` — Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement `AI / Convert to Text` Merkezi
 
-- **Bağımlılık Kontrolü:** `T-031` (LaTeX blokları) ve `T-039` (FTS5 yerel RAG indeksi) `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-040` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
+- **Bağımlılık Kontrolü:** `T-031` (LaTeX blokları) ve `T-039` (FTS5 yerel RAG indeksi & OCR) `main` dalına merge edilmiş olmalı.
+- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-040` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Kement 5-Birincil Eylem Çubuğu & Bölüm 6 Yan Panel) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-040: Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & AI Pen Merkezi
+/swarm Dev B (Süleyman / @suleyman) — T-040: Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement AI / Convert to Text Merkezi
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 bayt gömülü sinir ağı ağırlığı, >150 tipli ağır REST SDK YASAK — ince ~100 satırlık URLSession SSE istemcisi, ikili dosyada sabitlenmiş prompt YASAK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md` ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-040`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 bayt gömülü sinir ağı ağırlığı, >150 tipli ağır REST SDK YASAK — ince URLSession SSE istemcisi, ikili dosyada sabitlenmiş prompt YASAK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 4 Apple-native 5-Birincil + `•••` Kement Bağlamsal Çubuğu & Bölüm 6 Sol/Sağ Yan Panel) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-040`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T040`.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
 
@@ -753,23 +755,23 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 2. `ai-tiers-swift-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/Assistant/{AiRouter.swift,Tier1FoundationModels.swift,SearchMyNotesTool.swift,Tier2StreamingLlmClient.swift}`
-   - Görev: 4 katmanlı yönlendirici; Katman 1 weak-linked Apple `FoundationModels` (`permissiveContentTransformations`, `@Generable`, bağlam sıkıştırma + `T-027`/`T-039` SQLite FTS5 `%100` yerel RAG yapan `SearchMyNotesTool`); Katman 2 ~100 satırlık yalın `URLSession` BYOK/Bulut SSE akış istemcisi (OpenAI/Gemini/Anthropic — 0 ağır SDK!).
+   - Görev: 4 katmanlı yönlendirici; Katman 1 weak-linked Apple `FoundationModels` (`permissiveContentTransformations`, `@Generable`, bağlam sıkıştırma + `T-027`/`T-039` SQLite FTS5 `%100` yerel RAG yapan `SearchMyNotesTool`); Katman 2 yalın `URLSession` BYOK/Bulut SSE akış istemcisi (OpenAI/Gemini/Anthropic — 0 ağır SDK!).
 3. `ai-ui-os-swift-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `apple/InkForgeApp/AudioAI/Assistant/{AIPenCoordinator.swift,AiChatView.swift,ImagePlaygroundBridge.swift,HybridTranslationService.swift}`
-   - Görev: Birleşik `AI Pen` kement girişi (Açıkla / Özetle / Quiz / Metne Dönüştür / Matematik Çöz / Çıkartma Üret), Modal ↔ Sidebar `60 ms` throttled streaming sohbet UI (Markdown + canlı KaTeX + Paste to Canvas), OS `ImagePlayground` ve `Translation` (iOS 26 Direct / iOS 18 `.translationTask`) kancaları.
+   - Görev: Dev A'nın Kement **5-Birincil + `•••` Bağlamsal Eylem Çubuğundaki `AI / Convert to Text`** birincil düğmesine (`LassoFilterMask` ve `>= 44x44pt` Apple HIG hedeflerine tam uyumlu, 12 öğeli kaydırma kalabalığı olmadan!) bağlanan `AIPenCoordinator` (`Explain` / `Summarize` / `Quiz` / `ConvertToText` / `SolveMath` / `GenerateSticker` / `BeautifyHandwriting`), Liquid Glass semantik token'lı Modal ↔ Yeniden Boyutlandırılabilir Sol/Sağ Yan Panel (`AiChatView`, `60 ms` throttled streaming, Markdown + canlı KaTeX + 1-tık `Tuvale Yapıştır` / `Bilgi Kartı Yap`), OS `ImagePlayground` ve `Translation` (iOS 26 Direct / iOS 18 `.translationTask`) kancaları.
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: 0 bayt gömülü ağırlık, ağır SDK yokluğu, sabitlenmiş prompt yokluğu, Keychain API anahtarı güvenliği, `cargo fmt --all -- --check`, `cargo clippy -p ink-study --all-targets -- -D warnings` ve `cargo test -p ink-study ai_prompts` denetimi. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: 0 bayt gömülü ağırlık, ağır SDK yokluğu, sabitlenmiş prompt yokluğu, Keychain API anahtarı güvenliği, Kement 5-Birincil `AI / Convert to Text` + `>= 44x44pt` HIG uyumu, `cargo fmt --all -- --check`, `cargo clippy -p ink-study --all-targets -- -D warnings` ve `cargo test -p ink-study ai_prompts` denetimi. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de `T-040`'ı `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (`T-023` kement çubuğuna bağlanacak `AI Pen` seçim tetikleyicisi `AIPenCoordinator` API'si & çağrı örneği); `feat/suleyman-T040` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final testleri çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-040`'ı `Done` yap; yeni `docs/handoff/T-040.md` dosyasına **İmran'ın ajanı (`@imran`)** için devir notu ekle (`T-023` Kement 5-Birincil Eylem Çubuğundaki `"AI / Convert to Text"` düğmesine bağlanacak `AIPenCoordinator` API'si & çağrı örneği); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T040` commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows / macOS CI Doğrulama Komutu:**
 ```powershell
 cargo clippy -p ink-study --all-targets -- -D warnings; cargo test -p ink-study ai_prompts; gh run watch --exit-status
 ```
-- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** `AI Pen` kement seçim tetikleyicisi İmran'ın `T-023` kement çubuğuna bağlanacak şekilde `docs/handoff/` içinde belgelenir.
+- **Dev A (İmran)'ya El Değiştirme Tetikleyicisi:** Kement 5-Birincil Eylem Çubuğundaki `"AI / Convert to Text"` seçim tetikleyicisi (`AIPenCoordinator`) İmran'ın `T-023` kement çubuğuna bağlanacak şekilde `docs/handoff/T-040.md` içinde belgelenir.
 
 ---
 
@@ -815,16 +817,16 @@ cargo clippy -p ink-math-cas -p ink-study --all-targets -- -D warnings; cargo te
 
 ---
 
-### `T-042` — Öğrenci Aktif Çalışma Ekosistemi (`crates/ink-study/` + SwiftUI — Final Görev!)
+### `T-042` — Öğrenci Aktif Çalışma Ekosistemi (`crates/ink-study/` + Yüzen Sayaç Hapı & `LinkBreadcrumb` — Final Görev!)
 
 - **Bağımlılık Kontrolü:** `T-027`, `T-037`, `T-040` ve İmran'ın `T-008` (Maskeleme Bandı) `main` dalına merge edilmiş olmalı.
-- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-042` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
+- **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-042` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 Yüzen Sayaç Hapı, `PageIndicator` `LinkBreadcrumb` & Liquid Glass token'ları) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-042 (SON GÖREV!): Öğrenci Aktif Çalışma Ekosistemi (FSRS-5, Anki .apkg, Feynman, Pomodoro & Köprüler)
+/swarm Dev B (Süleyman / @suleyman) — T-042 (SON GÖREV!): Öğrenci Aktif Çalışma Ekosistemi (FSRS-5, Anki .apkg, Feynman, Çakışmasız Yüzen Sayaç Hapı & LinkBreadcrumb)
 
 Genel Kurallar:
-- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-042`) dosyalarını okusun.
+- Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md`, `docs/specs/09_ui_ux_design_system.md` (Bölüm 6 Yüzen Pomodoro/Kronometre Hapı, `PageIndicator` Geri Dönüş Breadcrumb'ı & Bölüm 8 `>= 44x44pt` HIG / Liquid Glass kuralları) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-042`) dosyalarını okusun.
 - Dal hazırlığı: `git checkout main; git pull --rebase origin main; git checkout -b feat/suleyman-T042`.
 - **MODEL ZORUNLULUĞU:** Başlatılan HER alt ajanın modeli `.agents/model-policy.json` (`default_swarm_model`) politikasından okunsun!
 
@@ -832,21 +834,21 @@ Alt Ajan Kadrosu (5 Ajan — Sıfır Dosya Çakışması):
 1. `fsrs-anki-rust-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-study/src/{fsrs5.rs,anki.rs}`, `crates/ink-study/tests/fsrs_anki_tests.rs`
-   - Görev: 5-durumlu, 19-parametreli (`w[0..19]`), 4-değerlendirmeli **FSRS-5** zamanlayıcısı & bilgi kartı deposu + **Anki `.apkg`** (SQLite + medya + LaTeX/MathJax, 10 `AKFieldContentType`, zip-slip korumalı) çift yönlü içe/dışa aktarıcı + matematiksel zamanlama ve `.apkg` round-trip testleri.
+   - Görev: 5-durumlu, 19-parametreli (`w[0..19]`), 4-değerlendirmeli **FSRS-5** zamanlayıcısı & bilgi kartı deposu + **Anki `.apkg`** (SQLite + medya + LaTeX/MathJax, 10 `AnkiFieldContentType`, zip-slip korumalı) çift yönlü içe/dışa aktarıcı + matematiksel zamanlama ve `.apkg` round-trip testleri.
 2. `feynman-links-rust-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `crates/ink-study/src/{feynman.rs,pomodoro.rs,hyperlinks.rs,tags.rs,lib.rs}`, `crates/ink-study/Cargo.toml`, `crates/ink-study/tests/study_ecosystem_tests.rs`
-   - Görev: **6-Aşamalı Hibrit Ses + Klavye Feynman** durum makinesi & rubrik puanlayıcısı (kütüphanede sessiz klavyeyle de çalışır!), drift-free monotonik Pomodoro/Timer/Stopwatch, çapraz belge/bölge köprüleri (`pageID + relativeRect`, 20-derinlikli back-stack + Backlinks) ve semantik `#etiket` AND/OR filtre motoru.
+   - Görev: **6-Aşamalı Hibrit Ses + Klavye/El Yazısı Feynman** durum makinesi & rubrik puanlayıcısı (kütüphanede sessiz klavyeyle de çalışır!), drift-free monotonik Pomodoro/Timer/Stopwatch, çapraz belge/bölge köprüleri (`pageID + relativeRect`, Dev A'nın `PageIndicator` HUD bileşeni için `LinkBreadcrumb` üreten 20-derinlikli `LinkBackStack` + Backlinks) ve semantik `#etiket` AND/OR filtre motoru.
 3. `study-swift-ui-dev` (`model-policy.json`)
    - Skill: `.agents/skills/test-driven-development/SKILL.md` (hata çıkarsa `.agents/skills/systematic-debugging/SKILL.md`)
    - Münhasır Dosyalar: `apple/InkForgeApp/Study/Flashcards/{FlashcardDeckView.swift,AnkiImportExportSheet.swift}`, `apple/InkForgeApp/Study/Feynman/FeynmanSessionView.swift`, `apple/InkForgeApp/Study/Clock/StudyClockPillView.swift`, `apple/InkForgeApp/Study/Links/{HyperlinkEditorSheet.swift,LinkReturnPillView.swift}`, `apple/InkForgeApp/Study/TagsAndPlanners/{TagFilterBarView.swift,DigitalPlannerPickerView.swift}`
-   - Görev: 3B yay fizikli kart destesi, `.apkg` seçim/eşleme ekranı, 6-aşamalı hibrit Feynman UI, 52 pt `tabular-nums` çalışma saati hapı (LiveActivity bağlı), iç/dış köprü + tek dokunuş geri dönüş hapı, Pazartesi/Pazar dijital planlayıcı seçicisi ve İmran'ın `T-008` Maskeleme Bandı toplu gizle/göster bağlantısı.
+   - Görev: 3B yay fizikli kart destesi, `.apkg` seçim/eşleme ekranı, 6-aşamalı hibrit Feynman UI; **Yüzen Pomodoro / Kronometre Hapı (`StudyClockPillView.swift`)** (Liquid Glass yarı saydam sürüklenebilir kompakt hap, `tabular-nums`, tüm hedefler `>= 44x44pt`, tam ekran modal açmadan yerinde genişleyen `expand-on-tap` `25/5/15` kontrolleri, Yüzer/Sabit Kalem Kutusu `CustomPenCase` veya `FloatingAudioCapsuleView` ile **asla çakışmayan** güvenli kenar kenetlemesi, sıfır-CPU `ClockLiveActivity` senkronu); Dev A (`@imran`)'ın sağ üst `PageIndicator` HUD'u tarafından tüketilen **`LinkBreadcrumb` / `LinkReturnPillView`** (`↩ Geri Dön`, 4-yönlü Split Screen ve `Reading in Duplicate` destekli); Pazartesi/Pazar dijital planlayıcı seçicisi ve İmran'ın `T-008` Maskeleme Bandı `All Hidden / All Display` çalışma anahtarı bağlantısı.
 4. `code-verifier` (`model-policy.json`) — Uygulama ajanları bitince çalışır:
    - Skill: `.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`
-   - Görev: FSRS-5 formül/sınır doğruluğu, `.apkg` zip-slip/SQLite güvenliği, sessiz Feynman akışı, tüm workspace genel kontrolü (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`) ve 42/42 RC hazırlık denetimi. Onay verince `handoff-releaser`'ı tetikle.
+   - Görev: FSRS-5 formül/sınır doğruluğu, `.apkg` zip-slip/SQLite güvenliği, sessiz Feynman akışı, `StudyClockPillView` çakışmasız kenetlenme + `>= 44x44pt` HIG hedefleri, `LinkBreadcrumb` 20-derinlikli `PageIndicator` uyumu, tüm workspace genel kontrolü (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`) ve 42/42 RC hazırlık denetimi. Onay verince `handoff-releaser`'ı tetikle.
 5. `handoff-releaser` (`model-policy.json`) — `code-verifier` ONAYI sonrası TAM OTOMATİK çalışır:
    - Skill: `.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`
-   - Görev: Final tam-workspace testlerini çalıştır; `docs/TASKBOARD.md`'de `T-042`'yi `Done` yap; yeni `docs/handoff/T-XXX.md` dosyasına **İmran'ın ajanı (`@imran`)** için final devir notu yaz (19/19 Dev B (Süleyman) görevinin tamamlandığını, hazır `ink-study` API'lerini & çağrı örneklerini, 42/42 entegrasyon + `size-gate` `< 30 MB` iOS / `< 45 MB` Android + TestFlight RC adımlarını); `feat/suleyman-T042` commit + push + `gh pr create` ile PR'ı otomatik aç!
+   - Görev: Final tam-workspace testlerini çalıştır; `docs/TASKBOARD.md`'de yalnızca `T-042`'yi `Done` yap; yeni `docs/handoff/T-042.md` dosyasına **İmran'ın ajanı (`@imran`)** için final devir notu yaz (19/19 Dev B (Süleyman) görevinin tamamlandığını, `PageIndicator` için hazır `LinkBreadcrumb` + `StudyClockPillView` çakışmasız katman API'lerini, 42/42 entegrasyon + `size-gate` `< 30 MB` iOS / `< 45 MB` Android + TestFlight RC adımlarını); yalnızca ilgili dosyaları açıkça ekleyerek (`git add <dosyalar>` — `git add -A` YASAK!) `feat/suleyman-T042` commit + push + `gh pr create` ile PR'ı insan onayına aç (asla otomatik merge etme!).
 ```
 - **Windows / macOS CI Doğrulama Komutu:**
 ```powershell

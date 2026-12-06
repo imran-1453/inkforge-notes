@@ -90,3 +90,32 @@ Full evidence and external doc verification live in [`docs/CLAUDE_AUDIT_TRIAGE.m
 | **Clean-Room & Secret Hygiene** | Regex scan for API keys, tokens, private keys, hardcoded host paths, DRM/sideload bypasses | `68 / 68` repository files | **PASS (0 leaks / 0 violations)** |
 | **Hardcoded Model Sweep (`M-03`)** | Repo-wide grep | Outside `.agents/model-policy.json` & audit reports | **PASS (246 -> 2 explanatory pointers)** |
 | **Stale `panic="abort"` / `0xRRGGBBAA` / `git add -A` Sweep** | Repo-wide grep | Outside audit reports | **PASS (0 active stale instructions)** |
+
+---
+
+## 5. Rev 4 — Freenotes-İlhamlı iPadOS HIG UI/UX & Kalem Ergonomisi Güncellemesi Doğrulaması
+
+> **Rev 4 Auditor:** `neon-verifier-push` (Final Adversarial Verifier & GitHub Publisher)  
+> **Audit Date:** 2026-12-06  
+> **Scope:** 14 documentation / architecture / contract / spec / playbook files (`1` created: [`docs/specs/09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md); `13` updated: [`.agents/rules/architecture.md`](../.agents/rules/architecture.md), [`AGENTS.md`](../AGENTS.md), [`README.md`](../README.md), [`docs/00_MASTER_ARCHITECTURE.md`](./00_MASTER_ARCHITECTURE.md), [`docs/CONTRACTS.md`](./CONTRACTS.md), [`docs/TASKBOARD.md`](./TASKBOARD.md), [`docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md), [`docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md), [`docs/specs/02_brushes_geometry_and_sandbox.md`](./specs/02_brushes_geometry_and_sandbox.md), [`docs/specs/04_ipad_touch_ui_and_multiwindow.md`](./specs/04_ipad_touch_ui_and_multiwindow.md), [`docs/specs/05_document_format_storage_and_undo.md`](./specs/05_document_format_storage_and_undo.md), [`docs/specs/08_audio_ocr_ai_math_and_study.md`](./specs/08_audio_ocr_ai_math_and_study.md), and [`docs/VERIFICATION_REPORT.md`](./VERIFICATION_REPORT.md))  
+> **Code Freeze Proof:** `crates/ink-contracts/src/lib.rs` and all Rust/Swift/CI code files untouched (`0` code diffs; live CI baseline `96c37d0` remains intact)  
+> **Rev 4 Verdict:** **PASS — 0 Defects Remaining After Adversarial Remediation**
+
+### 5.1. Programmatic Audit Checks & Measured Counts
+
+| Verification Gate | Tooling / Method | Scope | Result |
+|---|---|---|---|
+| **Git Scope & Code Freeze** | `git status --short` + `git diff --stat` | Entire workspace | **PASS** (strictly docs/rules/specs/playbooks; `0` Rust/Swift/CI edits) |
+| **C-ABI & Contract Bit-Parity** | Programmatic AST/struct & enum extractor (`crates/ink-contracts/src/lib.rs` vs `docs/CONTRACTS.md` §§2–3, 6–7) | `9 / 9` `#[repr(C)]` structs (`BrushConfigC` `48 B` / `brush_blob` `49 B` unchanged; `flags` bits `0..2` preserved, bits `3..12` non-overlapping) + `InkFfiStatus`, `InkCoreError`, `StrokeOpKind` | **PASS (9/9 structs + 3/3 enums exact match)** |
+| **Cold-Path UI/UX Naming Parity** | Cross-file symbol audit across `CONTRACTS.md` §8, `09_*`, `02_*`, `04_*`, `05_*`, `08_*`, `DEV_A`, `DEV_B` | `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`, `UiPreferencesApi` | **PASS (0 orphan symbols after remediation)** |
+| **100% Clean-Room & Safety Audit** | Regex scanner for third-party Android package IDs, internal view/layout/popup/dialog/resource/DB/SDK identifiers, hardcoded secrets/tokens, and license/entitlement tampering | All `14` created/modified files | **PASS (0 leaks after remediation)** |
+| **Taskboard & Playbook Integrity** | Programmatic parser of `TASKBOARD.md`, `DEV_A_IMRAN_PLAYBOOK.md`, `DEV_B_SULEYMAN_PLAYBOOK.md`, `.agents/` | Exact `42` tasks (`T-001`..`T-042`: Dev A **İmran** `23`, Dev B **Süleyman** `19`), `0` legacy placeholder regressions, `0` `git add -A` workflow regressions, `0` AI auto-merge regressions, `6/6` `.agents/skills/*`, `.agents/model-policy.json` wired in both playbooks | **PASS (42/42 tasks, 6/6 skills)** |
+| **Markdown Links & Fences** | Code-stripped relative link resolver + stateful fence parser | All `30 / 30` `.md` files in repo | **PASS (0 broken links across 302 links, 0 unbalanced fences)** |
+| **Structured Config & UTF-8 Validation** | Python `json.loads`, `PyYAML`, `tomllib`, `xml.etree.ElementTree`, strict UTF-8 decoder | `1/1` JSON, `4/4` YAML + `8` `.agents` frontmatters, `14/14` TOML, `2/2` XML, `14/14` UTF-8 modified files | **PASS (0 syntax/encoding errors)** |
+
+### 5.2. Adversarial Defects Caught & Remediated in Rev 4
+
+1. **Clean-Room Identifier Cleanup ([`02_brushes_geometry_and_sandbox.md`](./specs/02_brushes_geometry_and_sandbox.md)):** Caught and replaced `4` verbatim third-party Android view/resource identifiers in field-lesson bullets (`T-008` tape lessons and `T-010` scribble lessons) with clean-room domain phrasing.
+2. **Orphan Contract Identifier ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md)):** Replaced an undefined section-3 eraser config symbol in the heading/TOC with the canonical [`CONTRACTS.md`](./CONTRACTS.md) §8.3 struct name `EraserPreferences`.
+3. **Cross-Spec Task Alignment (`T-027` vs `T-028`):** Aligned [`TASKBOARD.md`](./TASKBOARD.md) and [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) with [`05_document_format_storage_and_undo.md`](./specs/05_document_format_storage_and_undo.md) and [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) so the 5-Category `NavigationSplitView` Settings (`WorkspaceSettingsSplitView`) and 8–10 restart-free Alternate App Icons (`setAlternateIconName`) consistently belong to **`T-027`**, while **`T-028`** owns procedural templates (`< 20 KB`), 50/50 Create Note, Dual-CTA Template Switcher, and Argon2id/ChaCha20-Poly1305 Vault.
+4. **Cold-Path Bridge & Field-Name Parity ([`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md), [`04_ipad_touch_ui_and_multiwindow.md`](./specs/04_ipad_touch_ui_and_multiwindow.md)):** Replaced an orphan Cold-Path preferences bridge name with canonical `UiPreferencesApi`, aligned legacy left/right/collapsed toolbar ID field names to [`CONTRACTS.md`](./CONTRACTS.md) §8.1 `leadingToolIds`/`trailingToolIds`/`hiddenToolIds`, and unified the Floating Pen Case edge-snap drag threshold from `< 28 pt` to `<= 72 pt` (matching [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) §1.3).

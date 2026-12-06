@@ -17,6 +17,7 @@ Proje, iki büyük endüstriyel referans sınıfının (yüksek frekanslı 240 H
 | **Windows'ta Geliştirme Payı** | **`%75–80` kod** | Saf Rust Çekirdek (`crates/*`) + `ink-sandbox` (`egui`/`winit`) canlı Windows çizim penceresi |
 | **İlk Kurulum Paket Boyutu** | **`< 45 MB`** (Faz 1–3 `< 25 MB`) | Prosedürel vektör şablon (`< 20 KB`), 0 gömülü CoreML ağırlığı, ODR on-demand varlıklar |
 | **Poligon Silgi & Geometri** | `< 250 µs` p99, `0` jank | Saf Rust `i_overlay` Boolean Difference + `rstar` R*-Tree + 0-ms ML-siz şekil/karalama |
+| **UI/UX & Kalem Ergonomisi** | `1:1 pt` / `≥ 44×44pt` HIG + Liquid Glass | Çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, `ArcMenu`, izole paletler + damlalık, 1-tık Göz Koruma ([`09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md)) |
 | **İşbirliği & Bulut Eşitleme** | Çevrimdışı CRDT + **Canlı Undo/Redo** | Rust HLC + OR-Set CRDT + `CKSyncEngine` (CloudKit) + WebDAV / Google Drive / OneDrive |
 | **Gelecek Android Desteği** | Tek komutla hazır (`cargo ndk`) | `16 KB` ELF `PT_LOAD` hizalamalı `cdylib` + `@CriticalNative` + `CanvasRenderBackend` |
 
@@ -158,6 +159,7 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** 
 | [06_pdf_offline_office_and_export.md](docs/specs/06_pdf_offline_office_and_export.md) | Dev B (Süleyman) | `T-029`..`T-032` | `PDFKit` + `PdfImageShrinker`, %100 çevrimdışı JS Office→PDF, Rich Text/LaTeX/VisionKit, bantlı JPEG & vektör PDF/PPTX |
 | [07_crdt_sync_cloud_and_collab.md](docs/specs/07_crdt_sync_cloud_and_collab.md) | Dev B (Süleyman) | `T-033`..`T-036` | Rust HLC + OR-Set CRDT (canlı Undo!), `CKSyncEngine` + WebDAV/BYOC, delta sync, canlı işbirliği & LAN HTTP |
 | [08_audio_ocr_ai_math_and_study.md](docs/specs/08_audio_ocr_ai_math_and_study.md) | Dev B (Süleyman) | `T-037`..`T-042` | 15 dk ses+`timeOffset`+Live Activity, cihaz içi STT, hibrit OCR/FTS5 (TR `1.08f`), 4-katmanlı AI, CAS, Feynman & FSRS/Anki |
+| [09_ui_ux_design_system.md](docs/specs/09_ui_ux_design_system.md) | Ortak (İmran & Süleyman) | `T-007`, `T-008`, `T-011`, `T-019`..`T-023`, `T-027`, `T-028`, `T-037`, `T-042` | Çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, `~300pt` yerinde popover + `BrushPreviewCanvas`, izole paletler + `PixelEyedropperOverlay`, 1-tık Görünüm/Göz Koruma, adaptif Home & 5-kategorili Ayarlar, Liquid Glass `1:1 pt` / `≥ 44×44pt` HIG token'ları |
 
 ### Turnkey `/swarm` Çalıştırma Kılavuzları & CI (`docs/playbooks/`, `.github/`)
 - [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` promptları

@@ -15,6 +15,7 @@
   - Teknik Sözleşmeler: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
   - Görev Tahtası (`T-001`..`T-042`): [`docs/TASKBOARD.md`](docs/TASKBOARD.md)
   - Görev Spesifikasyonları: `docs/specs/01_*.md` .. `08_*.md`
+  - UI/UX Tasarım Sistemi & Kalem Ergonomisi: [`docs/specs/09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md)
   - Görev Devir Kayıtları (Sıfır Çakışma): [`docs/handoff/`](docs/handoff/README.md) *(arşiv/yönlendirme: [`docs/HANDOFF_LOG.md`](docs/HANDOFF_LOG.md))*
   - Swarm Model Politikası: [`.agents/model-policy.json`](.agents/model-policy.json)
 
@@ -33,6 +34,10 @@ Ayrıntıları [`.agents/rules/architecture.md`](.agents/rules/architecture.md) 
 4. **Sıfır Gömülü ML Ağırlığı & `< 45 MB` Paket Tavanı:** `.mlmodelc`, `.gguf`, gömülü CPython (`44 MiB`), monolitik OpenCV (`19 MB`) veya statik 324 PDF şablonu depoya/ana pakete eklenemez. Şekil/karalama algılama `%100` saf geometridir (`< 0.5 ms`); AI ve OCR Apple yerel çerçeveleri (`FoundationModels`, `Vision`, `PKStrokeRecognizer`, `Speech`) + ince SSE istemcisi veya on-demand paketlerle çalışır (`#available` + SDK derleme koruması zorunludur).
 5. **Ana İş Parçacığı ve Bellek Zırhı:** Ana iş parçacığında disk I/O, SQLite sorgusu, PDF XObject çözümü, OCR veya ağır poligon kesişimi YASAKTIR (`Watchdog 0.4 s`, `MainThreadTripwire`). Tekil bitmap `os_proc_available_memory() / 4` ve `16,384 px / 100 MP` tavanını aşamaz.
 6. **Gelecek Android Hazırlığı:** `crates/*` (yalnızca `ink-sandbox` hariç) `%100` Apple bağımsız kalır; tüm native hedefler `16 KB` (`0x4000`) ELF `PT_LOAD` hizalamasıyla uyumludur.
+7. **Freenotes-İlhamlı iPadOS HIG UI/UX & Kalem Ergonomisi:** Tüm editör, çalışma alanı ve ayar arayüzleri [`docs/specs/09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md) ve [`docs/CONTRACTS.md`](docs/CONTRACTS.md) Bölüm 8'e %100 uyar:
+   - Çift araç çubuğu stili (`Floating` [4-kenar snap + `~54pt` balon + opsiyonel inline mini uzantı] vs. `TopSticky` [Sol/Sağ bloklar + inline hızlı kalınlık/renk şeridi]), çoklu ön-yapılandırılmış `CustomPenCase` + 5 katmanlı prosedürel vektör `PenBarrelView` (0 raster şişkinliği) ve Apple Pencil Pro `ArcMenu` / `Barrel Roll` / `Hover`.
+   - 4 kanallı silgi ergonomisi (taşınabilir/kaldırılabilir slot + `autoDeselectAfterUse` + Pencil Double-Tap/Squeeze + `Hold-to-Erase` + 0-ms `ScribbleToErase`), yerinde gezilen `~300pt` araç popover'ları + canlı `BrushPreviewCanvas`, araç bazlı izole renk paletleri + tam ekran `PixelEyedropperOverlay` ve editör içi tek tık birleşik Görünüm & Göz Koruma popover'ı (`System/Light/Dark` + bağımsız OKLab `Smart Dark Paper` + sürekli `paperWarmth` kaydırıcısı).
+   - Katı **`1:1 pt` ölçeklendirme** (küresel küçültme çarpanı yasak) ve **`≥ 44×44pt` Apple HIG minimum dokunma hedefi** (görsel ikon `20–24pt` olsa bile), Dynamic Type desteği ve tek kaynak semantik Liquid Glass tasarım token'ları (renkli temalar yalnızca 4–6 vurgu token'ını değiştirir).
 
 ---
 

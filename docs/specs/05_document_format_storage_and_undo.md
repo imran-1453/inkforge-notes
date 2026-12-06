@@ -2,9 +2,9 @@
 
 > **Sahip:** Dev B (Süleyman / `@suleyman` — Core Data, Storage, Sync, PDF & Study Lead)
 > **Kapsam:** `T-024`, `T-025`, `T-026`, `T-027`, `T-028`
-> **Hedef Modüller:** `crates/ink-doc/`, `crates/ink-storage/`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/`
-> **Ortak Sözleşmeler:** [CONTRACTS.md](../CONTRACTS.md) · [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [TASKBOARD.md](../TASKBOARD.md)
-> **Temiz Oda (Clean-Room) İlkesi:** %100 özgün mimari ve kaynak tasarım. Harici ürünlere ait dekompile kod, gizli anahtar, telifli varlık veya yan yükleme artefaktı içermez.
+> **Hedef Modüller:** `crates/ink-doc/`, `crates/ink-storage/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/`
+> **Ortak Sözleşmeler:** [CONTRACTS.md](../CONTRACTS.md) *(özellikle Bölüm 8 Soğuk Yol UI/UX Sözleşmeleri)* · [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [TASKBOARD.md](../TASKBOARD.md) · [09_ui_ux_design_system.md](./09_ui_ux_design_system.md)
+> **Temiz Oda (Clean-Room) İlkesi:** %100 özgün mimari ve kaynak tasarım. Harici ürünlere ait dekompile kod, paket/kaynak kimliği, gizli anahtar, telifli varlık veya yan yükleme artefaktı içermez.
 
 ---
 
@@ -14,14 +14,15 @@ Bu belirtim, **`inkforge-notes`** uygulamasının tüm kalıcılık, serileştir
 
 ```mermaid
 flowchart TD
-    subgraph SwiftUI["İnce Swift 6 Kabuğu (iPadOS)"]
-        WS["Workspace & Dosya Yöneticisi\n(NavigationSplitView / Trash / Sort)"]
+    subgraph SwiftUI["İnce Swift 6 Kabuğu (iPadOS HIG + Liquid Glass)"]
+        WS["Adaptif Workspace & 5-Kategorili Ayarlar\n(CompositionalLayout / LazyVGrid + Alternate Icons)"]
+        TPL_UI["50/50 CreateNoteDialog & Dual-CTA Switcher\n(Canlı Vektör Kağıt Önizleme + Sadece Bu / Tüm Sayfalar)"]
         QL["ThumbnailExtension.appex\n(O(1) QuickLook < 15 MB RAM)"]
         VUI["VaultUnlockSheet + Keychain/Enclave"]
     end
 
-    subgraph RustStorage["crates/ink-storage (Rust)"]
-        META["SQLite WAL + FTS5 + R-Tree\n(meta.sqlite + LexoRank order_key)"]
+    subgraph RustStorage["crates/ink-storage + ink-ffi/cold_path (Rust)"]
+        META["SQLite WAL + FTS5 + R-Tree + UI Tercihleri\n(meta.sqlite + LexoRank + Cold-Path UniFFI)"]
         TPL["Prosedürel Vektör Şablon Motoru\n(< 20 KB JSON -> Vektör Primitifleri)"]
         VAULT["Kriptografik Kasa\n(Argon2id + MEK/DEK + ChaCha20-Poly1305)"]
     end
@@ -41,6 +42,7 @@ flowchart TD
     end
 
     WS <--> META
+    TPL_UI <--> TPL
     WS <--> TPL
     VUI <--> VAULT
     WS --> PKG
@@ -62,8 +64,8 @@ flowchart TD
 | **`T-024`** | Clean-Room `.lnote` `packageV2` Belge Kapsayıcısı | `crates/ink-doc/` | `T-001` (`ink-contracts`) | `T-025`, `T-026`, `T-027`, `T-032`, `T-034` |
 | **`T-025`** | Kompakt İkili Vuruş Kodeki (Delta + Zstd) | `crates/ink-doc/src/codec/` | `T-001`, `T-024` | `T-026`, `T-033`, `T-034` |
 | **`T-026`** | Rust Arena Tabanlı Komut Undo/Redo Motoru | `crates/ink-doc/src/undo/` | `T-024`, `T-025` | `T-033` (CRDT Collab Undo) |
-| **`T-027`** | Yerel SQLite (WAL/FTS5/R-Tree/LexoRank) & $O(1)$ QuickLook | `crates/ink-storage/`, `apple/Extensions/ThumbnailExtension/` | `T-024` | `T-028`, `T-035`, `T-039`, `T-042` |
-| **`T-028`** | Prosedürel Vektör Kağıt Şablon Motoru & Şifreli Kasa | `crates/ink-storage/src/{template,vault}/` | `T-024`, `T-027` | `T-029`, `T-032`, `T-034` |
+| **`T-027`** | Yerel SQLite (WAL/FTS5/R-Tree/LexoRank), UI/Kalem Ergonomisi Kalıcılığı, Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook | `crates/ink-storage/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/` | `T-024` | `T-019`..`T-023`, `T-028`, `T-035`, `T-039`, `T-042` |
+| **`T-028`** | Prosedürel Vektör Kağıt Şablon Motoru, 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Şifreli Kasa | `crates/ink-storage/src/{template,vault}/`, `apple/InkForgeApp/Workspace/{Templates,Vault}/` | `T-024`, `T-027` | `T-016`, `T-029`, `T-032`, `T-034` |
 
 ---
 
@@ -871,16 +873,23 @@ cargo test -p ink-doc --test undo_tests
 
 ---
 
-## `T-027`: Yerel Üstveri Deposu (`crates/ink-storage/` — SQLite WAL + FTS5 + R-Tree + LexoRank) & $O(1)$ QuickLook Uzantısı
+## `T-027`: Yerel Üstveri Deposu (`crates/ink-storage/` — SQLite WAL + FTS5 + R-Tree + LexoRank), UI/Kalem Ergonomisi Kalıcılığı (`UniFFI`), Adaptif Çalışma Alanı, 5-Kategorili Ayarlar & $O(1)$ QuickLook Uzantısı
 
 ### 1. Görev Özeti & Kapsam
 
-Binlerce not ve on binlerce sayfadan oluşan bir öğrenci kütüphanesinde klasör açılışının `< 16 ms` sürmesi, sürükle-bırak sıralamanın tek satır güncellemesiyle (`O(1)`) çalışması, el yazısı/PDF metinlerinin Türkçe karakter duyarsız tam metin aramayla (`FTS5`) milisaniyede bulunması ve iOS Dosyalar (Files) uygulamasının 300 MB'lık bir `.lnote` paketinden `< 15 MB` RAM bütçesiyle anında önizleme üretmesi gerekir.
+Binlerce not ve on binlerce sayfadan oluşan bir öğrenci kütüphanesinde klasör açılışının `< 16 ms` sürmesi, sürükle-bırak sıralamanın tek satır güncellemesiyle (`O(1)`) çalışması, el yazısı/PDF metinlerinin Türkçe karakter duyarsız tam metin aramayla (`FTS5`) milisaniyede bulunması, Dev A (`İmran`)'ın editör içi çoklu kalem kutusu / araç çubuğu / silgi / palet / görünüm tercihlerinin doğrudan SQLite bağımlılığı olmadan soğuk yol `UniFFI` üzerinden okunup yazılması ve iOS Dosyalar (Files) uygulamasının 300 MB'lık bir `.lnote` paketinden `< 15 MB` RAM bütçesiyle anında önizleme üretmesi gerekir. Bu görev kanonik tasarım sistemi [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) ve [CONTRACTS.md](../CONTRACTS.md) Bölüm 8 ile birebir hizalıdır.
 
 **Kapsam:**
 - **`crates/ink-storage/` (`meta.sqlite`):** Gömülü SQLite (`rusqlite` `bundled` SQLite 3.49+, WAL + FTS5 + R-Tree + Foreign Keys).
+- **UI & Kalem Ergonomisi Kalıcılığı (`meta.sqlite` + `crates/ink-ffi/src/cold_path.rs` `UniFFI`):** [CONTRACTS.md](../CONTRACTS.md) Bölüm 8'deki kanonik soğuk-yol UI şemalarının tamamı (`CustomPenCaseConfig`, `PenSlotConfig`, `ToolbarLayoutConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`) `meta.sqlite` üzerinde sürümlemeli olarak saklanır ve `ink-ffi/src/cold_path.rs` üzerinden `UniFFI` ile ihraç edilir; böylece Dev A (`İmran`)'ın Editör UI katmanı (`T-019`..`T-023`) hiçbir doğrudan SQLite bağımlılığı taşımadan tüm kalem kutusu, hızlı kalınlık/renk, silgi, izole palet ve görünüm tercihlerini tüketir:
+  - `CustomPenCaseConfig` & `PenSlotConfig`: sıralı çoklu ön-yapılandırılmış kalem slotları (her slotta 49 baytlık `BrushConfigC` / `brush_blob` parametreleri + 3 hızlı kalınlık ön ayarı `[f32; 3]` + dinamik hızlı renk şeridi `Vec<u32>`, minimum 1 kalem silme kilidi ve yapılandırılabilir maksimum slot tavanı `MAX_PEN_SLOTS = 16`).
+  - `ToolbarLayoutConfig`: çift araç çubuğu stili (`Float` vs `TopSticky`), sol/sağ özelleştirilmiş fonksiyon çubuğu araç sırası, gizlenen/`•••` taşma araçları, yüzer mod satır içi hızlı şerit bayrağı, kenar yapışma yönü (`top` / `bottom` / `leading` / `trailing`), `~54pt` balona daraltma durumu ve yan panel konumu (`leading` / `trailing`).
+  - `EraserPreferences` & `LassoFilterMask`: 3 silgi modu (`Stroke` / `Precision` / `Lasso`), boyut, `auto_deselect_after_use` (kalem kalkışında önceki aktif kaleme otomatik dönüş), `erase_highlighter_only`, `erase_masking_tapes`, uzun basma / basınç geçici silgi hassasiyeti ve 5 nesne filtreli `LassoFilterMask` (`Handwriting`, `Highlighter`, `Images`, `TextBoxes`, `MaskingTapes`).
+  - **Araç Bazlı İzole `ToolPaletteLibrary`:** Her `BrushKind` için birbirinden tamamen izole aktif renk paletleri (ör. Fosforlu Kalem için pastel kartela, Dolma Kalem için derin mürekkep kartelası — araç değiştirmek diğer aracın renklerini asla kirletmez!) + küratörlü yerleşik ve kullanıcı tanımlı özel adlandırılmış paletler + `.json` palet içe/dışa aktarımı (`import_palette_json` / `export_palette_json`).
+  - `AppearanceEyeCareConfig`: global görünüm (`System` / `Light` / `Dark`), hafif vurgu teması kimliği, bağımsız `smart_dark_paper` (OKLab ton-korumalı akıllı koyu kağıt/mürekkep tersleme), kesintisiz kağıt renk sıcaklığı (`paper_warmth: f32`, `0.0 = Saf Beyaz #FFFFFF` ↔ `1.0 = Sıcak Krem #FFFEEA`), `export_original_light_paper` anahtarı ve seçili alternatif uygulama ikonu kimliği.
 - **LexoRank / Kesirli İndeksleme (`order_key`):** Klasör ve sayfa sürükle-bırak sıralamasında $O(1)$ satır güncellemesi ve CRDT çakışmasız sıralama.
-- **Adaptif iPad/iPhone Çalışma Alanı (`apple/InkForgeApp/Workspace/`):** iPadOS'ta `NavigationSplitView` (sol klasör ağacı + sağ not ızgarası/listesi), iPhone'da uyarlanabilir alt sayfa ve sekme filtresi (`Tümü / Defter / Beyaz Tahta / Sesli Not`), Çöp Kutusu (30 gün saklama + geri yükle/kalıcı sil), Favoriler, 4 kriterli sıralama (`Düzenlenme`, `Oluşturulma`, `Ad`, `Özel Sıra`) + Klasörleri Üstte Sabitle, 8 eylemli toplu seçim çubuğu ve **kilitli klasör silme koruması**.
+- **Akıcı Adaptif Çalışma Alanı (`apple/InkForgeApp/Workspace/`):** Sabit dar `112pt` kart genişliği hilelerini ve iç içe kaydırma kaplarını (`ScrollView` içinde yatay listeler) kesinlikle yasaklayan `UICollectionViewCompositionalLayout` / `LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)])` mimarisi; iPad tam ekran, Stage Manager, Split View ve kompakt iPhone boyut sınıflarına kesintisiz uyum (iPhone'da alt başparmak erişim bölgesinde `+ Yeni Not` + `Sesli Kayıt` yüzen kapsülü ve uyarlanabilir oluşturma alt sayfası); sol klasör ağacı (`NavigationSplitView`), Favoriler, semantik `#etiketler`, anlık `FTS5` arama, 4 kriterli sıralama + Klasörleri Üstte Sabitle, 8 eylemli toplu seçim çubuğu, **kilitli klasör silme koruması**, gerçek `1:1 pt` ölçekleme (`0.84×` küçültme çarpanı YASAK), tüm etkileşim hedeflerinde **`≥ 44×44pt` Apple HIG** dokunma alanı, `Dynamic Type` (`UIFontMetrics`) ve tek kaynaklı semantik **Liquid Glass** token sistemi.
+- **Yalın 5 Kategorili `NavigationSplitView` Ayarlar & 8–10 Yeniden Başlatmasız Uygulama İkonu (`apple/InkForgeApp/Workspace/Settings/`):** (1) `Appearance & Icons` (Görünüm, Göz Koruma & İkonlar), (2) `Pen Case & Apple Pencil Pro` (Kalem Kutusu, Squeeze `ArcMenu`, Barrel Roll & Silgi Kanalları), (3) `Paper & Defaults` (Kağıt & Varsayılanlar), (4) `Cloud & Sync` (Bulut & Senkronizasyon), (5) `Privacy & Vault` (Gizlilik, Şifreli Kasa & Önbellek) — Ayarlar üstünü kapatan **SIFIR promosyon banner'ı**, **SIFIR geliştirici/debug dizesi** ve `UIApplication.shared.setAlternateIconName(_:)` ile **uygulamayı yeniden başlatmadan** anında değişen **8–10 küratörlü alternatif uygulama ikonu**.
 - **$O(1)$ QuickLook Uzantısı (`apple/Extensions/ThumbnailExtension/`):** `.lnote` (`packageV2`) için doğrudan `thumb.webp` okuma; `.lnotezip` için tüm arşivi açmadan yalnızca merkezi dizinden `thumb.webp` tek-girdi okuma; `.icloud` yer tutucularını indirmeye zorlamama koruması.
 
 ### 2. Kesin Dosya & Modül Haritası
@@ -889,23 +898,31 @@ Binlerce not ve on binlerce sayfadan oluşan bir öğrenci kütüphanesinde klas
 crates/ink-storage/
 ├── Cargo.toml
 └── src/
-    ├── lib.rs              # StorageEngine facade (UniFFI soğuk-yol köprüsü)
+    ├── lib.rs              # StorageEngine facade (UniFFI soğuk-yol köprüsüyle bütünleşik)
     ├── db.rs               # SQLite WAL havuzu, PRAGMA ayarları, migration yürütücü
-    ├── migrations.rs       # PRAGMA user_version tabanlı ileri göçler (v1 DDL)
+    ├── migrations.rs       # PRAGMA user_version tabanlı ileri göçler (v1 DDL + UI tercih tabloları)
     ├── lexorank.rs         # Base-36 kesirli indeksleme (between, mid, rebalance)
     ├── folder_repo.rs      # Klasör CRUD, renk paleti (maks. 50 örnek), kilitli klasör silme koruması
     ├── doc_repo.rs         # Belge listeleme, APFS inode/mtime/size önbellek doğrulama, toplu işlemler
     ├── page_repo.rs        # Sayfa sırası, bookmark, tag, ocr_dirty kuyruğu
     ├── search_repo.rs      # FTS5 Türkçe duyarsız arama + R-Tree uzamsal bölge sorguları
     ├── trash_repo.rs       # Çöp Kutusu soft-delete, geri yükleme, 30 günlük otomatik temizlik
-    └── sync_repo.rs        # sync_state tablosu (T-034 / T-035 için)
+    ├── sync_repo.rs        # sync_state tablosu (T-034 / T-035 için)
+    └── ui_prefs_repo.rs    # CONTRACTS.md §8 UI/Kalem/Araç Çubuğu/Silgi/Palet/Görünüm kalıcılığı + JSON palet I/O
+
+crates/ink-ffi/src/
+└── cold_path.rs            # UniFFI soğuk-yol ihracı: DocumentSessionApi + UiPreferencesApi (Dev A sıfır-SQLite köprüsü)
 
 apple/InkForgeApp/Workspace/
-├── WorkspaceRootView.swift # NavigationSplitView (iPad) / uyarlanabilir telefon düzeni
-├── FolderSidebarView.swift # Hiyerarşik klasör ağacı, Favoriler, Çöp Kutusu, Etiketler
-├── NoteGridView.swift      # Izgara/Liste görünümü, sürükle-bırak LexoRank, orta kısaltmalı başlık
+├── WorkspaceRootView.swift # NavigationSplitView (iPad Stage Manager/Split View) + kompakt iPhone alt başparmak kapsülü
+├── FolderSidebarView.swift # Hiyerarşik klasör ağacı, Favoriler, Çöp Kutusu, #Etiketler (>= 44x44pt HIG)
+├── NoteGridView.swift      # UICollectionViewCompositionalLayout / LazyVGrid(.adaptive(minimum: 150)), LexoRank drag-drop
+├── PhoneQuickCreatePill.swift # Kompakt iPhone alt-orta yüzen Yeni Not + Sesli Kayıt kapsülü & adaptif alt sayfa
 ├── BatchActionBar.swift    # 8 toplu işlem (Tümünü Seç, Birleştir, Dışa Aktar, Kopyala, Taşı, Kurtar, Sil, Kapat)
-└── WorkspaceViewModel.swift# @Observable durum yöneticisi
+├── WorkspaceViewModel.swift# @Observable durum yöneticisi + tek kaynaklı Liquid Glass semantik token bağlantısı
+└── Settings/
+    ├── WorkspaceSettingsSplitView.swift # 5 kategorili yalın NavigationSplitView Ayarlar (0 promosyon banner, 0 debug dizesi)
+    └── AlternateIconPickerView.swift    # 8-10 küratörlü alternatif ikon seçici (setAlternateIconName — yeniden başlatmasız)
 
 apple/Extensions/ThumbnailExtension/
 ├── Info.plist              # com.apple.quicklook.thumbnail + com.inkforge.notes.lnote{,-zip}
@@ -1036,6 +1053,14 @@ CREATE TABLE IF NOT EXISTS sync_state (
     updated_at_ms     INTEGER NOT NULL
 );
 
+-- UI, Kalem Kutusu, Araç Çubuğu, Silgi, İzole Renk Paletleri & Görünüm Kalıcılığı (CONTRACTS.md §8.6 ile birebir)
+CREATE TABLE IF NOT EXISTS ui_preferences (
+    pref_key        TEXT PRIMARY KEY NOT NULL, -- "toolbar_layout" | "pen_case" | "eraser_prefs" | "palette_library" | "appearance_eye_care" | "lasso_filter"
+    schema_version  INTEGER NOT NULL,
+    payload_json    TEXT NOT NULL,             -- Kanonik serde JSON (CONTRACTS.md §8.1–8.5 şemaları)
+    updated_unix_ms INTEGER NOT NULL
+);
+
 -- Kritik performans indeksleri
 CREATE INDEX IF NOT EXISTS idx_folders_parent_order   ON folders(parent_id, trashed_at_ms, order_key);
 CREATE INDEX IF NOT EXISTS idx_docs_folder_order      ON documents(folder_id, trashed_at_ms, order_key);
@@ -1083,6 +1108,27 @@ pub struct SearchQuery {
     pub folder_id: Option<String>,
     pub include_locked: bool, // Varsayılan: false (gizlilik koruması!)
     pub limit: u32,
+}
+```
+
+#### 3.2b Soğuk Yol UI & Kalem Ergonomisi Kalıcılık Köprüsü (`ui_prefs_repo.rs` + `crates/ink-ffi/src/cold_path.rs` `UiPreferencesApi`)
+
+[CONTRACTS.md](../CONTRACTS.md) Bölüm 8'de tanımlanan `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `EraserPreferences`, `ToolPaletteLibrary` (`NamedColorPalette`), `AppearanceEyeCareConfig` ve `LassoFilterMask` şemaları `crates/ink-storage/src/ui_prefs_repo.rs` tarafından `meta.sqlite::ui_preferences` tablosunda şema doğrulamalı olarak saklanır ve `crates/ink-ffi/src/cold_path.rs` üzerinde kanonik `UiPreferencesApi` `UniFFI` nesnesi olarak Dev A (`İmran`)'ın Editör arayüzüne sunulur:
+
+```rust
+/// crates/ink-ffi/src/cold_path.rs — CONTRACTS.md §8.6 ile birebir uyumlu UniFFI soğuk-yol köprüsü.
+/// Dev A (T-019..T-023) bu trait sayesinde SQLite/rusqlite bağımlılığı olmadan tüm UI tercihlerini okur ve günceller.
+pub trait UiPreferencesApi: Send + Sync {
+    /// CONTRACTS.md §8.6 kanonik anahtar-değer erişimi ("toolbar_layout" | "pen_case" | "eraser_prefs" | "palette_library" | "appearance_eye_care" | "lasso_filter").
+    fn get_ui_preference_json(&self, key: String) -> Result<Option<String>, InkCoreError>;
+    /// Şema sürümü, min-1-kalem / max-slot (16) ve max-50-swatch kurallarını doğrulayarak atomik yazar.
+    fn set_ui_preference_json(&self, key: String, schema_version: u16, payload_json: String) -> Result<(), InkCoreError>;
+    /// Tüm UI tercihlerini fabrika varsayılanlarına sıfırlar.
+    fn reset_ui_preferences(&self) -> Result<(), InkCoreError>;
+
+    /// İsimlendirilmiş palet (.json) içe/dışa aktarım yardımcıları (NamedColorPalette doğrulamalı).
+    fn export_palette_json(&self, palette_id: String) -> Result<String, InkCoreError>;
+    fn import_palette_json(&self, raw_json: String) -> Result<String, InkCoreError>;
 }
 ```
 
@@ -1138,6 +1184,11 @@ final class ThumbnailProvider: QLThumbnailProvider {
    - `packageV2` dizininde: doğrudan `<url>/thumb.webp` okunur (`Data(contentsOf:)`). Yoksa yalnızca `<url>/basenote.json` okunup yedek ikon çizilir; `pages/`, `chunks/`, `pdfs/` dizinlerine **asla** dokunulmaz!
    - `ZipEnvelope` (`.lnotezip`) tek dosyasında: ZIP merkezi dizininden (Central Directory) yalnızca `"thumb.webp"` girdisi akışla okunur (200 MB PDF içeren arşivde bile `< 50 KB` bellek tüketimi).
    - `ImageIO` (`CGImageSourceCreateThumbnailAtIndex` + `kCGImageSourceThumbnailMaxPixelSize`) ile dekode boyutunu `max(maxSize.w, maxSize.h) * scale` sınırında tutarak 30 MB extension bellek tavanının çok altında (`< 15 MB`) kalır.
+5. **UI/Kalem Tercihleri Kalıcılığı, Adaptif Çalışma Alanı ve 5-Kategorili Ayarlar Kuralları ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md)):**
+   - **İlk Açılış Tohumlama (`seed_default_ui_preferences`):** Veritabanı ilk kez oluşturulduğunda varsayılan `CustomPenCaseConfig` (örn. `0.4mm Siyah Dolma Kalem`, `0.6mm Mavi Tükenmez`, `Pastel Sarı Fosforlu`, `Silgi`, `Kement`), `ToolbarLayoutConfig`, `EraserPreferences`, `AppearanceEyeCareConfig` ve her `BrushKind` için birbirinden izole başlangıç `ToolPaletteLibrary` kartelaları (Dolma/Tükenmez için yüksek kontrastlı mürekkepler, Fosforlu için pastel vurgu tonları, Maskeleme Bandı için çalışma renkleri) tek işlemde tohumlanır.
+   - **Kalem Kutusu Sınır Korumaları:** `save_pen_case` içinde `slots.is_empty()` ise son kalemin silinmesini engelleyen `InkCoreError::InvalidArgument` döner; `slots.len() > MAX_PEN_SLOTS` (`16`) ise üst sınır hatası döner.
+   - **Akıcı Izgara & Apple HIG Ölçek Disiplini:** `NoteGridView` üzerinde sabit `112pt` kart genişliği veya `ScrollView` içine gömülü çoklu yatay kaydırma şeritleri **kesinlikle yasaktır**; `UICollectionViewCompositionalLayout` / `LazyVGrid(.adaptive(minimum: 150, maximum: 220))` ile iPad tam ekran, Stage Manager, Split View ve kompakt iPhone genişliklerine akıcı uyum sağlanır. Görsel ikonlar `20–24pt` olsa dahi her düğme, renk dairesi ve sıralama/filtre çipinin dokunma alanı (`contentShape(Rectangle())`) **`≥ 44×44pt`** olmalı ve tüm metinler `Dynamic Type` (`UIFontMetrics`) desteklemelidir.
+   - **Yalın 5-Kategorili Ayarlar & Yeniden Başlatmasız İkon Değişimi:** `WorkspaceSettingsSplitView` yalnızca 5 net kategori (`Appearance & Icons`, `Pen Case & Apple Pencil Pro`, `Paper & Defaults`, `Cloud & Sync`, `Privacy & Vault`) sunar; promosyon banner'ları ve unutulmuş debug satırları barındırmaz. Editör üst çubuğundaki **Tek Tık Birleşik Görünüm & Göz Koruma Popover'ı** ile Ayarlar'daki `Appearance & Icons` sekmesi aynı `AppearanceEyeCareConfig` kaydını paylaşır (6–7 dokunuşluk kopukluk sıfırlanır!). `AlternateIconPickerView` `8–10` küratörlü ikonu `UIApplication.shared.setAlternateIconName(_:)` ile **uygulamayı yeniden başlatmadan** anında uygular.
 
 ### 5. TDD Test Planı & Kabul Kriterleri
 
@@ -1153,35 +1204,44 @@ cargo test -p ink-storage --test storage_tests
 | `test_rtree_spatial_region_lookup` | 1.000 OCR kutusu ekle, dikdörtgen sorgu yap | Yalnızca kesişen kutular döner, doğruluk `%100` |
 | `test_locked_folder_delete_blocked` | Alt klasörde 1 kilitli not varken kök klasörü silmeyi dene | `Err(StorageError::FolderContainsLockedNotes)` döner; hiçbir satır silinmez |
 | `test_locked_note_excluded_from_fts5_search` | `is_locked = 1` belge varken `include_locked = false` arama yap | Sonuç listesi `0` kilitli belge içerir |
+| `test_ui_prefs_pen_case_and_min_one_pen_guard` | `CustomPenCaseConfig` (çoklu `PenSlotConfig` + 3 kalınlık + hızlı renkler), `ToolbarLayoutConfig`, `EraserPreferences` ve `AppearanceEyeCareConfig` kaydet/oku; `0` kalemli kutuyu kaydetmeyi dene | Tüm alanlar bit-birebir geri okunur; son kalem silinmek istendiğinde deterministik hata döner |
+| `test_tool_palette_isolation_and_json_roundtrip` | `Fountain` ve `Highlighter` için farklı aktif palet ata, özel paleti `.json` dışa/içe aktar | Bir aracın paletini değiştirmek diğer `BrushKind` paletini etkilemez; JSON round-trip %100 kayıpsızdır |
 | `test_sqlite_wal_concurrent_read_write` | 4 okuyucu + 1 yazıcı iş parçacığı eşzamanlı 500 işlem | `0` `SQLITE_BUSY` hatası, tüm veri tutarlı |
 | `test_quicklook_o1_200mb_fixture` (iOS XCTest) | 200 MB sahte PDF içeren `.lnote` paketi üzerinde `PackageThumbReader` | Süre `< 25 ms`, pik RSS `< 15 MB`, PDF dosyası `open()` edilmez |
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
 
 - **ASLA sayfa sıralamasında `0, 1, 2, ...` tamsayı `order_index` kullanma:** Tek sürükle-bırakta yüzlerce satırı günceller ve `T-033` CRDT senkronizasyonunda sıralama çakışmaları üretir.
+- **ASLA Dev A'nın Editör UI katmanından doğrudan SQLite dosyası açtırma:** Tüm kalem kutusu, araç çubuğu, silgi, palet ve göz koruma tercihleri yalnızca `crates/ink-ffi/src/cold_path.rs` (`UiPreferencesApi`) üzerinden okunup yazılmalıdır.
+- **ASLA Çalışma Alanında sabit `112pt` kart genişliği, iç içe `ScrollView`, `0.84×` küçültme ölçeği veya `< 44×44pt` dokunma hedefi kullanma.**
+- **ASLA Ayarlar ekranına promosyon banner'ı koyma, unutulmuş debug satırı bırakma veya uygulama ikonu değişiminde yeniden başlatma zorunluluğu getirme.**
 - **ASLA `ThumbnailExtension` içinde tüm `.lnotezip` arşivini diske açma veya `PDFDocument` başlatma:** iOS QuickLook eklentisini anında Jetsam OOM ile öldürür.
 - **ASLA iCloud yer tutucusu (`.icloud`) dosyasını `ThumbnailProvider` içinde senkron okumaya zorlama:** Sistem arayüzünü bloklar ve gereksiz hücresel veri harcar.
 - **ASLA `PRAGMA foreign_keys = ON` açmayı unutma:** SQLite'da varsayılan olarak kapalıdır; her bağlantıda açıkça etkinleştirilmelidir.
 
 ---
 
-## `T-028`: Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`) & Şifreli Not Kasası (`crates/ink-storage/`)
+## `T-028`: Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`), 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Şifreli Not Kasası (`crates/ink-storage/` + `Workspace/`)
 
 ### 1. Görev Özeti & Kapsam
 
-Freenotes'ta 324 ayrı Keynote PDF dosyası (`4.67 MB`) ile sağlanan eğitim/kağıt şablonlarının tamamı (ve daha fazlası), **`T-028`** içinde **`< 20 KB` toplam boyuta sahip parametrik JSON + vektör çizim motoru** ile değiştirilir. Aynı şablon tanımı hem ekranda Metal/Canvas (`T-016`) hem de vektör PDF dışa aktarımında (`T-032`) piksel-kesin, sonsuz renk ve satır aralığıyla üretilir — Freenotes'taki 1-pt `A3` MediaBox tutarsızlığı tamamen ortadan kalkar.
+Geleneksel not uygulamalarında yüzlerce statik PDF şablon dosyasıyla (`~5 MB`) taşınan eğitim ve çalışma kağıtlarının tamamı (ve daha fazlası), **`T-028`** içinde **`< 20 KB` toplam boyuta sahip parametrik JSON + prosedürel vektör çizim motoru** ile üretilir. Aynı `PaperTemplateSpec` tanımı hem ekranda Metal/Canvas (`T-016`) hem Yeni Not / Şablon Değiştirme canlı önizlemesinde hem de vektör PDF dışa aktarımında (`T-032`) piksel-kesin ISO 216 / US boyutlarıyla (sıfır 1-pt `A3` MediaBox sapması!), sonsuz arka plan/çizgi rengi ve kesintisiz satır aralığıyla çizilir.
 
-İkinci sütun olarak **`T-028`**, yalnızca arayüzde gizlenen zayıf bir parola kapısı yerine **gerçek uçtan uca kriptografik Not Kasası (`crates/ink-storage/src/vault/`)** kurar: **Argon2id** anahtar türetme + iki katmanlı **MEK/DEK** anahtar hiyerarşisi + parça başına **ChaCha20-Poly1305 AEAD** şifreleme + iOS Keychain / Secure Enclave biyometrik bağlama + `zeroize` bellek silme garantisi!
+Arayüz katmanında ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 7 ile tam uyumlu):
+- **50/50 Bölünmüş iPad Not Oluşturma Diyaloğu (`CreateNoteDialogView.swift`):** Sol yarıda her parametre değişimine 60/120 Hz hızında anında tepki veren **canlı prosedürel kağıt ve kapak önizlemesi (`LivePaperPreviewCanvas`)**; sağ yarıda ise yapışkan kategori çipleriyle tek temiz kaydırma kabında şablon kategorileri (`Blank`, `Ruled`, `Grid`, `DotGrid`, `Cornell`, `MusicStaff`, `Isometric`, `Planner` + sütunlu/McKinsey düzenler), kağıt arka plan rengi + **Göz Koruma Sıcak Krem (`Warm Cream #FFFEEA`)** tonu, çizgi rengi, **kesintisiz satır aralığı kaydırıcısı (`spacing_pt` + `±` ince adım düğmeleri)**, sayfa boyutu (`A4`/`A5`/`Letter`/`Custom` vb.) ve dikey/yatay (`Portrait`/`Landscape`) yön seçici yer alır.
+- **Editör İçi Çift Hedefli (`Dual-CTA`) Şablon Değiştirici (`TemplateSwitcherSheet.swift`):** Mevcut bir defterin kağıt şablonu değiştirilirken canlı vektör önizlemenin yanında kullanıcıya belirsizliğe yer bırakmayan iki açık onay düğmesi sunulur: **`Sadece Bu Sayfa` (`Current Page`)** vs. **`Tüm Sayfalar` (`All Pages`)**.
+
+Üçüncü sütun olarak **`T-028`**, yalnızca arayüzde gizlenen zayıf bir parola kapısı yerine **gerçek uçtan uca kriptografik Not Kasası (`crates/ink-storage/src/vault/`)** kurar: **Argon2id** anahtar türetme + iki katmanlı **MEK/DEK** anahtar hiyerarşisi + parça başına **ChaCha20-Poly1305 AEAD** şifreleme + iOS Keychain / Secure Enclave biyometrik bağlama + `zeroize` bellek silme garantisi!
 
 ### 2. Kesin Dosya & Modül Haritası
 
 ```text
 crates/ink-storage/src/
 ├── template/
-│   ├── mod.rs              # TemplateEngine public API
+│   ├── mod.rs              # TemplateEngine public API + Dual-CTA uygulama yardımcıları
 │   ├── paper_size.rs       # Kesin ISO 216 & US boyut tablosu (f32 pt)
-│   ├── schema.rs           # PaperTemplateSpec, TemplateStyle (15 stil), Orientation
-│   ├── generator.rs        # Deterministik vektör primitif üreticisi (Line, Circle, Rect, Text)
+│   ├── schema.rs           # PaperTemplateSpec, TemplateStyle (16 stil — Planner dahil), Orientation, TemplateApplyScope
+│   ├── generator.rs        # Deterministik vektör primitif üreticisi (Line, Dot, FillRect, StrokeRect) + kağıt sıcaklığı harmanlama
 │   └── presets.rs          # Dahili < 20 KB hazır JSON şablon kataloğu
 ├── assets/
 │   ├── mod.rs              # Cover / Sticker / Font On-Demand varlık yöneticisi
@@ -1194,9 +1254,14 @@ crates/ink-storage/src/
     ├── header.rs           # INKV ikili/JSON kasa başlığı (MEK/DEK sarma)
     └── session.rs          # ZeroizeOnDrop bellek içi anahtar oturumu + otomatik kilit zaman aşımı
 
-apple/InkForgeApp/Workspace/Vault/
-├── KeychainEnclaveBridge.swift # SecAccessControl (.biometryCurrentSet) + LAContext FaceID/TouchID
-└── VaultUnlockSheet.swift      # Parola + Biyometrik kilit açma & Kurtarma Anahtarı ekranı
+apple/InkForgeApp/Workspace/
+├── Templates/
+│   ├── CreateNoteDialogView.swift  # iPad 50/50 yatay bölünmüş (iPhone dikey uyarlanabilir) Yeni Not diyaloğu (>= 44x44pt, Dynamic Type)
+│   ├── LivePaperPreviewCanvas.swift# generate_template_primitives tabanlı 60/120 Hz canlı prosedürel kağıt & kapak önizleme görünümü
+│   └── TemplateSwitcherSheet.swift # Editör içi şablon değiştirici: açık "Sadece Bu Sayfa" vs "Tüm Sayfalar" Dual-CTA
+└── Vault/
+    ├── KeychainEnclaveBridge.swift # SecAccessControl (.biometryCurrentSet) + LAContext FaceID/TouchID
+    └── VaultUnlockSheet.swift      # Parola + Biyometrik kilit açma & Kurtarma Anahtarı ekranı
 ```
 
 ### 3. Tam Rust / JSON / Swift Veri Yapıları & API Sözleşmeleri
@@ -1278,7 +1343,17 @@ pub struct PaperTemplateSpec {
     pub margins_pt: [f32; 4],           // [left, top, right, bottom]
 }
 
-/// Hem Metal GPU shader/renderer (T-016) hem Vector PDF Exporter (T-032) tarafından tüketilen saf çizim listesi
+/// Editör içi şablon değiştiricide kullanıcının seçtiği açık uygulama kapsamı (Dual-CTA)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateApplyScope {
+    /// "Sadece Bu Sayfa" (Current Page): yalnızca aktif PageRecord.template_override güncellenir
+    CurrentPage,
+    /// "Tüm Sayfalar" (All Pages): BaseNoteMeta.default_template güncellenir ve sayfa bazlı override'lar hizalanır
+    AllPages,
+}
+
+/// Hem Metal GPU shader/renderer (T-016), hem 50/50 CreateNoteDialog canlı önizlemesi hem de Vector PDF Exporter (T-032) tarafından tüketilen saf çizim listesi
 #[derive(Debug, Clone, PartialEq)]
 pub enum VectorPrimitive {
     FillRect { x: f32, y: f32, w: f32, h: f32, rgba: u32 },
@@ -1288,6 +1363,9 @@ pub enum VectorPrimitive {
 }
 
 pub fn generate_template_primitives(spec: &PaperTemplateSpec) -> Vec<VectorPrimitive>;
+
+/// Saf Beyaz (0xFFFFFFFF) ile Göz Koruyucu Sıcak Krem (0xFFFEEAFF) arasında kesintisiz kağıt sıcaklığı enterpolasyonu
+pub fn blend_paper_warmth_rgba(base_rgba: u32, warmth_0_to_1: f32) -> u32;
 ```
 
 #### 3.2 Kriptografik Not Kasası (`crates/ink-storage/src/vault/`)
@@ -1377,6 +1455,16 @@ impl VaultSession {
 - **`MusicStaff`:** Her porte 5 yatay çizgiden oluşur (`staff_line_gap = 6.0 pt`, toplam porte yüksekliği `24.0 pt`, porteler arası boşluk `36.0 pt`, sol/sağ dikey kapatma çizgisi).
 - **`IsometricGrid`:** `30°` ve `150°` açılı paralel çizgiler (`tan(30°) = 0.57735027`) + dikey çizgiler `dx = spacing_pt * cos(30°)`.
 - **`HexGrid`:** Düz-üst (flat-top) altıgen merkezleri `dx = 1.5 * R`, `dy = sqrt(3) * R`, tek sütunlar `dy / 2` kaydırılır (`R = spacing_pt`).
+- **`EbbinghausReview` / `Planner`:** Üstte tarih/konu başlık şeridi, sağda `1 / 2 / 4 / 7 / 15 / 30` gün aralıklı tekrar onay kutuları sütunu ve solda noktalı/çizgili aktif not alanı.
+
+**50/50 Bölünmüş Not Oluşturma & Dual-CTA Şablon Değiştirici UX Kuralları ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §7):**
+- **iPad 50/50 Yatay Bölünmüş `CreateNoteDialogView`:**
+  - **Sol Yarı (`LivePaperPreviewCanvas`):** Seçili kapak veya `generate_template_primitives(&spec)` çıktısını CoreGraphics/Canvas üzerinde gerçek zamanlı çizer; kağıt rengi, göz koruma sıcak krem (`warmth`), çizgi rengi, `spacing_pt` satır aralığı, sayfa boyutu veya `Portrait`/`Landscape` yönü değiştirildiği anda `0` gecikmeyle güncellenir.
+  - **Sağ Yarı (Yapılandırıcı Sütun):** Başlık alanı (`Dynamic Type` uyumlu — sabit `pt`/`dp` metin boyutu hatası yasak!), tek dikey kapsayıcı içinde yapışkan kategori çipleri (`Blank`, `Ruled`, `Grid`, `DotGrid`, `Cornell`, `MusicStaff`, `Isometric`, `Planner`), kağıt zemin renk seçici (`Saf Beyaz #FFFFFF`, `Sıcak Krem #FFFEEA`, `Akıllı Koyu #0E0F0F` + özel renk/damlalık), çizgi rengi örnekleri + özel renk, **kesintisiz satır aralığı kaydırıcısı** (`12.0..48.0 pt` + `±` ince adım butonları), boyut (`A4`/`A5`/`Letter`/`A3`/`Custom`) & yön seçici ve birincil `Oluştur` CTA düğmesi. Tüm renk noktaları ve boyut/yön kontrolleri **`≥ 44×44pt`** etkileşim alanına sahiptir; dikey kaydırma içine çoklu yatay karusel gömülmez.
+- **Editör İçi `TemplateSwitcherSheet` (`Dual-CTA`):**
+  - Açık bir defter içinde şablon değiştirilirken üst/alt onay barında tek muğlak "Onayla" yerine yan yana iki açık hedef CTA sunulur:
+    1. **`Sadece Bu Sayfa` (`TemplateApplyScope::CurrentPage`):** Yalnızca aktif `PageRecord.template_override` alanını günceller ve `T-026` Undo yığınına tek sayfalık geri alınabilir işlem yazar.
+    2. **`Tüm Sayfalar` (`TemplateApplyScope::AllPages`):** `BaseNoteMeta.default_template` değerini günceller, sayfa override'larını atomik hizalar ve tek adımda geri alınabilir toplu işlem kaydeder.
 
 **On-Demand Varlık & Önbellek Politikası (`assets/`):**
 - Ana uygulama ikilisi `< 45 MB` bütçesini korumak için temel paket yalnızca `< 20 KB` prosedürel şablon JSON'ları ve minimal UI fontu taşır.
@@ -1409,6 +1497,7 @@ cargo test -p ink-storage --test template_vault_tests
 | `test_presets_total_json_under_20kb` | Tüm 16 dahili şablon önayarını JSON'a serileştir | Toplam boyut `< 20_480` bayt |
 | `test_iso216_exact_dimensions` | `A3`, `A4`, `A5`, `A6`, `Letter`, `Legal`, `Tabloid` (Dikey & Yatay) | `|A4.w - 595.28| < 0.01`, `|A3.w - 841.89| < 0.01`, tüm primitifler sayfa sınırları içinde |
 | `test_all_16_template_styles_non_empty` | 16 stilin her biri için `generate_template_primitives` çağır | `Blank` hariç tümü geçerli sonlu koordinatlı primitifler üretir (`0` NaN/Inf) |
+| `test_paper_warmth_and_dual_cta_apply_scope` | `blend_paper_warmth_rgba` (`0.0 -> #FFFFFF`, `1.0 -> #FFFEEA`) ve 5 sayfalı belgede `CurrentPage` vs `AllPages` şablon değişimi + `Undo` | `CurrentPage` yalnızca hedef sayfayı, `AllPages` tüm belgeyi günceller ve tek `Undo` ile eksiksiz geri döner |
 | `test_vault_argon2id_chacha20_roundtrip` | Parola ile kasa oluştur, `DEK` üret, 64 KB chunk şifrele ve çöz | Çözülen baytlar girdiyle bit-birebir eşit; şifreli çıktı düz metin içermiyor |
 | `test_vault_tamper_ciphertext_nonce_and_aad` | (a) 1 bit ciphertext çevir, (b) 1 bit nonce çevir, (c) farklı `doc_id` ile çözmeyi dene | 3 senaryonun tamamı `Err(VaultError::AuthenticationFailed)` döner |
 | `test_vault_passphrase_change_no_reencrypt` | Parolayı değiştir (`rewrap_mek`), mevcut `NoteDekHeader` ile eski chunk'ı çöz | Eski chunk yeniden şifrelenmeden başarıyla çözülür |

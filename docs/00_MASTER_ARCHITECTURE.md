@@ -3,7 +3,7 @@
 > **Durum:** Onaylı Temiz-Oda (*Clean-Room*) Referans Mimarisi (v1.0)  
 > **Hedef Platform:** Minimum **iPadOS 17.0+** (iPadOS 18+ `UIUpdateLink` 1-kare hızlı yol, iPadOS 26+ `FoundationModels`/`SpeechTranscriber`, iPadOS 27+ `PKStrokeRecognizer` aşamalı zenginleştirme; Apple Silicon M1–M4 / A10–A17+) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
 > **Geliştirici Ekibi:** **Dev A (İmran / `@imran`)** & **Dev B (Süleyman / `@suleyman`)** — Her ikisi de **Windows PC + Antigravity (`/swarm`, model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
-> **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`AGENTS.md`](../AGENTS.md)
+> **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`AGENTS.md`](../AGENTS.md)
 
 ---
 
@@ -109,7 +109,7 @@ flowchart TB
    - **Sıcak Şerit (`hot_path.rs`):** Yalnızca `extern "C"` + `#[repr(C)]` ham işaretçiler (`cbindgen` ile `ink_core.h` + `module.modulemap`). `UniFFI` kesinlikle yasaktır.
    - **Soğuk Şerit (`cold_path.rs`):** Belge CRUD, undo geçmişi, SQLite arama, CRDT delta paketleme, kasa kilidi ve FSRS için `UniFFI` ergonomisi.
 4. **Katman 4 — Apple Silicon Metal 3 & 240 Hz Giriş Kabuğu (`apple/InkForgeApp/{Input,Metal,Canvas}`):** `UIResponder` dokunma yakalama, `UIUpdateLink`, üçlü `.storageModeShared` `MTLBuffer` halkası, MSL shader seti (şerit AA, instanced damga `half4`, çift-doku Porter-Duff, OKLab gece modu, prosedürel kağıt), `Lazy MetalCanvasView` ve bellek zırhı.
-5. **Katman 5 — İnce SwiftUI Kabuğu & Platform Köprüleri (`apple/InkForgeApp/{Workspace,PDF,OfficeConvert,AudioAI,Study}`):** `PDFKit` + `PdfImageShrinker`, çevrimdışı JS Office→PDF, `VisionKit` tarayıcı/OCR, `FoundationModels` + ince SSE AI yönlendirici, `Speech` STT, `AVAudioEngine` 900 s ses kaydı, `CKSyncEngine` + BYOC ağ taşıyıcıları, 4 yönlü bölünmüş ekran & iPadOS Multi-Window.
+5. **Katman 5 — İnce SwiftUI Kabuğu, UI/UX Tasarım Sistemi & Platform Köprüleri (`apple/InkForgeApp/{HUD,Workspace,PDF,OfficeConvert,AudioAI,Study}`):** [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) standardına göre çift araç çubuğu (`Floating` [4-kenar snap, `~54pt` balon, opsiyonel inline 3 kalınlık + 5 renk uzantısı] vs. `TopSticky`), çoklu ön-yapılandırılmış `CustomPenCase` + 5 katmanlı prosedürel vektör `PenBarrelView`, 4 kanallı silgi ergonomisi, yerinde gezilen `~300pt` araç popover'ları (`BrushPreviewCanvas`), araç bazlı izole paletler + `PixelEyedropperOverlay`, editör içi 1-tık Görünüm & Göz Koruma popover'ı, `PDFKit` + `PdfImageShrinker`, çevrimdışı JS Office→PDF, `VisionKit`, `FoundationModels` + ince SSE, `Speech` STT, `AVAudioEngine` 900 s ses kaydı, `CKSyncEngine` + BYOC ağ taşıyıcıları, 4 yönlü bölünmüş ekran & iPadOS Multi-Window.
 6. **Katman 6 — Sistem Uzantıları (`apple/Extensions/`):** `ThumbnailExtension.appex` (`O(1)` küçük resim) ve `LiveActivityExtension.appex` (Dynamic Island + Kilit Ekranı kayıt/Pomodoro).
 
 ---
@@ -213,6 +213,10 @@ flowchart LR
    - 4 katmanlı AI (`FoundationModels` + BYOK/Cloud ince SSE + `AI Pen` kement + `Translation`/`ImagePlayground`) + canlı KaTeX/LaTeX.
    - Hafif çevrimdışı MathLive/KaTeX + Rust CAS (`< 2.5 MB`) + isteğe bağlı on-demand tam SymPy/WASM (`CalculationTimeout` korumalı).
    - FSRS-5 bilgi kartları + çift yönlü Anki `.apkg` + 6 aşamalı (ses+metin) Feynman aktif hatırlama + Pomodoro + belgeler arası bölge köprüleri.
+5. **Freenotes-İlhamlı iPadOS HIG UI/UX & Kalem Ergonomisi Katmanı ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md)):**
+   - **Çift Araç Çubuğu & Çoklu Özel Kalem Kutusu:** 1 dokunuşla `Floating` (4-kenar kenetlenme, `~54pt` balon, opsiyonel inline mini hızlı şerit) ↔ `TopSticky` (Sol/Sağ bloklar + inline hızlı kalınlık/renk) geçişi; aynı türden birden fazla bağımsız slot (`maxSlots = 16`, minimum 1 kalem koruması), 5 katmanlı prosedürel vektör `PenBarrelView` ve Apple Pencil Pro Squeeze `ArcMenu` / `Barrel Roll` / `Hover`.
+   - **4 Kanallı Silgi, Yerinde `~300pt` Popover'lar & İzole Paletler:** Taşınabilir silgi slotu + `autoDeselectAfterUse` + `eraseHighlighterOnly` + `eraseMaskingTapes`, Pencil Double-Tap/Squeeze, `Hold-to-Erase` ve 0-ms `ScribbleToErase`; canlı `BrushPreviewCanvas` + yerinde `Advanced`/`Palettes` geçişleri; araç bazlı izole renk paletleri + tam ekran `PixelEyedropperOverlay`; Kement için Apple-native 5-Birincil + `•••` bağlamsal şerit.
+   - **Adaptif Çalışma Alanı, 1-Tık Göz Koruma & Liquid Glass Token'ları:** Stage Manager uyumlu `LazyVGrid(.adaptive(minimum: 150))`, 50/50 bölünmüş not oluşturma, çift-CTA şablon değiştirici (`Sadece Bu Sayfa` / `Tüm Sayfalar`), tek tık birleşik Görünüm & Göz Koruma (`System/Light/Dark` + bağımsız OKLab `Smart Dark Paper` + sürekli `paperWarmth` kaydırıcısı), temiz 5 kategorili `NavigationSplitView` Ayarlar + `8–10` yeniden başlatmasız alternatif ikon; katı `1:1 pt` ölçeklendirme, `≥ 44×44pt` dokunma hedefleri ve tek kaynak semantik Liquid Glass token'ları (`CONTRACTS.md` Bölüm 8).
 
 ---
 

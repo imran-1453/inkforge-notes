@@ -3,31 +3,33 @@
 > **Sahip:** Dev B (Süleyman / `@suleyman` — Storage, Sync, Collaboration, AI & Study Lead)  
 > **Kapsam:** `T-037`, `T-038`, `T-039`, `T-040`, `T-041`, `T-042`  
 > **Hedef Modüller:** `crates/ink-study/`, `crates/ink-ocr-prep/` *(T-039'da eklenir)*, `crates/ink-math-cas/` *(T-041'de eklenir)*, `apple/InkForgeApp/AudioAI/`, `apple/InkForgeApp/Study/`, `apple/Extensions/LiveActivityExtension/`  
-> **Üst Sözleşmeler:** [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [CONTRACTS.md](../CONTRACTS.md) · [TASKBOARD.md](../TASKBOARD.md) · [05_document_format_storage_and_undo.md](05_document_format_storage_and_undo.md) · [07_crdt_sync_cloud_and_collab.md](07_crdt_sync_cloud_and_collab.md)  
+> **Üst Sözleşmeler:** [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [CONTRACTS.md](../CONTRACTS.md) *(Bölüm 8 Soğuk Yol UI Sözleşmeleri dahil)* · [TASKBOARD.md](../TASKBOARD.md) · [05_document_format_storage_and_undo.md](./05_document_format_storage_and_undo.md) · [07_crdt_sync_cloud_and_collab.md](./07_crdt_sync_cloud_and_collab.md) · [09_ui_ux_design_system.md](./09_ui_ux_design_system.md)  
 > **Temiz Oda İlkesi:** Bu spesifikasyon %100 özgün temiz oda (*clean-room*) mimarisidir. Paket boyutu bütçesi **`< 45 MB`**, gömülü nöral ağırlık miktarı **`0 B`** olarak kilitlenmiştir.
 
 ---
 
 ## Genel Mimari Özet & Paket Boyutu Disiplini
 
-| Alt Sistem | Görev | Gömülü Ağırlık / Paket Maliyeti | Çözdüğümüz Temel Rakip Kusuru |
+| Alt Sistem | Görev | Gömülü Ağırlık / Paket Maliyeti | Mimari Avantaj & UX Kazanımı |
 | :--- | :--- | ---: | :--- |
-| **Kesinti-Dayanıklı Ses & Live Activity** | `T-037` | `< 0,4 MB` | Uzun kayıtlarda çökme/kesinti kaybı; uygulama açmadan Kilit Ekranı kontrolü |
-| **Cihaz İçi ASR & Sesli Not Stüdyosu** | `T-038` | `0 MB` (iOS `Speech`) / On-Demand | Çift statik `libsherpa-onnx` (~5 MB israf) + WebView özet RAM yükü (~60 MB) |
-| **Hibrit El Yazısı OCR & FTS5 Arama** | `T-039` | `< 0,2 MB` (`ink-ocr-prep`) | Türkçe `1.08f` aksan desteği + `ocrDirty` kalıcı SQLite `FTS5` indeksleme |
-| **4 Katmanlı Sıfır-Ağırlıklı AI & `AI Pen`** | `T-040` | **`0 B` nöral ağırlık** | CoreML ana-thread donması (1,5–8 s), gömülü `*HidePrompt`, eksik canlı LaTeX |
-| **On-Demand Sembolik Matematik CAS** | `T-041` | `~2,5 MB` (çekirdek) / On-Demand | CollaNote'un zorunlu **44,3 MB CPython şişmesi** & Freenotes'un sıfır CAS eksikliği |
-| **FSRS-5 + Anki + Hibrit Feynman + Çalışma** | `T-042` | `< 0,5 MB` (`ink-study`) | Kütüphanede kullanılamayan ses-zorunlu Feynman + rastgele kart kuyruğu + eksik `#etiket` |
+| **Kesinti-Dayanıklı Ses, Yüzen Ses Kapsülü (`SegmentedSeekBar`) & Live Activity** | `T-037` | `< 0,4 MB` | 15-dk segmentli sıfır kayıplı kayıt, Liquid Glass yüzen ses kapsülü + yer imi sıçrama noktaları ve Kilit Ekranı kontrolü |
+| **Cihaz İçi ASR & Sesli Not Stüdyosu** | `T-038` | `0 MB` (iOS `Speech`) / On-Demand | Sıfır gömülü ASR ağırlığı + sıfır `WebView` yerel SwiftUI özet (~50 MB RAM tasarrufu) |
+| **Hibrit El Yazısı OCR, Güzelleştirme Paneli & `FTS5` Arama** | `T-039` | `< 0,2 MB` (`ink-ocr-prep`) | Türkçe `1.08f` aksan desteği + `~300pt` canlı önizlemeli El Yazısı Güzelleştirme kartı + kalıcı SQLite `FTS5` |
+| **4 Katmanlı Sıfır-Ağırlıklı AI & Kement `AI / Convert to Text` Merkezi** | `T-040` | **`0 B` nöral ağırlık** | Sürümlemeli JSON istem defteri, canlı LaTeX sohbeti ve 5-birincil eylemli kement çubuğu entegrasyonu |
+| **On-Demand Sembolik Matematik CAS** | `T-041` | `~2,5 MB` (çekirdek) / On-Demand | Sıfır zorunlu CPython şişmesi (~44 MB tasarruf) + `< 1 ms` saf Rust sembolik cebir/türev çekirdeği |
+| **FSRS-5 + Anki + Hibrit Feynman + Yüzen Sayaç Hapı & `LinkBreadcrumb`** | `T-042` | `< 0,5 MB` (`ink-study`) | Sessiz/metin destekli Feynman, çakışmasız yüzen Pomodoro hapı ve `PageIndicator` entegreli çapraz belge geri dönüş izi |
 
 ---
 
-## `T-037` — Kesinti-Dayanıklı Ses-Vuruş Senkronizasyonu ve WidgetKit Live Activity
+## `T-037` — Kesinti-Dayanıklı Ses-Vuruş Senkronizasyonu, Yüzen Ses Kapsülü (`SegmentedSeekBar`) ve WidgetKit Live Activity
 
 ### (1) Görev Özeti & Kapsam
-- **Amaç:** Ders ve toplantılarda el yazısı alırken kesinti-dayanıklı ses kaydı yapmak, oynatma sırasında her vuruşun nokta bazlı zaman damgası (`InkPoint.timeOffset`) ile mürekkebi canlı vurgulamak ve Kilit Ekranı / Dynamic Island üzerinde uygulama açmadan kontrol edilebilen WidgetKit Live Activity (`RecordingActivity` + sıfır-CPU `ClockActivity`) sunmak.
+- **Amaç:** Ders ve toplantılarda el yazısı alırken kesinti-dayanıklı ses kaydı yapmak, [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 6 & 8 ile tam uyumlu **Yüzen Ses Kapsülü (`FloatingAudioCapsuleView` + `SegmentedSeekBar`)** üzerinden oynatma sırasında her vuruşun nokta bazlı zaman damgası (`InkPoint.timeOffset`) ile mürekkebi canlı vurgulamak ve Kilit Ekranı / Dynamic Island üzerinde uygulama açmadan kontrol edilebilen WidgetKit Live Activity (`RecordingActivity` + sıfır-CPU `ClockActivity`) sunmak.
 - **Temel Tasarım Kararları:**
   - Uzun ders kayıtları tek kırılgan dosya yerine **`900 s` (15 dakikalık)** atomik Opus/AAC segmentlerine bölünür; telefon çağrısı (`AVAudioSession.interruptionNotification`), medya servisi sıfırlanması veya ani uygulama kapanışında o ana kadar kaydedilen tüm parçalar JSON `RecordingLabel` yan dosyasıyla otomatik kurtarılır.
-  - Oynatma sırasında `CADisplayLink` (60/120 Hz) oynatıcı çubuğunu ve `InkPoint.timeOffset` tabanlı vuruş ilerleme imlecini sürer; kullanıcı hızı `0.5x..3.0x` arasında değiştirip dalga formundan veya herhangi bir el yazısı vuruşuna dokunarak ilgili saniyeye atlayabilir.
+  - **Yüzen Ses Kapsülü (`FloatingAudioCapsuleView` / `AudioPlayerOverlayView.swift`):** Tek kaynaklı **Liquid Glass** semantik token'larını (`.ultraThinMaterial` / iOS 26 `glassEffect`, `~360 × 54pt` açık kapsül, gerçek `1:1 pt` ölçek, tüm düğme ve tutamaçlarda **`≥ 44×44pt` Apple HIG** dokunma hedefi, `tabular-nums` sayaç tipografisi) kullanır. Kapsül tuval üzerinde serbestçe sürüklenip kenarlara yapışır, tek dokunuşla kompakt kenar hapına (`~54pt`) daraltılabilir ve Dev A'nın Yüzer/Sabit Kalem Kutusu (`CustomPenCase`) veya `T-042` Yüzen Zamanlayıcı Hapı ile **asla üst üste binmeyecek** şekilde güvenli kenar boşluklarına kenetlenir.
+  - **`SegmentedSeekBar` + Yer İmi Sıçrama İşaretçileri (`SegmentedSeekBarView.swift`):** Zaman çizelgesi 15 dakikalık (`900 s`) kayıt segmenti sınırlarını (`segmentBoundariesSec`) ve birleştirilmiş klipleri görsel çentiklerle yansıtır; normalize `waveformPeaks` genlik zarfını, **sesli yer imi sıçrama işaretçilerini (`AudioBookmarkMarker`)**, `0.5x – 3.0x` oynatma hızı seçicisini (`0.5x, 0.75x, 1.0x, 1.25x, 1.5x, 1.75x, 2.0x, 2.5x, 3.0x`) ve ±5s/±10s sarma denetimlerini barındırır.
+  - Oynatma sırasında `CADisplayLink` (60/120 Hz) `SegmentedSeekBar`'ı ve `InkPoint.timeOffset` tabanlı vuruş ilerleme imlecini sürer; kullanıcı dalga formundan, yer imi işaretçisinden veya doğrudan herhangi bir el yazısı vuruşuna dokunarak ilgili saniyeye atlayabilir.
   - Opsiyonel hafif ses seviyelendirme (**WebRTC `GainController2` / AGC2**, yalnızca dijital kazanç + yumuşak sınırlayıcı; gereksiz AEC3/NS yığını bağlanmaz!).
   - `LiveActivityExtension`: `StopRecordingIntent` (`openAppWhenRun = false`), **`43200 s` (12 saat)** zaman aralığı kıskacı ve Pomodoro/Zamanlayıcı için donanım-zamanlı sıfır-CPU `SystemClock` (`Text(timerInterval:...)`).
 - **Bağımlılıklar:** `T-024` (`.lnote` `audio/<track_ulid>_000.opus` parça deposu), `T-025` (`StrokePoint.dt_micros: u32` kümülatif toplamı = `timeOffset` + `StrokeOpKind::Add.audio_offset_ms`), `T-036` (`AudioSessionArbiter` sesli oda dışlaması).
@@ -39,7 +41,8 @@ apple/InkForgeApp/AudioAI/Recording/
 ├── AudioSegmentStitcher.swift          # Parçaları birleştirme (AVMutableComposition / Opus mux) + son parça kurtarma
 ├── AudioLevelingDSP.swift              # Opsiyonel hafif AGC2 (GainController2) + vDSP dalga formu zarfı
 ├── AudioStrokePlaybackEngine.swift     # CADisplayLink 60/120 Hz seeker, 0.5x..3.0x hız, reachedWhilePlaying hesabı
-├── AudioPlayerOverlayView.swift        # Yüzen oynatıcı, dalga formu scrubbing, ±5s/±10s, hız seçici
+├── AudioPlayerOverlayView.swift        # Liquid Glass Yüzen Ses Kapsülü (sürüklenebilir/daraltılabilir kenar hapı, >= 44x44pt HIG)
+├── SegmentedSeekBarView.swift          # 900s segment bölmeli zaman çizelgesi, dalga formu zarfı & yer imi sıçrama işaretçileri
 └── LiveActivityCoordinator.swift       # Ana uygulama <-> ActivityKit durum köprüsü
 
 apple/Extensions/LiveActivityExtension/
@@ -140,14 +143,29 @@ public struct RecordingLabel: Codable, Sendable {
     public let codec: AudioCodec // .aacM4a | .opusOgg
 }
 
+public struct AudioBookmarkMarker: Codable, Hashable, Sendable, Identifiable {
+    public let id: String                     // ULID
+    public let offsetSec: Double              // [0.0, durationSec] sıçrama saniyesi
+    public let label: String                  // Örn: "Önemli Teorem" veya sayfa/vuruş etiketi
+    public let linkedPageId: String?
+}
+
 public struct AudioTrackMeta: Codable, Sendable {
     public let audioId: String
     public let chunkSha256: String
     public let startedAtEpochMs: Int64
     public let durationSec: Double
+    public let segmentBoundariesSec: [Double] // 900.0s (15 dk) parça sınırları — SegmentedSeekBar çentikleri için
+    public let bookmarks: [AudioBookmarkMarker] // SegmentedSeekBar üzerindeki tek dokunuş yer imi pinleri
     public let displayName: String
     public let waveformPeaks: [UInt8] // 256-512 normalize genlik örneği (anlık scrubbing çizimi için)
     public let transcriptRef: String?
+}
+
+public enum AudioCapsuleCollapseState: String, Codable, Sendable {
+    case expandedCapsule   // ~360x54pt Liquid Glass oynatıcı + SegmentedSeekBar + hız + yer imi
+    case compactEdgePill   // ~54pt kenara yapışık minimal hap (canlı dalga/süre göstergeli)
+    case dockedInSidebar   // Sol/Sağ yeniden boyutlandırılabilir Ses/Transkript yan paneline kenetli
 }
 
 public struct PlaybackSyncCursor: Sendable {
@@ -177,6 +195,10 @@ public struct PlaybackSyncCursor: Sendable {
    - Desteklenen hızlar: `0.5x, 0.75x, 1.0x, 1.25x, 1.5x, 1.75x, 2.0x, 2.5x, 3.0x` (perde korumalı *time-stretching*).
 3. **Opsiyonel Hafif AGC2 Ses Seviyelendirme:**
    - Mono 10 ms çerçeveler (`160` örnek @ `16 kHz` veya `480` örnek @ `48 kHz`), yalnızca `GainController2` (sabit dijital kazanç + adaptif konuşma seviyesi + yumuşak kırpılma sınırlayıcı; hedef `-16 dBFS`, tavan `-1 dBFS`). Kullanıcı ayarlardan açıp kapatabilir (müzik dersi kayıtları için kapatılabilir!).
+4. **Yüzen Ses Kapsülü & `SegmentedSeekBar` Ergonomisi ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §6):**
+   - `AudioPlayerOverlayView`, `.ultraThinMaterial` / Liquid Glass yüzeyi üzerinde tüm etkileşimli kontrollerde (`Oynat/Duraklat`, `±10s`, `0.5x–3.0x Hız`, `Yer İmi Ekle`, `Daralt`) **`≥ 44×44pt`** dokunma alanı (`contentShape(Rectangle())`) sunar.
+   - `SegmentedSeekBarView`, her `900 s` segment sınırını ince dikey boşluklarla ayırır ve `AudioBookmarkMarker` pinlerini etkileşimli sıçrama noktaları olarak çizer; sürükleme sırasında parmak/kalem altında anlık zaman önizleme balonu ve hafif haptik geri bildirim üretir.
+   - Kenara sürüklenip bırakıldığında (`compactEdgePill` veya `expandedCapsule`), tuval güvenli alan koordinatörü üzerinden Yüzer/Sabit Kalem Kutusu (`CustomPenCase`) ve `StudyClockPillView` ile çakışmayacak kenar ofsetine yumuşak yay animasyonuyla oturur.
 
 ```mermaid
 sequenceDiagram
@@ -209,6 +231,7 @@ sequenceDiagram
   2. `orphan_recovery_restores_unclosed_recording_after_crash`: `label.json` + 2 segment bırakılıp servis yeniden başlatıldığında kaydın hedef `noteId`'ye otomatik eklendiğini; 31 günlük sahipsiz kaydın temizlendiğini doğrula.
   3. `stroke_point_binary_search_seek_accuracy`: `1.000` noktalı vuruşta `t_play_ms` değişiminde aktif nokta indeksinin `< 5 ms` hata payıyla ve `< 0.1 ms` CPU maliyetinde hesaplandığını doğrula.
   4. `live_activity_clamps_to_43200_seconds`: `RecordingActivityAttributes.ContentState.clampedTimerRange` üst sınırının kesin `startedAt + 43200 s` olduğunu ve `StopRecordingIntent.openAppWhenRun == false` olduğunu doğrula.
+  5. `segmented_seekbar_boundaries_and_bookmark_jump`: 42 dakikalık (`2520 s`) kayıtta `segmentBoundariesSec == [900.0, 1800.0]` üretildiğini, `AudioBookmarkMarker` dokunuşunun oynatıcıyı ve `PlaybackSyncCursor`'u tam hedef saniyeye taşıdığını doğrula.
 - **Kabul Kriteri:** Kesinti/çökmede `%0` ses kaybı; 120 Hz oynatmada `CADisplayLink` bütçesi `< 1.0 ms`; `ClockLiveActivity` saniyede `0` arka plan uyanması.
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
@@ -362,22 +385,23 @@ public protocol AsrBackend: Sendable {
 - **Kabul Kriteri:** iOS temel pakette ASR model ağırlığı = **`0 B`**; AI özet görünümünde `WebView` sayısı = **`0`**; 60 sn üzeri canlı transkripsiyon kesintisiz.
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
-- **YAPMA:** `libsherpa-onnx-jni.so` ile `libsherpa-onnx-c-api.so`'yu birlikte bağlayıp çekirdeği iki kez paketleme (Freenotes'ta ~5 MB gereksiz şişme) veya kullanılmayan 7 TTS motorunu derleme.
+- **YAPMA:** İki ayrı statik ONNX çalışma zamanı kütüphanesini birlikte bağlayıp çekirdeği iki kez paketleme (~5 MB gereksiz şişme) veya kullanılmayan TTS motorlarını derleme.
 - **YAPMA:** Akıllı Özet ekranı için `WKWebView` açıp 50–80 MB RAM harcama — yerel SwiftUI Markdown + `SelectionContainer` kullan.
 - **YAPMA:** AI-Enhanced transkript üretildiğinde `raw_text`'i silme — kullanıcı daima ham orijinal döküme geri dönebilmelidir.
 
 ---
 
-## `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı Tanıma (OCR) ve Tam Metin SQLite `FTS5` Araması
+## `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı Tanıma (OCR), El Yazısı Güzelleştirme Paneli ve Tam Metin SQLite `FTS5` Araması
 
 ### (1) Görev Özeti & Kapsam
-- **Amaç:** Paket boyutuna **0 B nöral ağırlık** ekleyerek iPadOS'ta yüksek doğruluklu el yazısı tanıma, kementten `"Metne Dönüştür"` (*Convert to Text*) ve tüm defterler arası `< 30 ms` tam metin el yazısı araması sunmak.
+- **Amaç:** Paket boyutuna **0 B nöral ağırlık** ekleyerek iPadOS'ta yüksek doğruluklu el yazısı tanıma, kement 5-birincil aksiyon çubuğundan `"AI / Convert to Text"` (*Metne Dönüştür*), [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 4 ile uyumlu yerinde (**in-place `~300pt` kart**) **El Yazısı Güzelleştirme Paneli (`HandwritingBeautificationPopover`)** ve tüm defterler arası `< 30 ms` tam metin el yazısı araması sunmak.
 - **Hibrit Mimari:**
   1. **Birincil Vektör Motoru (iOS 27+ / desteklenen OS):** Apple `PencilKit.PKStrokeRecognizer` (actor-izole, vuruş noktalarının geometrik mesafe aralığıyla seyreltilmesi + `PKStroke.id <-> InkStroke.id` birebir vuruş eşleme haritası; `macos-15` / Xcode 16–26 SDK'larında derleme kırılmasını önlemek için `if #available(iOS 27.0, *)` + `#if compiler(...)` / SDK derleme koruması ZORUNLUDUR).
   2. **Evrensel Raster Yedek Motoru (iOS 17+):** Apple `Vision.VNRecognizeTextRequest` (desteklenmeyen dillerde otomatik İngilizce yedekli + normalize dikdörtgen kutudan `rstar` R-Tree vuruş eşleme).
-  3. **Saf Rust Geometrik Satır/Blok Segmenter (`crates/ink-ocr-prep/`):** Freenotes'un geometrik düzen çözümleme ilkelerinden temiz-oda esinlenilmiş; `[-30°, +30°]` projeksiyon histogramı vadi kesimi, `created_at_ms` zamansal yazım sırası koruması, üst üste CJK/Hangul tek karakter birleştirme ve **dil-duyarlı diyakritik baş boşluğu** profilleri (**Türkçe `1.08f`**, Portekizce `1.07f`, Almanca/İspanyolca `1.05f`, İtalyanca `1.03f`, İngilizce `1.00f` — gelecek Android/çapraz platform OCR ve akıllı satır seçimi/kement hizalama için doğrudan kullanılır!).
-  4. **Arka Plan `ocrDirty` Kuyruğu & SQLite `FTS5` İndeksleyici:** Değişen sayfalar (`drawing_revision` arttığında `ocr_dirty = 1`) düşük öncelikli arka plan iş parçacığında tanınıp `T-027` `meta.sqlite` içindeki `ocr_fts5` sanal tablosuna ve vuruş/kutu koordinat tablosuna yazılır.
-- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite` `ocr_fts5` tablosu), `T-011` (`rstar` vuruş sınır kutuları).
+  3. **Saf Rust Geometrik Satır/Blok Segmenter & Hizalama Motoru (`crates/ink-ocr-prep/`):** %100 özgün temiz-oda geometrik düzen çözümleyici; `[-30°, +30°]` projeksiyon histogramı vadi kesimi, `created_at_ms` zamansal yazım sırası koruması, üst üste CJK/Hangul tek karakter birleştirme ve **dil-duyarlı diyakritik baş boşluğu** profilleri (**Türkçe `1.08f`**, Portekizce `1.07f`, Almanca/İspanyolca `1.05f`, İtalyanca `1.03f`, İngilizce `1.00f` — hem çapraz platform OCR hem de El Yazısı Güzelleştirme satır hizalama/düzenlilik motoru tarafından doğrudan kullanılır!).
+  4. **Birleşik `~300pt` El Yazısı Güzelleştirme Paneli (`HandwritingBeautificationPopover.swift`):** [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 4'teki ortak `~300pt` Liquid Glass popover kart kabuğunu (`Reset | El Yazısı Güzelleştirme | Bitti`, üst üste modal pencere yığmadan yerinde geçiş, tüm kontrollerde **`≥ 44×44pt`** dokunma alanı) kullanır; kartın üstünde **canlı etkileşimli önizleme (`BeautificationPreviewCanvas`)**, satır içi aktif/pasif anahtar (`isEnabled`), **düzenlilik / satır hizalama kuvveti kaydırıcısı (`neatnessStrength: 0.0..1.0` + 5 kademeli `Zayıf ↔ Standart ↔ Güçlü` çentik + `±` ince adım butonları)** ve `Dynamic Bold` (orijinal kalem kalınlık dinamiklerini koruma) anahtarı sunar. Uygulanan düzeltme yıkıcı değildir; `T-026` `UndoEngine` üzerinde tek adımda geri alınabilir vektör dönüşümü olarak kaydedilir.
+  5. **Arka Plan `ocrDirty` Kuyruğu & SQLite `FTS5` İndeksleyici:** Değişen sayfalar (`drawing_revision` arttığında `ocr_dirty = 1`) düşük öncelikli arka plan iş parçacığında tanınıp `T-027` `meta.sqlite` içindeki `ocr_fts5` sanal tablosuna ve vuruş/kutu koordinat tablosuna yazılır.
+- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite` `ocr_fts5` tablosu & `LassoFilterMask`), `T-011` (`rstar` vuruş sınır kutuları).
 
 ### (2) Kesin Dosya & Modül Haritası
 > **Workspace Notu:** `crates/ink-ocr-prep/` bağımsız bir crate olarak `Cargo.toml` workspace üyelerine eklenir ve `crates/ink-study/` tarafından `pub use ink_ocr_prep as ocr_prep;` şeklinde yeniden ihraç edilir (`TASKBOARD.md` `T-039` modül haritasıyla %100 uyumlu).
@@ -385,7 +409,7 @@ public protocol AsrBackend: Sendable {
 crates/ink-ocr-prep/              # T-039 başlangıcında root Cargo.toml workspace'ine eklenir (saf Rust, 0 harici ağırlık)
 ├── Cargo.toml                    # serde, smallvec
 └── src/
-    ├── lib.rs                    # segment_handwriting_lines(strokes, lang_code) -> Vec<SegmentedLine>
+    ├── lib.rs                    # segment_handwriting_lines(strokes, lang_code) & compute_beautification_offsets(...)
     ├── profiles.rs               # 12+ dil profili JSON/statik tablo (tr-TR: 1.08f, en-US: 1.00f, CJK, RTL/Arabic)
     ├── histogram.rs              # Yatay/dikey projeksiyon histogramı, near-zero vadi kesimi, bant atama
     ├── skew.rs                   # [-30°, +30°] açı taraması, %78 nokta dağılım doğrulaması, temporal guard
@@ -395,11 +419,12 @@ crates/ink-storage/src/
 └── ocr_index.rs                  # ocr_dirty kuyruk sorguları, ocr_fts5 upsert, FTS5 MATCH + snippet + bounds arama
 
 apple/InkForgeApp/AudioAI/OCR/
-├── HandwritingOcrCoordinator.swift   # Dual-engine router (.appleVector vs .visionRaster) + dual-budget LRU
-├── AppleVectorStrokeEngine.swift     # actor: iOS 27+ PKStrokeRecognizer (#available + SDK derleme korumalı) + mesafe seyreltme + idMap
-├── VisionRasterOcrEngine.swift       # actor: VNRecognizeTextRequest (accurate/fast) + boundingBox -> stroke eşleme
-├── BackgroundOcrQueue.swift          # Boşta/düşük-öncelikli ocrDirty işçisi + bellek baskısı duraklatma
-└── ConvertToTextSheet.swift          # Kement/AI Pen çift kaynaklı (.handwriting + .screenshot) metne çevirme UI
+├── HandwritingOcrCoordinator.swift       # Dual-engine router (.appleVector vs .visionRaster) + dual-budget LRU
+├── AppleVectorStrokeEngine.swift         # actor: iOS 27+ PKStrokeRecognizer (#available + SDK derleme korumalı) + mesafe seyreltme + idMap
+├── VisionRasterOcrEngine.swift           # actor: VNRecognizeTextRequest (accurate/fast) + boundingBox -> stroke eşleme
+├── BackgroundOcrQueue.swift              # Boşta/düşük-öncelikli ocrDirty işçisi + bellek baskısı duraklatma
+├── HandwritingBeautificationPopover.swift# Ortak ~300pt Liquid Glass kart: canlı önizleme, neatnessStrength slider + ±, Dynamic Bold, toggle
+└── ConvertToTextSheet.swift              # Kement 5-Birincil Eylem Çubuğu ("AI / Convert to Text") çift kaynaklı (.handwriting + .screenshot) UI
 ```
 
 ### (3) Tam Rust/Swift/SQL Veri Yapıları & API Sözleşmeleri
@@ -503,8 +528,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts5 USING fts5(
    - `BackgroundOcrQueue` kullanıcı çizimi durduktan **`2.5 s`** sonra (`OCR_IDLE_DEBOUNCE_MS = 2_500`) düşük öncelikli (`TaskPriority.utility`) arka plan görevinde yalnızca kirli sayfaları işler; aktif dokunuş başladığında anında duraklatılır (240 Hz mürekkep yoluna `0 ms` müdahale!).
    - Vektör yolunda (`AppleVectorStrokeEngine`), ham 240 Hz noktalar **`spacing = 2.0 pt`** geometrik mesafeyle seyreltilir (`%60–75` daha az nokta -> çok daha hızlı tanıma!), bellek koruması için çift bütçeli LRU (`pageLimit = 24`, `pointLimit = 120_000`) uygulanır.
    - Sistem düşük bellek uyarısı (`didReceiveMemoryWarning`) gelirse önbellek anında boşaltılır ve kuyruk uyku moduna alınır.
-3. **Kement `"Convert to Text"` Çift Kaynak Akışı:**
-   - Seçili dikdörtgende el yazısı vuruşları varsa vektör/satır OCR çalıştırılır; altında PDF/görsel varsa paralel olarak `VNRecognizeTextRequest` ekran görüntüsü metni çıkarılır; kullanıcıya tek panelde `Kopyala`, `Metin Kutusu Ekle` veya `AI'ya Gönder` sunulur.
+3. **Kement 5-Birincil Eylem Çubuğu (`"AI / Convert to Text"`) & `~300pt` El Yazısı Güzelleştirme Paneli Akışı ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §4):**
+   - Dev A'nın kement bağlamsal çubuğu (`Color`, `Duplicate`, `Delete`, `Cut/Copy`, **`AI / Convert to Text`**, artı `•••`) [CONTRACTS.md](../CONTRACTS.md) Bölüm 8'deki `LassoFilterMask` süzgecini (`Handwriting`, `Highlighter`, `Images`, `TextBoxes`, `MaskingTapes`) uygular. Kullanıcı **`AI / Convert to Text`** düğmesine dokunduğunda seçili bölgede el yazısı vuruşları varsa vektör/satır OCR, altında PDF/görsel varsa paralel `VNRecognizeTextRequest` çalıştırılır; tek panelde `Kopyala`, `Metin Kutusu Ekle` veya `AI Asistanına Gönder` (`T-040`) sunulur.
+   - `HandwritingBeautificationPopover`, diğer 10 araç popup'ı ile aynı `~300pt` Liquid Glass kart mimarisini paylaşır: üstte canlı `BeautificationPreviewCanvas`, altında gerçek zamanlı güzelleştirme anahtarı, 5 kademeli `neatnessStrength` kaydırıcısı (`±` ince ayar butonları, `≥ 44×44pt` hedef), `Dynamic Bold` anahtarı ve dil seçici yer alır; alt görünümler yeni modal yığmadan aynı kart içinde açılır.
 
 ### (5) TDD Test Planı & Kabul Kriterleri
 - **Test Komutları:**
@@ -519,23 +545,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts5 USING fts5(
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** APK/IPA içine 30+ MB Google ML Kit veya TFLite/ONNX OCR ağırlığı gömme (iPadOS'ta Apple `PKStrokeRecognizer` + `Vision` zaten OS içinde `0 B` maliyetle mevcut!).
-- **YAPMA:** El yazısı aramasını yalnızca bellek içi önbellekte (CollaNote `NoteHandwritingTextIndexCache` gibi) tutup uygulama kapanınca kaybetme — mutlaka SQLite `FTS5`'e kalıcı yaz ki **tüm defterler arası anlık arama** çalışsın.
+- **YAPMA:** El yazısı aramasını yalnızca geçici bellek içi önbellekte tutup uygulama kapanınca kaybetme — mutlaka SQLite `FTS5`'e kalıcı yaz ki **tüm defterler arası anlık arama** çalışsın.
 - **YAPMA:** `ocrDirty` işçisini kullanıcı kalemle çizim yaparken ana iş parçacığında veya yüksek öncelikle koşturma.
 
 ---
 
-## `T-040` — Sıfır-Ağırlıklı 4 Katmanlı AI Asistanı ve `AI Pen` Merkezi
+## `T-040` — Sıfır-Ağırlıklı 4 Katmanlı AI Asistanı ve Kement `AI / Convert to Text` Merkezi
 
 ### (1) Görev Özeti & Kapsam
-- **Amaç:** Uygulama paketine **tek bir bayt dahi nöral ağırlık eklemeden (`0 B`)** tuval üzerindeki tek bir birleşik **`AI Pen`** kement aracıyla ve yan panel/modal sohbetle çalışan 4 katmanlı yapay zekâ asistanı inşa etmek:
+- **Amaç:** Uygulama paketine **tek bir bayt dahi nöral ağırlık eklemeden (`0 B`)** [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 4'teki **Kement 5-Birincil + `•••` Bağlamsal Eylem Çubuğunun `AI / Convert to Text` giriş noktasıyla** ve yeniden boyutlandırılabilir Sol/Sağ yan panel ↔ modal sohbetle çalışan 4 katmanlı yapay zekâ asistanı inşa etmek:
   - **Katman 1 (Cihaz İçi OS LLM — `0 B`):** Zayıf bağlı (`LC_LOAD_WEAK_DYLIB`) Apple **`FoundationModels`** (`SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)` + `@Generable` yapısal çıktı + cihaz-içi RAG için **`SearchMyNotesTool`** [`T-027`/`T-039` `FTS5` sorgulayan `FoundationModels.Tool`!] + 4.096-token bağlam sıkıştırma).
   - **Katman 2 (BYOK / Bulut LLM — İnce SSE İstemcisi):** Kullanıcının kendi API anahtarı (OpenAI / Gemini / Anthropic / OpenRouter — Keychain saklı) veya opsiyonel bulut ağ geçidiyle akışlı (*streaming SSE*) sohbet, yerel Markdown + **canlı KaTeX/LaTeX formül işleme**!
   - **Katman 3 & 4 (Cihaz İçi OS Medya & Dil):** Apple **`ImagePlayground`** (`ImageCreator` + `ImagePlaygroundViewController`) ile çıkartma/illüstrasyon üretimi + Apple **`Translation.framework`** (iOS 26+ `TranslationSession` + iOS 18+ gizli `1×1 pt` `.translationTask` köprüsü + `NaturalLanguage` çevrimdışı dil algılama).
-- **Çözülen Kritik Kusurlar:**
-  - Freenotes'un binary içine sabit kodladığı kırılgan `*HidePrompt` dizeleri yerine **sürümlemeli konfigürasyon istem kayıt defteri (`ai_prompt_registry.json`)** kullanılır.
-  - Hem Freenotes'un hem CollaNote'un AI sohbetinde eksik olan **canlı satır içi ve blok LaTeX/KaTeX formül oluşturma** doğrudan yerel sohbet balonlarına eklenir.
-  - 1.560 tiplik dev 3. parti OpenAI SDK şişmesi yerine ~400 satırlık yalın `URLSession` SSE istemcisi kullanılır.
-- **Bağımlılıklar:** `T-031` (inline KaTeX/LaTeX oluşturucu), `T-039` (`Convert to Text` OCR köprüsü), `T-041` (`Solve Math` CAS köprüsü).
+- **Mimari & UX Tasarım İlkeleri:**
+  - İkili dosya içine sabit kodlanan kırılgan gizli istem dizeleri yerine **sürümlemeli konfigürasyon istem kayıt defteri (`ai_prompt_registry.json`)** kullanılır.
+  - Kement seçiminde 12 öğeli kalabalık yatay kaydırma şeridi yerine Apple-native **5 Birincil Aksiyon (`Color`, `Duplicate`, `Delete`, `Cut/Copy`, `AI / Convert to Text`) + `•••`** düzeni kullanılır; **`AI / Convert to Text`** seçildiğinde `AIPenCoordinator` seçili `LassoFilterMask` nesnelerini (`Handwriting`, `Images`, `TextBoxes` + alt PDF bölgesi) değerlendirip `Explain`, `Summarize`, `Quiz`, `Convert to Text`, `Solve Math`, `Generate Sticker` ve `Beautify Handwriting` eylemlerini `≥ 44×44pt` dokunma hedefleriyle sunar.
+  - Canlı satır içi ve blok LaTeX/KaTeX formül oluşturma doğrudan yerel Liquid Glass sohbet balonlarına eklenir; ~400 satırlık yalın `URLSession` SSE istemcisiyle sıfır ağır 3. parti SDK şişmesi korunur.
+- **Bağımlılıklar:** `T-031` (inline KaTeX/LaTeX oluşturucu), `T-039` (`Convert to Text` OCR & Güzelleştirme köprüsü), `T-041` (`Solve Math` CAS köprüsü).
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -696,8 +722,8 @@ public enum AiPenCommand: String, CaseIterable, Sendable {
 - **Kabul Kriteri:** `0 B` gömülü nöral ağırlık; Tier 2 SSE istemci kodu `< 600` satır (sıfır 1.560-tiplik SDK şişmesi); canlı LaTeX formül desteği `100%` çalışır.
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
-- **YAPMA:** Paket içine CoreML/ONNX/GGUF ağırlığı gömme veya ana iş parçacığında ML modeli yükleme (CollaNote'un 1,5–8 s donma tuzağı).
-- **YAPMA:** Sistem istemlerini (`*HidePrompt`) kaynak koda/strings dosyasına gömüp LaTeX çakışması yüzünden Markdown'ı yasaklama!
+- **YAPMA:** Paket içine CoreML/ONNX/GGUF ağırlığı gömme veya ana iş parçacığında ML modeli yükleme (1,5–8 s ana iş parçacığı donması yaratır).
+- **YAPMA:** Sistem istemlerini kaynak koda/strings dosyasına gömüp LaTeX çakışması yüzünden Markdown'ı yasaklama!
 - **YAPMA:** BYOK API anahtarlarını `UserDefaults` veya düz JSON'da saklama — yalnızca iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) kullan.
 
 ---
@@ -705,7 +731,7 @@ public enum AiPenCommand: String, CaseIterable, Sendable {
 ## `T-041` — İsteğe Bağlı (On-Demand) Çevrimdışı Sembolik Matematik CAS ve Bilimsel Hesap Makinesi
 
 ### (1) Görev Özeti & Kapsam
-- **Amaç:** Freenotes'un tamamen eksik bıraktığı matematik/CAS yeteneğini sunarken, CollaNote'un her kullanıcıya zorla yüklediği **44,28 MB CPython 3.13 + SymPy şişmesini tamamen ortadan kaldırmak**.
+- **Amaç:** Zengin çevrimdışı sembolik matematik/CAS yeteneği sunarken, geleneksel eğitim uygulamalarında her kullanıcıya zorla yüklenen **~44 MB CPython + SymPy paket şişmesini tamamen ortadan kaldırmak**.
 - **İki Katmanlı Temiz Mimari:**
   1. **Çekirdek Paket (`~2,5 MB` veya on-demand web varlığı + `< 250 KB` saf Rust CAS):**
      - **Saf Rust Sembolik Matematik Çekirdeği (`crates/ink-math-cas/`):** Sıfır başlatma gecikmesi (`< 1 ms`, Python boot beklemesi yok!). LaTeX alt kümesi ayrıştırıcı + katı parantez normalleştirici (`\frac12 -> \frac{1}{2}`, `\sqrt5x -> \sqrt{5}x`), kesin kesirli/rasyonel aritmetik (`BigRational`), devirli ondalık biçimlendirici (`8/3 -> 2.(6)`), cebirsel sadeleştirme, sembolik türev (`d/dx`), 1./2./3. derece adım adım polinom denklem çözücü, **gerçek tanım kümesi yalancı kök süzgeci** (`log(x<=0)` ve çift dereceli kök `< 0` elemesi), karmaşık kök ayrımı, açı birimi (Derece/Radyan) sezgiseli ve bilimsel birim dönüştürücü!
@@ -837,11 +863,11 @@ pub struct CasResponse {
 - **Amaç:** `inkforge-notes`'u yalnızca bir çizim aracı değil, rakipsiz bir **öğrenci çalışma işletim sistemi** haline getiren 6 bütünleşik çalışma modülünü saf Rust çekirdek (`crates/ink-study/`) + ince SwiftUI katmanıyla teslim etmek:
   1. **5 Durumlu FSRS-5 Aralıklı Tekrar Bilgi Kartları (*Spaced-Repetition Flashcards*):** `.lnote` sayfalarına gömülü (ön/arka yüz el yazısı + metin + LaTeX + ses kaydı), bilimsel **FSRS-5** algoritmasıyla çalışan ve 3B yay fiziğiyle çevrilen bilgi kartları.
   2. **Çift Yönlü Anki `.apkg` İçe/Dışa Aktarıcısı:** Standart Anki `.apkg` (ZIP + SQLite `collection.anki2`/`anki21` + `media`) destelerini **10 alan içeriği tipini** (`Text`, `Image`, `Audio`, `Video`, `MathJaxInline`, `MathJaxBlock`, `MathJaxChemistry \ce{}`, `Latex`, `LatexEquation`, `LatexMathEnv`) koruyarak `.lnote` destesine çevirir VE InkForge destelerini geri `.apkg` olarak dışa aktarır!
-  3. **6 Aşamalı Hibrit Ses + Metin Feynman Aktif Hatırlama Modu:** Freenotes'un yalnızca mikrofonla çalışan (kütüphanede/sessiz ortamda kullanılamayan!) Feynman sınırlamasını çözerek **Aşama 5 etkileşim döngüsünde hem Ses hem Klavye/El Yazısı Metin** girişini destekler; kullanıcının açık notundan bağlam alarak 0–100 rubrik puanı ve kavram eksikleri özeti üretir.
-  4. **Çalışma Pomodoro Saati & Oturum Günlüğü:** `25/5/15` ön ayarları + özel `Timer`/`Stopwatch`, monotonik `ContinuousClock`/`SystemClock` (sıfır sapma), `T-037` `ClockLiveActivity` entegrasyonu ve `meta.sqlite` haftalık çalışma istatistikleri.
-  5. **Çapraz Belge & Bölge Köprüleri (`pageID + relativeRect`) + Geri Dönüş Yığını + Backlinks:** Sayfa sırası değişse bile asla kırılmayan UUID tabanlı iç köprüler, 20 derinlikli `Geri Dön` hapı (*return pill*), otomatik `Backlinks` (*Bu sayfaya bağlantı veren notlar*) ve dış URL güvenlik onayı.
+  3. **6 Aşamalı Hibrit Ses + Metin Feynman Aktif Hatırlama Modu:** Yalnızca mikrofonla sınırlı kalıp kütüphanede/sessiz ortamda kullanılamayan aktif hatırlama akışlarının aksine, **Aşama 5 etkileşim döngüsünde hem Ses hem Klavye/El Yazısı Metin** girişini birinci sınıf destekler; kullanıcının açık notundan bağlam alarak 0–100 rubrik puanı ve kavram eksikleri özeti üretir.
+  4. **Yüzen Pomodoro / Kronometre Hapı (`StudyClockPillView`) & Oturum Günlüğü ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §6):** Yarı saydam Liquid Glass sürüklenebilir kompakt hap (`~48–52pt`, `tabular-nums`, tüm dokunma hedefleri **`≥ 44×44pt`**); tuval kenarlarına yapışırken Yüzer/Sabit Kalem Kutusu (`CustomPenCase`) veya `T-037` Yüzen Ses Kapsülü ile **çakışmayacak** şekilde güvenli kenar yuvasına yerleşir, dokunulduğunda tam ekran modal açmadan **yerinde genişleyerek (`expand-on-tap`)** `25/5/15` ön ayarlarını ve `Timer`/`Stopwatch` kontrollerini sunar; monotonik `ContinuousClock`/`SystemClock` (sıfır sapma), `T-037` `ClockLiveActivity` ve `meta.sqlite` haftalık çalışma istatistikleriyle tam entegredir.
+  5. **Çapraz Belge & Bölge Köprüleri (`pageID + relativeRect`) + `LinkBreadcrumb` Geri Dönüş Yığını + Backlinks:** Sayfa sırası değişse bile asla kırılmayan UUID tabanlı iç köprüler, Dev A (`İmran`)'ın `PageIndicator` HUD bileşeni tarafından doğrudan tüketilen 20 derinlikli **`LinkBreadcrumb`** geri dönüş durumu (`↩ Geri Dön`), otomatik `Backlinks` (*Bu sayfaya bağlantı veren notlar*) ve dış URL güvenlik onayı.
   6. **Dijital Planlayıcı Şablonları & Semantik `#Etiket` / Filtreleme Sistemi:** Pazartesi/Pazar varyantlı hiper-bağlantılı planlayıcı desteği + klasörden bağımsız çoklu `#etiket` (`#vize`, `#anatomi`, `#tekrar`) sistemi.
-- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite`), `T-028` (prosedürel şablonlar), `T-032` (köprü korumalı PDF dışa aktarım), `T-037` (`ClockLiveActivity`), `T-038` (ses/STT), `T-040` (Feynman AI değerlendirici).
+- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite`), `T-028` (prosedürel şablonlar), `T-032` (köprü korumalı PDF dışa aktarım), `T-037` (`ClockLiveActivity` & yüzen katman koordinasyonu), `T-038` (ses/STT), `T-040` (Feynman AI değerlendirici).
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -850,10 +876,10 @@ crates/ink-study/
 └── src/
     ├── lib.rs
     ├── fsrs5.rs                # FSRS-5 (19 ağırlık parametresi w[0..19]), 5 durum, 4 değerlendirme, kuyruk seçici
-    ├── anki.rs                 # Çift yönlü Anki .apkg importer & exporter (10 AKFieldContentType + media + LaTeX/MathJax)
+    ├── anki.rs                 # Çift yönlü Anki .apkg importer & exporter (10 AnkiFieldContentType + media + LaTeX/MathJax)
     ├── feynman.rs              # 6 aşamalı Feynman durum makinesi, rubrik puanlayıcı & oturum geçmişi
     ├── pomodoro.rs             # Drift-free monotonik Pomodoro/Timer/Stopwatch durum makinesi + oturum kaydı
-    ├── hyperlinks.rs           # Cross-doc/region HyperlinkAnchor (UUID + relativeRect), 20-deep back-stack, Backlinks
+    ├── hyperlinks.rs           # Cross-doc/region RegionAnchor (UUID + relativeRect), 20-deep LinkBackStack + LinkBreadcrumb, Backlinks
     └── tags.rs                 # Semantik #etiket normalleştirme, çoklu AND/OR filtre sorgusu
 
 apple/InkForgeApp/Study/
@@ -863,10 +889,10 @@ apple/InkForgeApp/Study/
 ├── Feynman/
 │   └── FeynmanSessionView.swift      # 6 aşamalı hibrit Ses + Metin/El Yazısı akışı, dairesel puan halkası, özet maddeleri
 ├── Clock/
-│   └── StudyClockPillView.swift      # 52pt yüzen hap (tabular-nums), 25/5/15 ön ayarlar, çift onaylı iptal, LiveActivity bağlantısı
+│   └── StudyClockPillView.swift      # Liquid Glass sürüklenebilir/çakışmasız yüzen hap (>= 44x44pt, expand-on-tap 25/5/15, LiveActivity)
 ├── Links/
 │   ├── HyperlinkEditorSheet.swift    # İç bağlantı (not + küçük resimli sayfa + bölge seçimi) / Dış URL + Backlinks paneli
-│   └── LinkReturnPillView.swift      # Köprü atlaması sonrası tek dokunuşlu geri dönüş kapsülü
+│   └── LinkReturnPillView.swift      # Dev A PageIndicator HUD ile paylaşılan LinkBreadcrumb geri dönüş kapsülü (>= 44x44pt)
 └── TagsAndPlanners/
     ├── TagFilterBarView.swift        # Çoklu #etiket yönetimi ve renkli filtre çipleri
     └── DigitalPlannerPickerView.swift# Pazartesi/Pazar başlangıçlı planlayıcı şablon varyant seçici
@@ -1031,8 +1057,23 @@ pub enum HyperlinkTarget {
 
 pub const MAX_LINK_RETURN_STACK: usize = 20;
 
+/// Dev A (İmran)'nın sağ üst PageIndicator HUD bileşeni (T-021/T-023) tarafından doğrudan tüketilen geri dönüş izi
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkBreadcrumb {
+    pub origin: RegionAnchor,
+    pub source_doc_title: String,
+    pub source_page_number: u32, // 1-tabanlı görüntüleme sayfa numarası (örn. "↩ Ders 3 · s.12")
+    pub stack_depth: u8,         // 1..=20
+}
+
 pub struct LinkBackStack {
-    entries: std::collections::VecDeque<RegionAnchor>,
+    entries: std::collections::VecDeque<LinkBreadcrumb>,
+}
+
+impl LinkBackStack {
+    pub fn push(&mut self, crumb: LinkBreadcrumb);
+    pub fn pop(&mut self) -> Option<LinkBreadcrumb>;
+    pub fn peek(&self) -> Option<&LinkBreadcrumb>;
 }
 ```
 
@@ -1098,9 +1139,10 @@ stateDiagram-v2
     SummaryReport --> [*]: "Eksik kavramları tek tıkla FSRS Kartlarına ekle"
 ```
 
-4. **Çapraz Belge Köprüleri & Kırık Bağlantı Koruması (`hyperlinks.rs`):**
+4. **Çapraz Belge Köprüleri, `LinkBreadcrumb` & Çakışmasız Yüzen Sayaç Hapı ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §6):**
    - Hedef not veya sayfa silinmişse bağlantı çökmez; kullanıcıya *"Hedef sayfa silindi veya taşındı"* uyarısıyla bağlantıyı düzenleme/silme seçeneği sunar.
-   - İç bağlantıya tıklandığında mevcut `(doc_id, page_id, visible_relative_rect)` `LinkBackStack`'e (maks. `20`) itilir ve tuvalin sol üstünde 1 dokunuşluk `Geri Dön` hapı görünür.
+   - İç bağlantıya veya PDF içi köprüye tıklandığında mevcut görünüm konumu `LinkBreadcrumb` olarak `LinkBackStack`'e (maks. `20`) itilir; Dev A'nın sağ üst `PageIndicator` HUD bileşeni `peek()` değerini okuyarak `< 3/24 >` göstergesinin hemen yanında **`≥ 44×44pt`** dokunma hedefli 1 dokunuşluk `↩ Geri Dön` kapsülünü (`LinkReturnPillView`) gösterir (4 yönlü Split Screen ve `Reading in Duplicate` pencerelerinde her bölme kendi bağımsız `LinkBackStack` yığınına sahiptir!).
+   - `StudyClockPillView`, yarı saydam Liquid Glass kapsül olarak tuval köşelerine sürüklenebilir; kenetleme mantığı Dev A'nın Yüzer/Sabit Kalem Kutusunun (`CustomPenCase`) ve `T-037` Yüzen Ses Kapsülünün aktif kenarlarını sorgulayarak otomatik güvenli ofset uygular (sıfır üst üste binme). Hapa dokunulduğunda tam ekran modal açmadan yerinde genişleyerek (`expand-on-tap`) `25/5/15` Pomodoro, `Timer` ve `Stopwatch` denetimlerini açar.
    - Dış URL bağlantılarında (`http://`, `https://`, özel şemalar) her zaman güvenlik onay diyaloğu gösterilir; `javascript:` / `file:` gibi tehlikeli şemalar kesin olarak engellenir.
 
 ### (5) TDD Test Planı & Kabul Kriterleri
@@ -1118,6 +1160,7 @@ stateDiagram-v2
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** Bilgi kartı zamanlamasını rastgele 4-havuz kuyruğuyla bırakma — bilimsel FSRS-5 hem çok daha yüksek hatırlama oranı sağlar hem de saf Rust'ta `< 250` satırdır.
-- **YAPMA:** Feynman modunu yalnızca mikrofona kilitleme (Freenotes'un kütüphane kısıtı) — metin ve el yazısı girişi birinci sınıf vatandaş olmalıdır.
-- **YAPMA:** İç bağlantılarda sayısal `pageIndex` saklayıp sayfa eklenince tüm dijital planlayıcı bağlantılarını kaydırma — daima sabit `page_id` (ULID) + `relative_rect` kullan.
+- **YAPMA:** Feynman modunu yalnızca mikrofona kilitleme — sessiz kütüphane kullanımı için metin ve el yazısı girişi birinci sınıf vatandaş olmalıdır.
+- **YAPMA:** İç bağlantılarda sayısal `pageIndex` saklayıp sayfa eklenince tüm dijital planlayıcı bağlantılarını kaydırma — daima sabit `page_id` (ULID) + `relative_rect` ve `LinkBreadcrumb` kullan.
+- **YAPMA:** `StudyClockPillView` kapsülünü Yüzer/Sabit Kalem Kutusu veya Yüzen Ses Kapsülü üzerine çakışacak biçimde sabitleme ya da `< 44×44pt` dokunma hedefi bırakma.
 - **YAPMA:** Dış bağlantılarda `javascript:`, `file:`, `tel:` gibi şemaları kullanıcı onayı olmadan çalıştırma.

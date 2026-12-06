@@ -4,7 +4,7 @@
 >
 > **Temiz Oda (Clean-Room) İlkesi:** Tüm fırça denklemleri, deterministik LCG saçılım formülü, 0-ms PCA/en-küçük-kareler şekil ve karalama algılayıcıları, `i_overlay` + `rstar` vektör silgi motoru ve Windows `egui` tezgâhı sıfırdan saf Rust olarak tasarlanmıştır. Harici ikililerden birebir kod veya varlık kopyalanmaz; yalnızca genel matematiksel ve mimari dersler sentezlenir.
 >
-> **Ön Koşul:** Bu belirtimdeki tüm görevler `T-001`..`T-005` (`crates/ink-contracts` ve `crates/ink-math`) tipleri üzerine inşa edilir.
+> **Ön Koşul & Çapraz Referanslar:** Bu belirtimdeki tüm görevler `T-001`..`T-005` (`crates/ink-contracts` ve `crates/ink-math`) tipleri üzerine inşa edilir. Tüm fırça bayrakları, parametre aralıkları ve UI palet/kalem kutusu eşlemeleri kanonik [`09_ui_ux_design_system.md`](./09_ui_ux_design_system.md) ve [`CONTRACTS.md`](../CONTRACTS.md) (`BrushConfigC::flags` bit 3..12 + Bölüm 8 Soğuk Yol UI Sözleşmeleri) ile bit-birebir uyumludur.
 
 ---
 
@@ -39,19 +39,20 @@ flowchart TD
 ## `T-007`: Birleşik Fırça Motoru (`crates/ink-brushes/`)
 
 ### 1. Görev Özeti & Kapsam
-- **Ne Yapılıyor:** Freenotes'un 8 temel yazı fırçası (Dolma/Akış, Tükenmez, Teknik/Alt Çizgi, Yassı Kaligrafi, Instanced Kurşun Kalem, Fosforlu, Lazer) ile CollaNote'un 57 fırça mimarisinin en güçlü parçalarını (Suluboya/Yumuşak Fırça, 5 rotasyon modu, `RandomAnglePool`, Apple Pencil Pro `rollAngle`) **tek bir veri-güdümlü (data-driven) Rust fırça motorunda** birleştirmek:
-  1. **Dolma / Akış Kalemi (`Fountain` / `Flow`):** `T-003` dinamik genişlik + başlangıç büyüme uzunluğu (`begin_grow_length_pt`) + gövde yumuşaklığı + hazır profiller (`Calm` / `Medium` / `Expressive`).
-  2. **Tükenmez Kalem (`Ballpoint`):** Sabit genişlik (basınçtan bağımsız), düz/noktalı/kesikli çizgi stilleri.
-  3. **Teknik / Alt Çizgi Kalemi (`TechnicalUnderline`):** Yatay eksen kilidi (`horizontal_lock`) + **5 parametrik desen**: `Single`, `Dashed`, `Wave`, `ZigZag`, `Double` (`special_a`, `special_b` oran parametreleri).
+- **Ne Yapılıyor:** Freenotes-esinli 8+ temel yazı fırçası (Dolma/Akış, Tükenmez, Teknik/Alt Çizgi, Instanced Kurşun Kalem, Fosforlu, Lazer) ile CollaNote'un 57 fırça mimarisinin en güçlü parçalarını (İtalik Kaligrafi, Suluboya/Yumuşak Fırça, 5 rotasyon modu, `RandomAnglePool`, Apple Pencil Pro `rollAngle`) **tek bir veri-güdümlü (data-driven) Rust fırça motorunda** birleştirmek ve [`09_ui_ux_design_system.md`](./09_ui_ux_design_system.md) içindeki her kalem popup'ına kesin geometri/render semantiği sağlamak:
+  1. **Dolma / Akış Kalemi (`Fountain` / `Flow`):** Yüksek çözünürlüklü kalınlık haritalaması (UI sürgüsü `10..3000` → logaritmik `0.2..60.0 pt` — 20× hassasiyet) + `T-003` dinamik genişlik + **bipolar uç keskinliği (`tip_sharpness: -100..+100`)** (`nib_thin_ratio`, `min_width_mul`, `max_width_mul` üzerine eşlenir) + başlangıç büyüme uzunluğu (`begin_grow_length_pt`) + basınç (`0..100`) + el yazısı tahmini (`handwriting_prediction`) + Apple Pencil Pro `rollAngle` gerçek zamanlı uç döndürme + popup içi `BrushPreviewCanvas` canlı vuruş önizleme kancası (`render_preview_stroke`).
+  2. **Tükenmez Kalem (`Ballpoint`):** Sabit genişlik (basınçtan bağımsız), `Solid` / `Dotted` / `Dashed` çizgi desenleri (`BrushConfigC::flags` `LINE_PATTERN` bitleri `0/1/2`) + `handwriting_prediction`.
+  3. **Teknik / Alt Çizgi Kalemi (`TechnicalUnderline`):** Yatay eksen kilidi (`HORIZONTAL_LOCK`, `BrushConfigC::flags` bit 11) + **5 parametrik desen** (`Single`, `Dashed`, `Wave`, `ZigZag`, `Double` — `LINE_PATTERN` bitleri `0/2/3/4/5`) + **2 parametrik kontrol (`pattern_spacing`, `pattern_amplitude` — 7 bağlamsal UI etiketiyle eşli)**.
   4. **İtalik Kaligrafi Kalemi (`ItalicCalligraphy`):** `NibRule::BroadEdge` + `nib_angle_deg` + `nib_contrast` (`nib_thin_ratio`) + Apple Pencil Pro `rollAngle` canlı uç döndürme.
-  5. **Grafit Kurşun Kalem (`GraphitePencil`):** `altitude_rad` eğim-gölgeleme (kalem yattıkça genişleyen, yumuşayan grafit gölgeleme) + **deterministik 3-turlu Numerical Recipes LCG konumsal saçılımı** (`a = 3877, c = 29573, m = 139968`) + donanım örneklemeli `StampInstance` (32 B) yay-uzunluğu damga üreticisi!
-  6. **Fosforlu Kalem (`Highlighter`):** Kendi üzerine binen yarı saydam çizgide alfa birikmesini yok eden **çift-doku `NO_BUILDUP` bayrağı** (`texBase + texActiveStroke`, `T-015` ile sözleşmeli) + düz çizgi hizalama kilidi (`straight_line_snap`) + 4 harmanlama modu (`Auto` / `Normal` / `Multiply` / `Screen`).
-  7. **Dokulu Suluboya / Yumuşak Fırça (`Watercolor` / `SoftBrush`):** Ön-üretilmiş deterministik **`RandomAnglePool`**, **5 rotasyon modu** (`Fixed` / `Random` / `Ahead` / `Period` / `Fluid`), `cell_opacity`, `point_rate` (damga adım oranı), kuvvete bağlı opaklık (`opacity_from_force`).
+  5. **Grafit Kurşun Kalem (`GraphitePencil`):** `altitude_rad` eğim-gölgeleme (kalem yattıkça genişleyen ve opaklığı yumuşayan grafit gölgeleme eğrisi) + **deterministik 3-turlu Numerical Recipes LCG konumsal saçılımı** (`a = 3877, c = 29573, m = 139968`) + donanım örneklemeli `StampInstance` (32 B) yay-uzunluğu damga üreticisi.
+  6. **Fosforlu Kalem (`Highlighter`):** Kendi üzerine binen yarı saydam çizgide alfa birikmesini yok eden **çift-doku `NO_BUILDUP` bayrağı** (`texBase + texActiveStroke`, `T-015` ile sözleşmeli) + `Draw in Straight Line` düz çizgi kilidi (`STRAIGHT_SNAP`, bit 0) + `Solid`/`Dotted`/`Dashed` (`LINE_PATTERN`) + **4 harmanlama modu (`Auto` / `Normal` / `Multiply` / `Screen`)** (`HIGHLIGHTER_BLEND`, `BrushConfigC::flags` bit 3..4).
+  7. **Dokulu Suluboya / Yumuşak Fırça (`Watercolor` / `SoftBrush`):** Ön-üretilmiş deterministik **`RandomAnglePool`**, **5 rotasyon modu** (`Fixed` / `Random` / `Ahead` / `Period` / `Fluid`), `cell_opacity`, `stamp_spacing_ratio` (damga adım oranı), kuvvete bağlı opaklık (`opacity_from_force`).
   8. **Kesikli / Noktalı Kalem (`Dashed` / `Dotted`):** Yay-uzunluğu faz akümülatörü (köşelerde kaymayan, eşit aralıklı tire/nokta).
-  9. **Geçici Lazer İşaretçi (`LaserPointer`):** `NoTail` (parlak çekirdek + dış hale nokta) ve `Tail` (`duration_ms` zaman penceresinde kaybolan sönümlü iz) — **belgeye ve Undo yığınına asla yazılmaz (`ephemeral = true`)!**
+  9. **Geçici Lazer İşaretçi (`LaserPointer`):** `Dot` (`NoTail`) vs `Tail` (`LASER_TAIL`, `BrushConfigC::flags` bit 10) modu + yapılandırılabilir sönümlenme süresi (**`0.5 s – 5.0 s`** / `500..5000 ms`) — **belgeye ve Undo yığınına asla yazılmaz (`ephemeral = true`)!**
+  10. **Küresel `Stability` + `Streamline` + 5 Kaligrafi/His Ön Ayarı:** Kalem kutusundaki tüm yazı kalemlerine küresel uygulanan `Stability` (`0..100`, önerilen varsayılan `1`) ve `Streamline` (`0..100`) parametreleri + 5 hazır his ön ayarı (`CalligraphyClassic`, `CalligraphyExpressive`, `SoftRounded`, `CreamyFlow`, `FineNib`), doğrudan `ink-math` yumuşatma parametrelerine (`CleanOptions` / `WidthOptions`) eşlenir.
 - **Hangi Mimari Dersten Doğdu:**
-  - *Freenotes dersi:* `libclipper2.so::genPositionalScatter` 3-turlu LCG formülü (`3877`, `29573`, `139968`) sayesinde grafit dokusu yakınlaştırma değişse veya iPad/Android arasında taşınsa bile **0 kareler arası titreme (zero temporal shimmering)** ile özdeş çizilir; Teknik Alt Çizgi Kalemi'nin 5 parametrik stili (`Wave`/`ZigZag`/`Double`) PDF çalışma ergonomisini zirveye taşır.
-  - *CollaNote dersi:* `Brush` (`altitudeSensitivity`, `velocitySensitivity`, `changeOpacityWithForce`, `cellOpacity`, `pointRate`, `Rotation` 5 modu, `RandomAnglePool`), `LaserBrush` (çekirdek+hale) ve fosforlu kalemlerin opak kalemlerden ayrı katmanda (`NO_BUILDUP` / `Multiply`) birleştirilmesi.
+  - *Freenotes UX + geometri dersi:* 3-turlu LCG saçılım formülü (`3877`, `29573`, `139968`) sayesinde grafit dokusu yakınlaştırma değişse veya iPad/Android arasında taşınsa bile **0 kareler arası titreme (zero temporal shimmering)** ile özdeş çizilir; Dolma kalemdeki `-100..+100` bipolar uç keskinliği ile `10..3000` yüksek çözünürlüklü sürgü, Fosforlu'daki 4 karışım modu ve Teknik Alt Çizgi Kalemi'nin 5 parametrik stili (`Wave`/`ZigZag`/`Double`) PDF ve ders notu ergonomisini zirveye taşır.
+  - *CollaNote dersi:* `Brush` (`altitudeSensitivity`, `velocitySensitivity`, `changeOpacityWithForce`, `cellOpacity`, `pointRate`, 5 rotasyon modu, `RandomAnglePool`), `LaserBrush` (çekirdek+hale) ve fosforlu kalemlerin opak kalemlerden ayrı katmanda (`NO_BUILDUP` / `Multiply`) birleştirilmesi.
 
 ### 2. Kesin Dosya & Modül Haritası
 
@@ -140,32 +141,66 @@ pub enum StampRotationMode {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnderlinePattern {
-    Single,
-    Dashed,
-    Wave,
-    ZigZag,
-    Double,
+    Single = 0, // LINE_PATTERN = 0 (Solid/Single)
+    Dotted = 1, // LINE_PATTERN = 1 (Ballpoint / Highlighter noktalı)
+    Dashed = 2, // LINE_PATTERN = 2
+    Wave   = 3, // LINE_PATTERN = 3
+    ZigZag = 4, // LINE_PATTERN = 4
+    Double = 5, // LINE_PATTERN = 5
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HighlighterBlendMode {
-    Automatic, // Açık sayfada Multiply, koyu sayfada Screen
-    Normal,
-    Multiply,
-    Screen,
+    Automatic = 0, // Açık sayfada Multiply, koyu sayfada Screen (HIGHLIGHTER_BLEND = 0)
+    Normal    = 1, // HIGHLIGHTER_BLEND = 1
+    Multiply  = 2, // HIGHLIGHTER_BLEND = 2
+    Screen    = 3, // HIGHLIGHTER_BLEND = 3
+}
+
+/// Dolma / Akış kalemi için 5 hazır kaligrafi & his ön ayarı (ink-math + width parametrelerine eşlenir).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BrushFeelPreset {
+    CalligraphyClassic,     // Dengeli ince-kalın kontrastı (tip_sharpness=+35, streamline=0.25)
+    CalligraphyExpressive,  // Yüksek dinamik uç kontrastı (tip_sharpness=+70, streamline=0.15)
+    SoftRounded,            // Yuvarlak/yumuşak el yazısı (tip_sharpness=-40, streamline=0.35)
+    CreamyFlow,             // Akışkan yoğun mürekkep (tip_sharpness=0, streamline=0.50)
+    FineNib,                // Keskin ince not ucu (tip_sharpness=+55, streamline=0.20)
+}
+
+/// BrushConfigC::flags (docs/CONTRACTS.md) bit 3..12 genişletilmiş bayrak maskeleri.
+pub mod c_flags {
+    pub const STRAIGHT_SNAP: u32         = 1 << 0;
+    pub const NON_BUILDUP: u32           = 1 << 1;
+    pub const PRESSURE_CONE_85_75: u32   = 1 << 2;
+    pub const HIGHLIGHTER_BLEND_MASK: u32 = 0b11 << 3;      // bits 3..4 (0=Auto,1=Normal,2=Multiply,3=Screen)
+    pub const HIGHLIGHTER_BLEND_SHIFT: u32 = 3;
+    pub const LINE_PATTERN_MASK: u32     = 0b111 << 5;     // bits 5..7 (0=Solid/Single..5=Double)
+    pub const LINE_PATTERN_SHIFT: u32    = 5;
+    pub const TAPE_MODE_MASK: u32        = 0b11 << 8;      // bits 8..9 (0=Freehand,1=Line,2=Rect)
+    pub const TAPE_MODE_SHIFT: u32       = 8;
+    pub const LASER_TAIL: u32            = 1 << 10;        // bit 10 (0=Dot, 1=Tail)
+    pub const HORIZONTAL_LOCK: u32       = 1 << 11;        // bit 11 (Technical horizontal lock)
+    pub const AUTO_DESELECT_HINT: u32    = 1 << 12;        // bit 12 (UI auto-deselect ipucu)
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BrushDescriptor {
     pub kind: BrushKind,
     pub capabilities: BrushCapabilities,
-    pub base_width_pt: f32,          // 0.2 .. 60.0 pt (logaritmik UI sürgüsü)
+    pub base_width_pt: f32,          // 0.2 .. 60.0 pt (Fountain UI 10..3000 logaritmik eşleme)
     pub color_rgba8: u32,
     pub opacity: f32,                // [0.05, 1.0]
     pub width_source: WidthSource,
     pub nib_rule: NibRule,
     pub nib_angle_deg: f32,
     pub nib_thin_ratio: f32,
+    /// Bipolar uç keskinliği [-100, +100] -> min_width_mul / max_width_mul / nib_thin_ratio.
+    pub tip_sharpness: i8,
+    pub pressure_sensitivity: f32,   // [0.0, 1.0] (UI 0..100)
+    pub handwriting_prediction: bool,
+    /// Kalem kutusundaki tüm yazı kalemlerine uygulanan küresel stabilite [0..100] + akışkanlık [0..100].
+    pub stability_level: u8,
+    pub streamline: f32,             // [0.0, 1.0]
     // Flow Pen parametreleri
     pub begin_grow_length_pt: f32,
     pub body_smoothness: f32,
@@ -176,16 +211,16 @@ pub struct BrushDescriptor {
     pub opacity_from_force: bool,
     pub rotation_mode: StampRotationMode,
     pub texture_atlas_id: u16,
-    // Highlighter & Technical parametreleri
+    // Highlighter & Technical / Ballpoint parametreleri
     pub highlighter_blend: HighlighterBlendMode,
     pub straight_line_snap: bool,
     pub horizontal_lock: bool,
     pub underline_pattern: UnderlinePattern,
-    pub special_a: f32,              // [0.0, 1.0] Genlik veya tire uzunluğu oranı
-    pub special_b: f32,              // [0.0, 1.0] Çeyrek-periyot veya boşluk oranı
+    pub pattern_amplitude: f32,      // [0.0, 1.0] (Genlik veya tire uzunluğu oranı)
+    pub pattern_spacing: f32,        // [0.0, 1.0] (Çeyrek-periyot veya boşluk oranı)
     // Laser parametreleri
     pub laser_has_tail: bool,
-    pub laser_duration_ms: u32,      // 200 .. 3000 ms (vars: 850 ms)
+    pub laser_duration_ms: u32,      // 500 .. 5000 ms (0.5s - 5.0s; vars: 850 ms)
 }
 
 pub enum BrushRenderOutput<'a> {
@@ -238,14 +273,22 @@ Yay-uzunluğu adım $k$, hareket teğet açısı $\theta_k = \operatorname{atan2
 5. `Fluid { angular_damping }` $\Rightarrow \psi_k = \text{lerp\_angle}(\psi_{k-1},\; \theta_k,\; 1 - \text{angular\_damping})$
 - `Watercolor` daima `NO_BUILDUP = true` bayrağı taşır; böylece tek vuruş içinde üst üste binen damgalar kirli koyu lekeler yapmaz, yalnızca ayrı vuruşlar arasında doğal pigment katmanlaşması oluşur.
 
-#### D. Teknik Alt Çizgi Kalemi 5 Deseni (`pattern_brushes.rs`)
-- `horizontal_lock == true` iken tüm noktaların $y$ koordinatı başlangıç $y_0$ değerine (veya son 120 ms'lik ortalama yatay eksene) kilitlenir.
-- Yay uzunluğu $s \ge 0$, birim normal $\hat{N}(s)$, kalınlık $W = \text{base\_width\_pt}$ için:
-  - `Single`: Doğrudan merkez eğri.
-  - `Dashed`: Tire uzunluğu $L_{\text{on}} = W \cdot (1.5 + 8.0\,\text{special\_a})$, boşluk $L_{\text{off}} = W \cdot (1.0 + 6.0\,\text{special\_b})$; faz $p = s \bmod (L_{\text{on}} + L_{\text{off}}) < L_{\text{on}}$ iken çiz.
-  - `Wave`: Genlik $A = W \cdot (0.6 + 3.0\,\text{special\_a})$, çeyrek-periyot $Q = W \cdot (1.0 + 4.0\,\text{special\_b})$, ofset $P'(s) = P(s) + A \sin\!\left(\frac{\pi s}{2 Q}\right) \hat{N}(s)$.
-  - `ZigZag`: Aynı $A, Q$ ile üçgen dalga $T(u) = \frac{2}{\pi}\arcsin(\sin u)$: $P'(s) = P(s) + A \cdot T\!\left(\frac{\pi s}{2 Q}\right)\hat{N}(s)$.
-  - `Double`: Yarı aralık $H = W \cdot (0.8 + 2.5\,\text{special\_a})$ ile iki paralel şerit: $P(s) + H\hat{N}(s)$ ve $P(s) - H\hat{N}(s)$.
+#### D. Teknik Alt Çizgi Kalemi 5 Deseni (`pattern_brushes.rs`) & Bipolar Dolma Uç Eşlemesi
+- **Bipolar Dolma Uç Keskinliği (`tip_sharpness: -100..+100`) ve Küresel `Stability` (`0..100`):**
+  - Normalize keskinlik $s = \text{clamp}(\text{tip\_sharpness} / 100.0,\; -1.0,\; +1.0)$ için `min_width_mul = clamp(0.40 - 0.25 * s, 0.12, 0.72)`, `max_width_mul = clamp(2.02 + 0.55 * s, 1.35, 2.75)` ve `nib_thin_ratio = clamp(0.60 - 0.30 * s, 0.25, 0.88)` hesaplanır; `BrushPreviewCanvas` (`~250×66 pt` canlı önizleme) bu değerlerle anında örnek S-eğrisi üretir.
+  - UI kalınlık sürgüsü `10..3000` (Dolma) / `1..150` (Tükenmez/Teknik/Lazer) / `1..300` (Fosforlu) logaritmik haritalamayla `0.2..60.0 pt` `base_width_pt` değerine dönüşür.
+  - Küresel `stability_level` (`0..100`) ve `streamline` (`0.0..1.0`), `ink-math` `CleanOptions` (`one_euro_min_cutoff = lerp(2.4, 0.45, stability)`, `fit_window_ms = lerp(20.0, 42.0, stability)`) ve `streamline` parametrelerine bağlanır; `BrushFeelPreset` 5 ön ayarı bu alanları tek tıkla doldurur.
+- **Teknik Alt Çizgi (`horizontal_lock` & `LINE_PATTERN`):**
+  - `horizontal_lock == true` iken (`BrushConfigC::flags` bit 11 `HORIZONTAL_LOCK`) tüm noktaların $y$ koordinatı başlangıç $y_0$ değerine (veya son 120 ms'lik ortalama yatay eksene) kilitlenir.
+  - Yay uzunluğu $s \ge 0$, birim normal $\hat{N}(s)$, kalınlık $W = \text{base\_width\_pt}$ için:
+    - `Single` (`LINE_PATTERN=0`): Doğrudan merkez eğri.
+    - `Dotted` (`LINE_PATTERN=1`, Tükenmez/Fosforlu): Adım $D_{\text{step}} = W \cdot (1.8 + 3.0\,\text{pattern\_spacing})$, dairesel nokta damgaları.
+    - `Dashed` (`LINE_PATTERN=2`): Tire uzunluğu $L_{\text{on}} = W \cdot (1.5 + 8.0\,\text{pattern\_amplitude})$, boşluk $L_{\text{off}} = W \cdot (1.0 + 6.0\,\text{pattern\_spacing})$; faz $p = s \bmod (L_{\text{on}} + L_{\text{off}}) < L_{\text{on}}$ iken çiz.
+    - `Wave` (`LINE_PATTERN=3`): Genlik $A = W \cdot (0.6 + 3.0\,\text{pattern\_amplitude})$, çeyrek-periyot $Q = W \cdot (1.0 + 4.0\,\text{pattern\_spacing})$, ofset $P'(s) = P(s) + A \sin\!\left(\frac{\pi s}{2 Q}\right) \hat{N}(s)$.
+    - `ZigZag` (`LINE_PATTERN=4`): Aynı $A, Q$ ile üçgen dalga $T(u) = \frac{2}{\pi}\arcsin(\sin u)$: $P'(s) = P(s) + A \cdot T\!\left(\frac{\pi s}{2 Q}\right)\hat{N}(s)$.
+    - `Double` (`LINE_PATTERN=5`): Yarı aralık $H = W \cdot (0.8 + 2.5\,\text{pattern\_amplitude})$ ile iki paralel şerit: $P(s) + H\hat{N}(s)$ ve $P(s) - H\hat{N}(s)$.
+- **`BrushConfigC::flags` Çift Yönlü Kodlama (`encode_c_flags` / `decode_c_flags`):**
+  - `HIGHLIGHTER_BLEND` (bit 3..4), `LINE_PATTERN` (bit 5..7), `TAPE_MODE` (bit 8..9), `LASER_TAIL` (bit 10), `HORIZONTAL_LOCK` (bit 11) ve `AUTO_DESELECT_HINT` (bit 12) bit-birebir `docs/CONTRACTS.md` ile uyumludur; yeni C-ABI sürümü gerektirmeden tüm Freenotes-esinli fırça modlarını taşır.
 
 #### E. Geçici Lazer İşaretçi (`laser.rs`)
 - Her örnek `(x, y, t_born)` sabit 512 kapasiteli `FixedRing` içinde saklanır.
@@ -262,7 +305,9 @@ Yay-uzunluğu adım $k$, hareket teğet açısı $\theta_k = \operatorname{atan2
   3. `highlighter_no_buildup_and_straight_snap`: `Highlighter` çıktısında `no_buildup == true` olduğunu; `straight_line_snap == true` iken kıvrımlı 20 noktanın baş-son arası tam düz çizgiye indirgendiğini doğrula.
   4. `underline_all_5_patterns`: `Single`/`Dashed`/`Wave`/`ZigZag`/`Double` modlarının her birinin geçerli sıfır-NaN vertex tamponu ürettiğini, `Double`'ın iki ayrık şerit verdiğini doğrula.
   5. `watercolor_5_rotation_modes`: 5 rotasyon modunun her birinin beklenen açı dağılımını (`Fixed` sabit, `Ahead` teğetle `< 1e-4` fark, `Period` periyodik) ürettiğini doğrula.
-  6. `laser_ttl_decay_and_non_persistent`: `duration_ms = 500` iken `t + 0.6s` anında kuyruğun tamamen boşaldığını (`len == 0`) ve `capabilities.contains(EPHEMERAL_TTL)` olduğunu doğrula.
+  6. `laser_ttl_decay_and_non_persistent`: `duration_ms = 500..5000` iken `t + (duration_ms + 100)ms` anında kuyruğun tamamen boşaldığını (`len == 0`) ve `capabilities.contains(EPHEMERAL_TTL)` olduğunu doğrula.
+  7. `bipolar_tip_sharpness_and_c_flags_roundtrip`: `tip_sharpness = -100, 0, +100` değerlerinin `min_width_mul`/`max_width_mul`/`nib_thin_ratio` sınırlarını bozmadan tekdüze değiştiğini ve `encode_c_flags`/`decode_c_flags` ile tüm bit 3..12 (`HIGHLIGHTER_BLEND`, `LINE_PATTERN`, `TAPE_MODE`, `LASER_TAIL`, `HORIZONTAL_LOCK`, `AUTO_DESELECT_HINT`) alanlarının bit-kesin geri döndüğünü doğrula.
+  8. `ballpoint_patterns_and_horizontal_lock`: `Ballpoint` için `Solid`/`Dotted`/`Dashed` desenlerinin, `TechnicalUnderline` için ise `horizontal_lock = true` iken tüm çıktı noktalarının $y_0$ ekseninde sabitlendiğini doğrula.
 - **Komut:** `cargo test -p ink-brushes`
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
@@ -276,13 +321,12 @@ Yay-uzunluğu adım $k$, hareket teğet açısı $\theta_k = \operatorname{atan2
 
 ### 1. Görev Özeti & Kapsam
 - **Ne Yapılıyor:** Aktif hatırlama (ezber, tıp/hukuk/dil sınav çalışması) için notların veya PDF metinlerinin üzerini kapatan, çalışma sırasında tek dokunuşla açılıp kapanabilen (`hide/reveal`) **Maskeleme Bandı (`MaskingTape`)** nesne ve etkileşim alt sistemini kurmak:
-  - **3 Geometri Modu:** `FreeStroke` (serbest kalın şerit), `StraightStrip` (başlangıç-bitiş ekseninde sabit kalınlıkta düz bant), `RectMask` (köşegen dikdörtgen blok maske).
-  - **3 Görsel Dolgu Modu:** Düz opak renk (`Solid`), prosedürel desen (`Pattern`: çizgili, noktalı, çapraz tarama, dalgalı — 64 adet PNG taşımaya gerek yok!), özel doku (`TextureId`).
-  - **Bant Başına Durum & Güvenlik:** Her bandın benzersiz `TapeId(u64)`, `is_revealed: bool`, R-Tree sınır kutusu (`AABB`) ve kesin `hit_test(point)` fonksiyonu vardır.
-  - **Normal Silgi Koruması:** Standart el yazısı silgisi bantları **asla** silmez; yalnızca `EraseTapes` filtresi aktifken veya uzun-bas -> `Delete Tape` ile silinir.
-  - **Çalışma Modu Toplu Kontrolleri:** `hide_all_tapes()`, `reveal_all_tapes()`, `toggle_tape(id)`, ve PDF dışa aktarım seçeneği `export_include_tape: bool`.
+  - **3 Geometri Modu (`TAPE_MODE`, `BrushConfigC::flags` bit 8..9):** `Freehand` (`0` = serbest kalın şerit), `Line` (`1` = başlangıç-bitiş ekseninde sabit kalınlıkta düz bant), `Rect` (`2` = köşegen dikdörtgen blok maske).
+  - **Prosedürel Desen & Renk Dokuları:** Düz opak renk (`Solid`), prosedürel desen (`DiagonalStripes`, `PolkaDots`, `CrossHatch`, `PaperGrain` — 64 adet PNG taşımaya gerek yok!) ve özel doku slotu (`TextureSlot(u16)`).
+  - **Tekil Dokunuş & Toplu Çalışma API'si:** Her bandın benzersiz `TapeId(u64)`, `is_revealed: bool` (tek dokunuşla aç/kapa), R-Tree sınır kutusu (`AABB`) ve kesin `hit_test(point)` fonksiyonu vardır; ek olarak sayfa genelinde tek dokunuşla **`All Hidden`** (`hide_all_tapes`) / **`All Display`** (`reveal_all_tapes`) çalışma API'si ve PDF dışa aktarım seçeneği (`export_include_tape: bool`) sunulur.
+  - **Normal Silgi Koruması:** Standart el yazısı silgisi bantları **asla** silmez; yalnızca `EraseTapes` (`erase_masking_tapes`) filtresi aktifken veya tuvalde uzun-bas -> `Delete Tape` ile silinir.
 - **Hangi Mimari Dersten Doğdu:**
-  - *Freenotes dersi:* `TapeDrawingTypeView` (`Draw`/`Straight Line`/`Rectangle`), normal silgi koruması (`tapeUsageTipDetail`), `All Hidden`/`All Display` ve `exportIncludeTape`. Freenotes'un 64 PNG (`256/1024/_dark`) paketleme yükünü prosedürel desen parametreleriyle ortadan kaldırıyoruz.
+  - *Saha dersi:* Üç geometrik bant çizim modu (`Freehand`/`Line`/`Rect`), normal silginin bantları yanlışlıkla silmemesi, toplu `All Hidden`/`All Display` çalışma anahtarı ve dışa aktarımda bant görünürlüğü seçeneği (`export_include_tape`). Paket boyutunu şişiren çoklu PNG bant varlıkları yerine prosedürel vektör desen parametreleri kullanılır.
   - *CollaNote dersi:* `coverTape` aracının normal vuruşlardan ayrı `coveredByTape` / overlay mantığıyla izole edilmesi.
 
 ### 2. Kesin Dosya & Modül Haritası
@@ -300,9 +344,9 @@ pub struct TapeId(pub u64);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TapeDrawMode {
-    FreeStroke,
-    StraightStrip,
-    RectMask,
+    Freehand = 0, // BrushConfigC::flags TAPE_MODE = 0
+    Line     = 1, // BrushConfigC::flags TAPE_MODE = 1
+    Rect     = 2, // BrushConfigC::flags TAPE_MODE = 2
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -312,6 +356,7 @@ pub enum TapePatternKind {
     PolkaDots,
     CrossHatch,
     PaperGrain,
+    TextureSlot(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -344,6 +389,8 @@ impl TapeStudyController {
     /// En üstteki (son eklenen) eşleşen bandı döndürür (dokunma payı hit_slop_pt = 6.0 / zoom).
     pub fn hit_test(&self, page_pt: [f32; 2], hit_slop_pt: f32) -> Option<TapeId>;
     pub fn toggle_reveal(&mut self, id: TapeId) -> Option<bool>;
+    pub fn hide_all_tapes(&mut self);
+    pub fn reveal_all_tapes(&mut self);
     pub fn set_all_revealed(&mut self, revealed: bool);
     pub fn aabb_of(tape: &MaskingTapeEntity) -> ([f32; 2], [f32; 2]);
     /// GPU çizimi için bant kapalı poligonunu üçgenler (is_revealed -> alpha = 0.15).
@@ -371,7 +418,7 @@ impl TapeStudyController {
   1. `hit_test_all_3_geometries`: `FreeRibbon`, `StraightStrip` (45° eğik) ve `Rect` için iç, kenar-slop ve dış noktalarda kesin `Some(id)` / `None` doğrulaması.
   2. `z_order_topmost_wins`: Üst üste binen 2 bantta dokunmanın son eklenen bandı çevirdiğini doğrula.
   3. `bulk_hide_and_reveal_and_export_flag`: `set_all_revealed(true)` / `false` ile 50 bandın tek seferde değiştiğini doğrula.
-  4. `normal_eraser_ignores_tape_contract`: `T-011` entegrasyonunda `EraserFilter::HandwritingOnly` iken bantların silinmediğini, `EraserFilter::TapesOnly` iken silindiğini doğrula.
+  4. `normal_eraser_ignores_tape_contract`: `T-011` entegrasyonunda `EraserContentFilter { erase_highlighter_only: false, erase_masking_tapes: false }` iken bantların silinmediğini, `erase_masking_tapes: true` iken silindiğini doğrula.
 - **Komut:** `cargo test -p ink-brushes tape`
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
@@ -535,7 +582,7 @@ pub fn rebuild_shape_from_anchor(shape: &RecognizedShape, anchor_id: u8, new_pos
   - **El Yazısı `m`/`w`/`e`/`8` Sıfır Yanlış Pozitif (Zero False Positives) Garantisi:** Hızlı bitişik el yazısındaki harfler asla karalama sanılıp silinmez!
 - **Hangi Mimari Dersten Doğdu:**
   - *CollaNote dersi:* İki eski CoreML karalama modeli 1.5–8 sn donma yarattığı için tamamen atılıp 5 alanlı saf geometrik `ScribbleShape` (`alongOneLine`, `reach`, `turns >= 5`, `passesOverInk >= 0.75`, `countedEveryPass`) ile değiştirilmiştir (`fn 0x1008db6f4`, sabitler `5.0`, `0.75`, `0.5`, `0.4`).
-  - *Freenotes dersi:* `scribbleTipContent` gereği yalnızca Dolma, Tükenmez ve Kurşun kalem vuruşları karalamayı tetikler ve hedef alır (Fosforlu kalem ve Maskeleme Bandı korunur).
+  - *Saha dersi:* Yalnızca yazı kalemleri (Dolma, Tükenmez ve Kurşun kalem) karalama-sil hareketini tetikler ve hedef alır; Fosforlu kalem ve Maskeleme Bandı yanlışlıkla silinmeye karşı korunur.
 
 ### 2. Kesin Dosya & Modül Haritası
 
@@ -635,10 +682,13 @@ pub fn evaluate_scribble(
 
 ### 1. Görev Özeti & Kapsam
 - **Ne Yapılıyor:** Tüm sayfa nesnelerini milisaniyenin altında sorgulayan **`rstar` R-Tree uzamsal indeksi** ile birlikte hem **Vektör Silgi Motorunu** hem de **Kement (Lasso) Seçimi + Afin Dönüşümü** `crates/ink-eraser/` içinde kurmak:
-  1. **Tam-Vuruş Silgisi (`WholeStroke`):** Silgi kapsülü ile kesişen vuruşları R-Tree'den çekip tek hamlede kaldırır.
-  2. **Hassas Vektör Dilimleme Silgisi (`PrecisionSlice`):** **`i_overlay`** (`OverlayRule::Difference`, `FillRule::NonZero`, `SCALE = 100.0` `i64` sabit nokta hassasiyeti) kullanarak vuruşun kapalı dış poligonundan (`T-005` `build_closed_outline_polygon`) silgi kapsül poligonunu kesin olarak çıkarır; alttaki PDF veya kâğıt şablonuna **hiç dokunmadan** vuruşu temiz, delik-destekli alt-poligonlara (`SlicedPolygonMask`) veya bölünmüş alt-vuruşlara böler! Uzun vuruşlarda performans için **48 noktalı `chunk` bazlı daraltma** uygular.
-  3. **Hedef Filtreleri & Basınca Duyarlı Silgi:** `AllInk`, `HighlighterOnly`, `TapesOnly`; basınca duyarlı yarıçap ($r_{\text{eraser}} = r_{\text{base}} \cdot (0.6 + 0.9 f)$) ve geçici basınç/uzun-basma silgi durumu.
-  4. **Kement (Lasso) Seçimi & Yerinde Afin Dönüşüm:** Serbest poligon (`Freehand` — ray-casting `point-in-polygon` + segment kesişimi) ve dikdörtgen (`Rectangle`), 5 nesne filtresi (`Handwrite`, `Highlighter`, `Text`, `Image`, `Tape`), kısmi vuruş kırpma seçeneği ve Freenotes'un kanıtlanmış **genişlik-korumalı afin dönüşüm matrisi** (`w_new = clamp((w - 2.0) * sx + 2.0, 2.0, 252.0)`).
+  1. **Tam-Vuruş Silgisi (`Stroke` / `WholeStroke`):** Silgi kapsülü ile kesişen vuruşları R-Tree'den çekip tek hamlede kaldırır.
+  2. **Hassas Vektör Dilimleme Silgisi (`Precision` / `PrecisionSlice`):** **`i_overlay`** (`OverlayRule::Difference`, `FillRule::NonZero`, `SCALE = 100.0` `i64` sabit nokta hassasiyeti) kullanarak vuruşun kapalı dış poligonundan (`T-005` `build_closed_outline_polygon`) silgi kapsül poligonunu kesin olarak çıkarır; alttaki PDF veya kâğıt şablonuna **hiç dokunmadan** vuruşu temiz, delik-destekli alt-poligonlara (`SlicedPolygonMask`) veya bölünmüş alt-vuruşlara böler! Uzun vuruşlarda performans için **48 noktalı `chunk` bazlı daraltma** uygular.
+  3. **Kement Alan Silgisi (`Lasso` / `LassoArea`), 2 İçerik Filtresi & Katmanı Temizleme Kancası:**
+     - **2 İçerik Filtresi (`EraserContentFilter`):** `erase_highlighter_only` (yalnızca fosforlu) ve `erase_masking_tapes` (maskeleme bantlarını silmeye izin ver — varsayılan `false`, normal silgi bantları korur). UI tarafında `EraserPreferences` soğuk-yol sözleşmesiyle (`docs/CONTRACTS.md` Bölüm 8) senkronizedir.
+     - **Basınca Duyarlı / Geçici Silgi:** $r_{\text{eraser}} = r_{\text{base}} \cdot (0.6 + 0.9 f)$ + `AUTO_DESELECT_HINT` (bit 12 — tek vuruş bitince önceki kaleme dönüş ipucu).
+     - **Geri Alınabilir `Clear Layer` Kancası (`prepare_clear_layer`):** Seçili `layer_id` üzerindeki tüm vuruş ve/veya bant kimliklerini R*-Tree'den atomik toplayıp `ClearLayerPayload` döndürür; böylece `T-022`/`T-026` Undo yığını tek adımda katmanı temizleyip geri alabilir.
+  4. **Kement (Lasso) Seçimi & Yerinde Afin Dönüşüm:** Serbest poligon (`Freehand` — ray-casting `point-in-polygon` + segment kesişimi) ve dikdörtgen (`Boxed`), **5 nesne filtresi (`LassoFilterMask`: `Handwriting`, `Highlighter`, `Images`, `TextBoxes`, `MaskingTapes`)**, kısmi vuruş kırpma seçeneği ve **genişlik-korumalı afin dönüşüm matrisi** (`w_new = clamp((w - 2.0) * sx + 2.0, 2.0, 252.0)`).
 - **Hangi Mimari Dersten Doğdu:**
   - *Freenotes dersi:* `libclipper2.so`'nun `SCALE = 100.0`, `Difference`, `FillRule::NonZero` sabit-noktalı poligon kırpma kararlılığı, `dejenere Δx²+Δy² <= 1.0` çizgi guard'ı ve `strokePointListApplyingThis` içindeki `2.0..252.0 pt` genişlik kıskacı (agresif küçültmede vuruşların `0 pt` olup kaybolmasını önler).
   - *CollaNote dersi:* Kısmi silgi sonrası tek vuruşun birden çok alt-parçaya (`SplitStrokeResult`) bölünmesi ve 5 filtreli kement seçimi.
@@ -728,16 +778,59 @@ impl PageSpatialIndex {
 // crates/ink-eraser/src/eraser.rs
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EraserMode {
-    WholeStroke,
-    PrecisionSlice,
-    LassoArea,
+    Stroke,    // Tam-vuruş silgisi
+    Precision, // i_overlay OverlayRule::Difference hassas vektör dilimleme
+    Lasso,     // Kement alanı silgisi
+}
+
+/// EraserPreferences soğuk-yol sözleşmesindeki 2 içerik filtresiyle birebir eşleşir.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EraserContentFilter {
+    pub erase_highlighter_only: bool, // true -> yalnızca EntityKind::Highlighter silinir
+    pub erase_masking_tapes: bool,    // false (varsayılan) -> MaskingTape korunur
+}
+
+impl EraserContentFilter {
+    pub fn allows(self, kind: EntityKind) -> bool {
+        if self.erase_highlighter_only {
+            return kind == EntityKind::Highlighter;
+        }
+        match kind {
+            EntityKind::Handwriting | EntityKind::Highlighter => true,
+            EntityKind::Tape => self.erase_masking_tapes,
+            EntityKind::TextFrame | EntityKind::Image => false,
+        }
+    }
+}
+
+/// Undoable "Clear Layer" aksiyonu için R*-Tree'den toplanan atomik geri alma yükü (T-022/T-026).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClearLayerPayload {
+    pub layer_id: u32,
+    pub removed_stroke_ids: Vec<u64>,
+    pub removed_tape_ids: Vec<u64>,
+}
+
+pub fn prepare_clear_layer(
+    index: &mut PageSpatialIndex,
+    layer_id: u32,
+    include_tapes: bool,
+) -> ClearLayerPayload;
+
+/// Kement seçim şekli (Freehand vs Boxed) & 5-türlü LassoFilterMask (CONTRACTS.md Bölüm 8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LassoGeometryMode {
+    Freehand,
+    Boxed,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum EraserFilter {
-    StandardInk,     // El yazısı + Fosforlu (Maskeleme Bandı KORUNUR!)
-    HighlighterOnly, // Yalnızca Fosforlu
-    TapesOnly,       // Yalnızca Maskeleme Bandı
+pub struct LassoFilterMask {
+    pub handwriting: bool,
+    pub highlighter: bool,
+    pub images: bool,
+    pub text_boxes: bool,
+    pub masking_tapes: bool,
 }
 
 /// i_overlay Boole farkı sonucu kalan kapalı vektör şekilleri (dış kontur + olası iç delikler).
@@ -809,7 +902,7 @@ pub fn point_in_polygon_even_odd(pt: [f32; 2], poly: &[[f32; 2]]) -> bool;
   1. `precision_slice_splits_stroke_into_two_clean_islands`: Yatay `[0..100, y=50, w=8]` şeridinin ortasından (`x=50, r=10`) dikey silgi geçirildiğinde `did_intersect == true` ve tam **2 ayrık** geçerli dış poligon döndüğünü, toplam alanın beklentiyle `< 1%` uyuştuğunu doğrula.
   2. `precision_slice_punches_hole_in_wide_stroke`: Kalın `w = 40 pt` şeridin tam ortasına `r = 6 pt` dairesel silgi vurulduğunda `outer` + 1 adet `hole` döndüğünü doğrula.
   3. `rtree_10000_strokes_query_under_100us`: 10.000 vuruşluk yoğun sayfada tek silgi kapsülü R-Tree sorgusunun **`< 100 µs`** sürdüğünü doğrula.
-  4. `highlighter_only_and_tape_only_isolation`: `HighlighterOnly` modunda dolma kalem ve bantların dokunulmadığını; `StandardInk` modunda bantların korunduğunu doğrula.
+  4. `highlighter_only_and_tape_only_isolation`: `erase_highlighter_only: true` modunda dolma kalem ve bantların dokunulmadığını; `erase_masking_tapes: false` iken bantların korunduğunu, `true` iken bantların silindiğini ve `prepare_clear_layer` çıktısının yalnızca hedef `layer_id` nesnelerini topladığını doğrula.
   5. `lasso_affine_width_clamp_and_rotation_roundtrip`: `0.01×` küçültmede genişliğin asla `2.0 pt` altına düşmediğini, `500×` büyütmede `252.0 pt` tavanında kaldığını ve `+90°` ardından `-90°` dönüşün `< 1e-4 pt` hata ile geri döndüğünü doğrula.
 - **Komut:** `cargo test -p ink-eraser --release`
 
@@ -927,7 +1020,7 @@ pub fn append_ribbon_mesh_to_egui(
    - Tek `CanvasCamera` sol ve sağ paneller arasında paylaşılır; sol panelde yakınlaştırma/kaydırma yapıldığında sağ panel birebir piksel-hizalı hareket eder.
    - Kullanıcı sol panelde çizim yaparken aynı `RawTouchSample` akışı eşzamanlı olarak hem `Engine A` hem `Engine B` boru hattına verilir; alt şeritte fark metrikleri (`Δ kept_points`, `Δ mean_us`, `Δ vertices`, `Δ self_intersections`) canlı gösterilir.
 4. **Araçlar Laboratuvarı Entegrasyonu:**
-   - Üst araç çubuğunda `T-007` (tüm 12 fırça), `T-008` (Maskeleme Bandı + tek tıkla Reveal/Hide All), `T-009` (Hold-to-Snap Şekil + çapa sürükleme), `T-010` (Karalayarak Silme canlı teşhis rozeti: `turns`, `ink_hit_ratio`), ve `T-011` (Whole/Precision Silgi + Kement + Döndür/Ölçekle) doğrudan fare ile test edilir.
+   - Üst araç çubuğunda `T-007` (tüm 12+ fırça, bipolar `tip_sharpness`, `HIGHLIGHTER_BLEND`, `LINE_PATTERN`, `HORIZONTAL_LOCK`, `LASER_TAIL` `0.5s–5.0s`, küresel `Stability` + `Streamline` + 5 his ön ayarı), `T-008` (Maskeleme Bandı `TAPE_MODE` + tek tıkla `All Hidden / All Display`), `T-009` (Hold-to-Snap Şekil + çapa sürükleme), `T-010` (Karalayarak Silme canlı teşhis rozeti: `turns`, `ink_hit_ratio`), ve `T-011` (`Stroke`/`Precision`/`Lasso` silgi + `erase_highlighter_only`/`erase_masking_tapes` + `Freehand`/`Boxed` kement + 5'li `LassoFilterMask` + Döndür/Ölçekle) doğrudan fare ile test edilir.
 
 ### 5. TDD Test Planı & Kabul Kriterleri
 - **Birim & Başsız (Headless) Doğrulama Testleri (`crates/ink-sandbox/tests/sandbox_tests.rs`):**

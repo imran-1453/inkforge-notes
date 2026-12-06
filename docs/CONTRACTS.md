@@ -214,6 +214,30 @@ const _: () = assert!(core::mem::size_of::<EraserSplitDescriptorC>() == 48);
 const _: () = assert!(core::mem::align_of::<EraserSplitDescriptorC>() == 8);
 ```
 
+#### `BrushConfigC::flags` (`u32`) Genişletilmiş Bit-Bayrak Tahsisi & Bipolar `tip_sharpness` Eşlemesi
+> **ABI Değişmezi:** `BrushConfigC` bellek yerleşimi (**`48 bytes`**, `align(4)`) ve `brush_blob` v1 (**`49 bytes`**) kesinlikle değişmez. Aşağıdaki `3..15` bit tahsisi yalnızca mevcut `flags: u32` alanının üst ayrılmış bitlerini kullanır (`bits 0..2` aynen korunur):
+
+| Bit Aralığı | Ad | Kodlama / Değerler | Bağlı Görev |
+|---|---|---|---|
+| `bit 0` | `STRAIGHT_SNAP` | `0 = Serbest`, `1 = Düz çizgiye kilitle` *(mevcut)* | `T-007` |
+| `bit 1` | `NON_BUILDUP` | `0 = Standart`, `1 = Çift-doku alfa birikimsiz fosforlu` *(mevcut)* | `T-007`, `T-015` |
+| `bit 2` | `PRESSURE_CONE_85_75` | `0 = Kapalı`, `1 = 85°/75° basınç konisi köşe koruması` *(mevcut)* | `T-003`, `T-007` |
+| `bits 3..4` | `HIGHLIGHTER_BLEND` | `0 = Auto`, `1 = Normal`, `2 = Multiply`, `3 = Screen` | `T-007`, `T-015` |
+| `bits 5..7` | `LINE_PATTERN` | `0 = Solid/Single`, `1 = Dotted`, `2 = Dashed`, `3 = Wave`, `4 = ZigZag`, `5 = Double` (`6..7` ayrılmış) | `T-007` |
+| `bits 8..9` | `TAPE_MODE` | `0 = Freehand`, `1 = Line`, `2 = Rect` (`3` ayrılmış) | `T-008` |
+| `bit 10` | `LASER_TAIL` | `0 = Dot (NoTail)`, `1 = Tail (İzli)` | `T-007` |
+| `bit 11` | `HORIZONTAL_LOCK` | `0 = Serbest eksen`, `1 = Yatay çizgi kilidi` | `T-007` |
+| `bit 12` | `AUTO_DESELECT_HINT` | `0 = Kalıcı seçim`, `1 = Tek vuruş sonrası otomatik önceki kaleme dön ipucu` | `T-011`, `T-020` |
+| `bits 13..15` | `RESERVED_EXT` | Gelecek fırça uzantıları için ayrılmış (`0` zorunlu) | — |
+| `bits 16..31` | `RESERVED_HI` | Ayrılmış (`0` zorunlu) | — |
+
+- **Bipolar `tip_sharpness` (`-100..+100`) → `BrushConfigC` Deterministik Eşlemesi (`T-007` / `T-020`):**
+  Dolma kalem UI kaydırıcısındaki bipolar `tip_sharpness: i8` (`-100..+100`) değeri `s = (tip_sharpness as f32 / 100.0).clamp(-1.0, 1.0)` olarak normalize edilip sıcak-yol struct boyutu değişmeden mevcut 3 alana deterministik olarak yansıtılır:
+  - `nib_thin = (0.60 - 0.35 * s).clamp(0.25, 0.95)` *(pozitif değer daha keskin/ince uç kontrastı, negatif değer daha yumuşak/yuvarlak uç)*
+  - `min_width_mul = (0.40 - 0.20 * s).clamp(0.20, 0.60)`
+  - `max_width_mul = (2.02 + 0.38 * s).clamp(1.64, 2.40)`
+  - `tip_sharpness == 0` (`s = 0.0`) olduğunda tam olarak kanonik varsayılanlara (`nib_thin = 0.60`, `min_width_mul = 0.40`, `max_width_mul = 2.02`) eşitlenir.
+
 ### 2.6. Kanonik Veri Dönüşüm Yardımcıları (`crates/ink-contracts/src/lib.rs`)
 Dev A ↔ Dev B arasında sessiz endianness, renk veya fırça uyuşmazlığını sıfırlayan kilitli yardımcılar:
 - **128-Bit Vuruş Kimliği (`[u8; 16]` ↔ `(stroke_id_lo, stroke_id_hi)`):** Standart RFC 4122 / ULID big-endian ağ bayt sırası: `bytes[0..8]` = `hi.to_be_bytes()`, `bytes[8..16]` = `lo.to_be_bytes()`. Daima `ink_contracts::stroke_id_to_u64_pair` ve `stroke_id_from_u64_pair` kullan.
@@ -752,7 +776,164 @@ pub enum InkCoreError {
 
 ---
 
-## 8. Sözleşme Değişiklik Protokolü (Dev A ↔ Dev B)
+## 8. Soğuk Yol UI/UX, Kalem Kutusu, Araç Çubuğu, Silgi, Palet ve Görünüm Yapılandırma Sözleşmeleri
+
+> **Kapsam & Sahiplik:** Bu bölüm, [`docs/specs/09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) belirtimindeki tüm UI/UX durumlarının **Dev A (İmran — Editör & HUD UI)** ile **Dev B (Süleyman — `meta.sqlite` Kalıcılık & Ayarlar UI)** arasında sıfır uyuşmazlıkla paylaşılması için kanonik **Soğuk Yol JSON / SQLite / UniFFI** şemalarını tanımlar. Bu yapılar **ASLA** 240 Hz sıcak yoldan (`hot_path.rs`) geçirilmez; yalnızca kullanıcı arayüzü yapılandırma değişikliklerinde ve uygulama açılış hidrasyonunda arka plan kuyruğu üzerinden okunur/yazılır.
+
+### 8.1. Araç Çubuğu ve Yerleşim Sözleşmesi (`ToolbarLayoutConfig`)
+
+```rust
+/// Araç çubuğu, kalem kutusu kenetlenme ve yan panel yerleşim yapılandırması (JSON / SQLite / UniFFI).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolbarLayoutConfig {
+    pub schema_version: u16,                     // Varsayılan: 1
+    pub style: String,                           // "floating" | "topSticky"
+    pub pen_case_dock_edge: String,              // "top" | "bottom" | "leading" | "trailing"
+    pub pen_case_collapsed: bool,                // true -> ~54pt yüzer balon
+    pub floating_quick_extension_expanded: bool, // Yüzer modda 3 kalınlık + 5 renk mini uzantısı
+    pub leading_tool_ids: Vec<String>,           // TopSticky sol blok görünür araç kimlikleri
+    pub trailing_tool_ids: Vec<String>,          // TopSticky sağ blok görünür araç kimlikleri
+    pub hidden_tool_ids: Vec<String>,            // ••• menüsüne gizlenen araç kimlikleri
+    pub sidebar_edge: String,                    // "leading" | "trailing" (solak/sağlak uyumu)
+    pub sidebar_width_pt: f32,                   // [240.0, 440.0], varsayılan 300.0
+    pub sidebar_presentation: String,            // "sidebar" | "sheet"
+    pub reading_focus_mode: bool,                // Okuma/Odak modu (yalnızca Exit pill görünür)
+}
+```
+
+### 8.2. Özel Kalem Kutusu ve Slot Sözleşmeleri (`CustomPenCaseConfig` & `PenSlotConfig`)
+
+```rust
+/// Çoklu ön-yapılandırılmış özel kalem kutusu (Custom Pen Case) yapılandırması.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CustomPenCaseConfig {
+    pub schema_version: u16,                     // Varsayılan: 1
+    pub max_slots: u8,                           // Varsayılan: 16 (min 1 yazı kalemi koruması zorunlu)
+    pub active_slot_id: String,                  // Seçili slot UUID/ULID
+    pub previous_writing_slot_id: Option<String>,// Silgi auto_deselect_after_use dönüş hedefi
+    pub global_stability: u8,                    // [0..10], tüm yazı kalemlerine global uygulanır
+    pub slots: Vec<PenSlotConfig>,               // Sıralı slot listesi (drag-and-drop sırası)
+}
+
+/// Kalem kutusundaki tekil bağımsız araç/kalem slotu.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PenSlotConfig {
+    pub slot_id: String,                         // ULID / UUID
+    pub tool_kind: String,                       // "fountain" | "ballpoint" | "pencil" | "highlighter"
+                                                 // | "technical" | "calligraphy" | "watercolor" | "dashed"
+                                                 // | "laser" | "maskingTape" | "eraser" | "lasso" | "ruler"
+    pub display_name: Option<String>,            // İsteğe bağlı özel ad (ör. "0.4mm Kırmızı")
+    pub base_width_pt: f32,                      // [0.1, 64.0]
+    pub quick_thickness_presets_pt: [f32; 3],    // QuickThicknessStrip 3 hızlı ön ayar (İnce/Orta/Kalın)
+    pub opacity: f32,                            // [0.0, 1.0]
+    pub rgba_packed: u32,                        // Kanonik LE premultiplied RGBA8 (0xAA_BB_GG_RR)
+    pub pressure_sensitivity: f32,               // [0.0, 1.0]
+    pub tip_sharpness: i8,                       // [-100, +100] bipolar (Bölüm 2.5 formülüyle BrushConfigC'ye eşlenir)
+    pub streamline: f32,                         // [0.0, 1.0]
+    pub nib_angle_deg: f32,                      // [0.0, 180.0]
+    pub follow_barrel_roll: bool,                // Apple Pencil Pro rollAngle takibi
+    pub prediction_enabled: bool,                // Tahminli çizim önizlemesi
+    pub straight_line_snap: bool,                // Fosforlu düz çizgi kilidi
+    pub highlighter_blend_mode: u8,              // 0=Auto, 1=Normal, 2=Multiply, 3=Screen
+    pub line_pattern: u8,                        // 0=Solid/Single, 1=Dotted, 2=Dashed, 3=Wave, 4=ZigZag, 5=Double
+    pub pattern_spacing: f32,                    // [0.0, 1.0] (Teknik kalem 1. parametrik sürgü)
+    pub pattern_amplitude: f32,                  // [0.0, 1.0] (Teknik kalem 2. parametrik sürgü)
+    pub horizontal_lock: bool,                   // Teknik kalem yatay eksen kilidi
+    pub tape_mode: u8,                           // 0=Freehand, 1=Line, 2=Rect
+    pub tape_texture_id: Option<String>,         // Prosedürel/doku bant kimliği
+    pub laser_tail_enabled: bool,                // false=Dot, true=Tail
+    pub laser_fade_duration_sec: f32,            // [0.5, 5.0]
+    pub active_palette_id: Option<String>,       // Slot bazlı palet geçersiz kılma (None ise tool_kind varsayılanı)
+}
+```
+
+### 8.3. Silgi Tercihleri & Kement Filtre Maskesi (`EraserPreferences` & `LassoFilterMask`)
+
+```rust
+/// 4 kanallı silgi ergonomisi tercihleri.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EraserPreferences {
+    pub schema_version: u16,                     // Varsayılan: 1
+    pub mode: String,                            // "stroke" | "precision" | "lasso"
+    pub radius_pt: f32,                          // [4.0, 120.0]
+    pub auto_deselect_after_use: bool,           // Silme sonrası önceki yazı kalemine otomatik dönüş
+    pub erase_highlighter_only: bool,            // Yalnızca fosforlu vuruşları sil
+    pub erase_masking_tapes: bool,               // Maskeleme bantlarını silmeye izin ver / hedefle
+    pub hold_to_erase_enabled: bool,             // Kanal 3: Uzun basma / basınç geçici silgi
+    pub hold_to_erase_sensitivity: u8,           // [0..100], varsayılan 50
+    pub scribble_to_erase_enabled: bool,         // Kanal 4: 0-ms geometrik ScribbleToErase (T-010)
+    pub pencil_double_tap_action: String,        // "switchEraser" | "switchLastTool" | "showColorPalette" | "none"
+    pub pencil_squeeze_action: String,           // "arcMenu" | "switchEraser" | "switchLastTool" | "undo"
+}
+
+/// Kement (Lasso) seçim modu ve 5 nesne filtresi bit/alan maskesi (T-011 & T-020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LassoFilterMask {
+    pub selection_geometry: u8,                  // 0=Freehand, 1=Boxed
+    pub include_handwriting: bool,               // El yazısı vuruşları
+    pub include_highlighter: bool,               // Fosforlu vuruşları
+    pub include_images: bool,                    // Gömülü görseller / video kareleri
+    pub include_text_boxes: bool,                // Zengin metin / LaTeX kutuları
+    pub include_masking_tapes: bool,             // Maskeleme bantları
+}
+```
+
+### 8.4. Araç Bazlı İzole Renk Paletleri (`ToolPaletteLibrary`)
+
+```rust
+/// Adlandırılmış renk paleti (maksimum 50 swatch / palet; .json içe/dışa aktarılabilir).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NamedColorPalette {
+    pub palette_id: String,                      // ULID / sabit kuratör kimliği
+    pub name: String,                            // Örn. "Klasik Mürekkep", "Pastel Fosforlu"
+    pub is_builtin: bool,
+    pub swatches_rgba_packed: Vec<u32>,          // Kanonik LE premultiplied RGBA8 (max 50 öğe)
+}
+
+/// Araç türüne göre izole aktif palet eşlemesi ve tüm kullanıcı palet kütüphanesi.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolPaletteLibrary {
+    pub schema_version: u16,                     // Varsayılan: 1
+    /// Anahtar: tool_kind ("fountain", "ballpoint", "pencil", "highlighter", "technical", "laser", "maskingTape")
+    /// Değer: aktif NamedColorPalette::palette_id
+    pub active_palette_by_tool: std::collections::BTreeMap<String, String>,
+    pub recent_colors_rgba_packed: Vec<u32>,     // Son kullanılanlar / Undo renk geçmişi (max 16)
+    pub palettes: Vec<NamedColorPalette>,        // Sıralı palet kütüphanesi
+}
+```
+
+### 8.5. Birleşik Görünüm & Göz Koruma Sözleşmesi (`AppearanceEyeCareConfig`)
+
+```rust
+/// Editör içi 1-tık Görünüm & Göz Koruma Popover'ı ve Ayarlar ortak sözleşmesi (T-016 / T-021 / T-028).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppearanceEyeCareConfig {
+    pub schema_version: u16,                     // Varsayılan: 1
+    pub color_scheme: String,                    // "system" | "light" | "dark"
+    pub accent_theme_id: String,                 // "inkBlue" | "forestGreen" | "deepIndigo" | "plumPurple" | "coralRose" | "graphiteMono"
+    pub alternate_app_icon_name: Option<String>, // None = varsayılan; 8-10 küratörlü iOS setAlternateIconName anahtarı
+    pub smart_dark_paper_enabled: bool,          // Bağımsız 0-CPU OKLab ton-koruyucu koyu kağıt (T-016)
+    pub paper_warmth: f32,                       // [0.0 = Saf Beyaz #FFFFFF .. 1.0 = Sıcak Krem #FFFEEA]
+    pub export_with_original_light_paper: bool,  // Varsayılan: true (gece modunda açık kağıt PDF/JPEG ihracı)
+    pub all_masking_tapes_hidden: bool,          // Global "All Hidden / All Display" çalışma anahtarı (T-008)
+}
+```
+
+### 8.6. Soğuk Yol SQLite Kalıcılık & UniFFI Sınırı (`meta.sqlite::ui_preferences`)
+- **Depolama Tablosu (`T-027`):** `crates/ink-storage/` içinde `meta.sqlite` WAL veritabanında tek atomik tablo:
+  ```sql
+  CREATE TABLE IF NOT EXISTS ui_preferences (
+      pref_key TEXT PRIMARY KEY NOT NULL,   -- "toolbar_layout" | "pen_case" | "eraser_prefs" | "palette_library" | "appearance_eye_care" | "lasso_filter"
+      schema_version INTEGER NOT NULL,
+      payload_json TEXT NOT NULL,
+      updated_unix_ms INTEGER NOT NULL
+  );
+  ```
+- **UniFFI Sınırı (`crates/ink-ffi/src/cold_path.rs`):** `UiPreferencesApi` (`get_ui_preference_json(key) -> Result<Option<String>, InkCoreError>`, `set_ui_preference_json(key, schema_version, payload_json) -> Result<(), InkCoreError>`, `reset_ui_preferences() -> Result<(), InkCoreError>`) aracılığıyla Dev A'nın SwiftUI/UIKit editör durumu ile Dev B'nin Ayarlar & SQLite katmanı sıfır ek şema sürtünmesiyle senkron kalır.
+
+---
+
+## 9. Sözleşme Değişiklik Protokolü (Dev A ↔ Dev B)
 
 1. Değişiklik ihtiyacını tespit eden geliştirici `/grill-me` ile tasarım etkisini netleştirir.
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
