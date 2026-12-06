@@ -245,11 +245,12 @@ pub const fn unpack_premul_rgba8(packed: u32) -> [u8; 4] {
     packed.to_le_bytes()
 }
 
-fn write_chunk<const N: usize>(cursor: &mut &mut [u8], src: [u8; N]) {
-    let slice = core::mem::take(cursor);
-    if let Some((head, tail)) = slice.split_first_chunk_mut::<N>() {
+fn write_chunk<const N: usize>(cursor: &mut [u8], src: [u8; N]) -> &mut [u8] {
+    if let Some((head, tail)) = cursor.split_first_chunk_mut::<N>() {
         *head = src;
-        *cursor = tail;
+        tail
+    } else {
+        &mut []
     }
 }
 
@@ -265,22 +266,22 @@ fn read_chunk<const N: usize>(cursor: &mut &[u8]) -> Option<[u8; N]> {
 pub fn encode_brush_blob(cfg: &BrushConfigC) -> [u8; BRUSH_BLOB_V1_LEN] {
     let mut out = [0u8; BRUSH_BLOB_V1_LEN];
     let mut cursor: &mut [u8] = &mut out;
-    write_chunk(&mut cursor, [BRUSH_BLOB_VERSION]);
-    write_chunk(&mut cursor, [cfg.brush_kind]);
-    write_chunk(&mut cursor, [cfg.width_source]);
-    write_chunk(&mut cursor, [cfg.nib_rule]);
-    write_chunk(&mut cursor, [cfg.rotation_mode]);
-    write_chunk(&mut cursor, cfg.base_width.to_le_bytes());
-    write_chunk(&mut cursor, cfg.min_width_mul.to_le_bytes());
-    write_chunk(&mut cursor, cfg.max_width_mul.to_le_bytes());
-    write_chunk(&mut cursor, cfg.nib_angle_rad.to_le_bytes());
-    write_chunk(&mut cursor, cfg.nib_thin.to_le_bytes());
-    write_chunk(&mut cursor, cfg.streamline.to_le_bytes());
-    write_chunk(&mut cursor, cfg.opacity.to_le_bytes());
-    write_chunk(&mut cursor, cfg.rgba_packed.to_le_bytes());
-    write_chunk(&mut cursor, cfg.stamp_spacing.to_le_bytes());
-    write_chunk(&mut cursor, cfg.flags.to_le_bytes());
-    write_chunk(&mut cursor, 0u32.to_le_bytes());
+    cursor = write_chunk(cursor, [BRUSH_BLOB_VERSION]);
+    cursor = write_chunk(cursor, [cfg.brush_kind]);
+    cursor = write_chunk(cursor, [cfg.width_source]);
+    cursor = write_chunk(cursor, [cfg.nib_rule]);
+    cursor = write_chunk(cursor, [cfg.rotation_mode]);
+    cursor = write_chunk(cursor, cfg.base_width.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.min_width_mul.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.max_width_mul.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.nib_angle_rad.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.nib_thin.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.streamline.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.opacity.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.rgba_packed.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.stamp_spacing.to_le_bytes());
+    cursor = write_chunk(cursor, cfg.flags.to_le_bytes());
+    let _ = write_chunk(cursor, 0u32.to_le_bytes());
     out
 }
 
