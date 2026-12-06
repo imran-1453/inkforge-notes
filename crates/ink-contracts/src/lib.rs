@@ -541,7 +541,7 @@ mod tests {
             base_width: 4.25,
             min_width_mul: 0.4,
             max_width_mul: 1.6,
-            nib_angle_rad: 0.523_599,
+            nib_angle_rad: core::f32::consts::FRAC_PI_6,
             nib_thin: 0.35,
             streamline: 0.25,
             opacity: 0.9,
