@@ -534,7 +534,10 @@ mod tests {
         // SAFETY: Engine is valid for inspection; capacity MUST NOT have grown on hot path.
         let after_cap = unsafe { (*engine).pending.capacity() };
         assert_eq!(after_cap, initial_cap);
-        assert_eq!(unsafe { ink_get_last_error(engine) }, InkFfiStatus::BufferTooSmall);
+        assert_eq!(
+            unsafe { ink_get_last_error(engine) },
+            InkFfiStatus::BufferTooSmall
+        );
 
         // SAFETY: Valid pointer destroyed once.
         unsafe { ink_engine_destroy(engine) };
@@ -570,7 +573,10 @@ mod tests {
         // SAFETY: Valid pointers; `tiny` is intentionally too small.
         let first = unsafe { ink_tessellate_into(engine, tiny.as_mut_ptr(), 2, null_patch) };
         assert_eq!(first, u64::MAX);
-        assert_eq!(unsafe { ink_get_last_error(engine) }, InkFfiStatus::BufferTooSmall);
+        assert_eq!(
+            unsafe { ink_get_last_error(engine) },
+            InkFfiStatus::BufferTooSmall
+        );
 
         let mut roomy = [InkVertex::default(); 4];
         // SAFETY: Valid pointers; pending samples were preserved for grow-and-retry.
@@ -596,7 +602,10 @@ mod tests {
         // SAFETY: Valid pointers; intentionally triggers `BufferTooSmall`.
         let err = unsafe { ink_tessellate_ribbon_into(engine, tiny.as_mut_ptr(), 1, null_patch) };
         assert_eq!(err, u64::MAX);
-        assert_eq!(unsafe { ink_get_last_error(engine) }, InkFfiStatus::BufferTooSmall);
+        assert_eq!(
+            unsafe { ink_get_last_error(engine) },
+            InkFfiStatus::BufferTooSmall
+        );
 
         // SAFETY: Valid pointer; cancel clears pending queue and resets error latch.
         assert_eq!(unsafe { ink_stroke_cancel(engine) }, InkFfiStatus::Ok);
@@ -653,21 +662,26 @@ mod tests {
             unsafe { ink_page_upsert_stroke(engine, 11, 22, 0, brush_ptr, exported.as_ptr(), 1) };
         assert_eq!(upsert, InkFfiStatus::Ok);
         // SAFETY: Valid removal call.
-        assert_eq!(unsafe { ink_page_remove_stroke(engine, 11, 22) }, InkFfiStatus::Ok);
+        assert_eq!(
+            unsafe { ink_page_remove_stroke(engine, 11, 22) },
+            InkFfiStatus::Ok
+        );
 
         // Inject a synthetic split outcome to exercise `ink_eraser_drain_splits`.
         // SAFETY: Exclusive test access to `engine`.
         unsafe {
-            (*engine).pending_eraser_splits.push(EraserSplitDescriptorC {
-                removed_id_lo: 11,
-                removed_id_hi: 22,
-                replacement_id_lo: 33,
-                replacement_id_hi: 44,
-                first_point_offset: 0,
-                point_count: 1,
-                flags: ERASER_FLAG_SPLIT_REPLACEMENT,
-                reserved: 0,
-            });
+            (*engine)
+                .pending_eraser_splits
+                .push(EraserSplitDescriptorC {
+                    removed_id_lo: 11,
+                    removed_id_hi: 22,
+                    replacement_id_lo: 33,
+                    replacement_id_hi: 44,
+                    first_point_offset: 0,
+                    point_count: 1,
+                    flags: ERASER_FLAG_SPLIT_REPLACEMENT,
+                    reserved: 0,
+                });
             (*engine).pending_eraser_points.push(exported[0]);
         }
 
