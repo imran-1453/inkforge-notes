@@ -17,7 +17,7 @@
 6. [Editör Kromu, Çoklu Belge Sekmeleri, Yan Paneller & Yüzen Çalışma Katmanları](#6-editör-kromu-çoklu-belge-sekmeleri-yan-paneller--yüzen-çalışma-katmanları)
 7. [Çalışma Alanı (Home), 50/50 Not Oluşturma, Şablon Değiştirici & Temiz iPadOS Ayarları](#7-çalışma-alanı-home-5050-not-oluşturma-şablon-değiştirici--temiz-ipados-ayarları)
 8. [Apple HIG Görsel Tasarım Token'ları, `1:1 pt` / `≥ 44×44pt` Kuralı & Liquid Glass Sistemi](#8-apple-hig-görsel-tasarım-tokenları-11-pt--4444pt-kuralı--liquid-glass-sistemi)
-9. [Görev Eşleme ve Sahiplik Matrisi (Dev A İmran ↔ Dev B Süleyman)](#9-görev-eşleme-ve-sahiplik-matrisi-dev-a-imran--dev-b-süleyman)
+9. [Görev Eşleme, Faz Dağılımı ve Sahiplik Matrisi (Dev A İmran ↔ Dev B Süleyman)](#9-görev-eşleme-faz-dağılımı-ve-sahiplik-matrisi-dev-a-imran--dev-b-süleyman)
 
 ---
 
@@ -411,22 +411,33 @@ Aynı `~300pt` popover içinde iki mod arasında tek dokunuşla geçiş yapılı
 
 ---
 
-## 9. Görev Eşleme ve Sahiplik Matrisi (Dev A İmran ↔ Dev B Süleyman)
+## 9. Görev Eşleme, Faz Dağılımı ve Sahiplik Matrisi (Dev A İmran ↔ Dev B Süleyman)
 
-Bu tablo, bu belgedeki her UI/UX bileşeninin mevcut **42 görev (`T-001`..`T-042`)** içinde tam olarak hangi göreve ait olduğunu ve hangi geliştirici tarafından uygulanacağını kilitler:
+### 9.1. UI/UX Faz Dağılım Özeti (`Faz 1 / Faz 2 / Faz 3`)
 
-| UI/UX Bileşeni / Özellik | Bağlı Görev(ler) | Sahip | Hedef Modül / Crate | Sözleşme Dayanağı (`CONTRACTS.md`) |
-|---|---|---|---|---|
-| Dolma `tipSharpness`, Fosforlu 4 Blend, Teknik 5 Desen, Lazer `fadeDuration`, Kaligrafi/Suluboya | `T-007` | **Dev A (İmran)** | `crates/ink-brushes/` | Bölüm 2.5 `BrushConfigC::flags` (bit 3..11) + `tip_sharpness` formülü |
-| Masking Tape 3 Mod (`Freehand`/`Line`/`Rect`) + `All Hidden / All Display` | `T-008` | **Dev A (İmran)** | `crates/ink-brushes/` | Bölüm 2.5 `BrushConfigC::flags` (`TAPE_MODE` bit 8..9) |
-| 3 Silgi Modu (`Stroke`/`Precision`/`Lasso`), Highlighter/Tape Filtresi, Kement 5 Filtre Hit-Test | `T-011` | **Dev A (İmran)** | `crates/ink-eraser/` | Bölüm 2.5 `EraserSplitDescriptorC` + Bölüm 8 `EraserPreferences`, `LassoFilterMask` |
-| 0-CPU OKLab Akıllı Koyu Kağıt & Sürekli Kağıt Sıcaklığı Shader'ı | `T-016` | **Dev A (İmran)** | `apple/InkForgeApp/Metal/` | Bölüm 8 `AppearanceEyeCareConfig` |
-| `InkTouchView` 240 Hz & `Hold-to-Erase` geçici silgi girişi | `T-019` | **Dev A (İmran)** | `apple/InkForgeApp/Input/` | Bölüm 2.1 `RawTouchSample` + Bölüm 8 `EraserPreferences` |
-| Çift Araç Çubuğu (`Floating`/`TopSticky`), `CustomPenCase`, 5 Katmanlı `PenBarrelView`, 11 Araç Popover'ı + `BrushPreviewCanvas`, Renk Seçici + `PixelEyedropperOverlay`, Apple Pencil Pro `ArcMenu` / `Barrel Roll` / `Hover` | `T-020` | **Dev A (İmran)** | `apple/InkForgeApp/Input/`, `apple/InkForgeApp/HUD/` | Bölüm 8 `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `ToolPaletteLibrary` |
-| `ZoomLockPill`, `PageIndicatorPill`, `SketchRegionLocator` Minimap, Okuma/Odak Modu (`Exit Reading Mode`), `AppearanceEyeCarePopover` | `T-021` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/`, `apple/InkForgeApp/HUD/` | Bölüm 8 `AppearanceEyeCareConfig`, `ToolbarLayoutConfig` |
-| Katman Yönetim Paneli & `Clear Current Layer` (Undoable) | `T-022` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/` | Bölüm 4.1 `LayerSpecRecord` |
-| `DocumentTabStripView`, 4-Yönlü `SplitWorkspaceView` (`Reading in Duplicate`), 4-Sekmeli Sol/Sağ `DocumentSidebarView`, Edge-Tucking `FloatingPiPVideoView` (+ Frame Capture) & `FloatingStudyBrowserView` | `T-023` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/` | Bölüm 8 `ToolbarLayoutConfig` (`sidebar_edge`, `sidebar_width_pt`) |
-| Uyarlanabilir `WorkspaceHomeView` (`LazyVGrid(.adaptive(minimum: 150))`), SQLite UI Tercih/Kalem Kutusu/Palet Kalıcılığı (`ui_preferences` tablosu), Temiz 5-Kategorili `WorkspaceSettingsSplitView` & 8–10 `setAlternateIconName` | `T-027` | **Dev B (Süleyman)** | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/` | Bölüm 8 Tüm Soğuk Yol UI/UX Şemaları + `UiPreferencesApi` |
-| 50/50 `CreateNoteSplitSheet` + `TemplatePaperPreviewView`, Çift-CTA `ChangeTemplateSheet` (`Current Page` / `All Pages`), Prosedürel Şablonlar (`< 20 KB`) & Argon2id Kasa | `T-028` | **Dev B (Süleyman)** | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/` | Bölüm 8 `AppearanceEyeCareConfig`, `ToolbarLayoutConfig` |
-| Yüzen Ses Kapsülü (`FloatingAudioCapsule` + `SegmentedAudioScrubber`, 15 dk segment + `0.5x–3.0x`) & Ses Yan Paneli | `T-037` | **Dev B (Süleyman)** | `apple/InkForgeApp/AudioAI/` | Bölüm 5.1 `audio/<ulid>_000.opus` |
-| Yüzen `FloatingTimerPill` (Pomodoro/Kronometre) & Köprü Geri Dönüş Ekmek Kırıntısı (`PageIndicatorPill` işbirliği) | `T-042` | **Dev B (Süleyman)** | `apple/InkForgeApp/Study/` | Bölüm 4.2 `DocumentSessionApi` |
+| Faz | Zaman & Paket | UI Kapsamı (Teslim Edilen Arayüz Yüzeyleri) | Bağlı UI Görevleri |
+|---|---|---|---|
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · `< 25 MB` | `InkTouchView` + `UIUpdateLink` 1-kare düşük gecikme; Çift `Floating`/`TopSticky` araç çubuğu, Çoklu `CustomPenCase` + 5-katmanlı `PenBarrelView`, 4-kanallı Silgi, 10 yerinde `~300pt` araç popover'ı + canlı `BrushPreviewCanvas`, araca izole Renk Paleti + Piksel Damlalığı, Apple Pencil Pro Squeeze `ArcMenu` + Barrel Roll; Akışkan `Workspace Home`, `UiPreferencesApi`, 5-kategorili `NavigationSplitView` Ayarlar, 8–10 alternatif ikon; 50/50 canlı önizlemeli Not Oluşturma + Çift-CTA Şablon Değiştirici (`< 20 KB` prosedürel kağıtlar) | `T-007`, `T-011`, `T-019`, `T-020`, `T-027`, `T-028` |
+| **Faz 2: Pro Tablet v1.0** | Hf 9–18 · `< 45 MB` | 0-CPU OKLab Akıllı Gece Modu shader'ı; Okuma/Odak Modu (`Exit Reading Mode`), Tek-Tık Birleşik Görünüm & Göz Koruma Popover'ı, Sonsuz Tuval `Sketch Locator`, Zoom Kilidi; Çoklu Katman Kompozitörü & Katman Yönetim Paneli; Çoklu Belge Sekme Şeridi, 4-Yönlü Split-Screen (`Reading in Duplicate`), 4-Sekmeli Kenar Çubuğu, Kenara Yaslanan Video PiP + Kare Yakala & Yüzen Tarayıcı, Apple-native `5+•••` Kement Aksiyon Çubuğu | `T-016`, `T-021`, `T-022`, `T-023` |
+| **Faz 3: Ekosistem v2.0** | Hf 19–30 · On-Demand | Maskeleme Bandı (`All Hidden / All Display`) çalışma modu; Yüzen Ses Kapsülü + `SegmentedSeekBar` + WidgetKit Live Activity; `AI Pen` / El Yazısı Güzelleştirme Popover'ı & RAG paneli; Yüzen Pomodoro Zamanlayıcı hapı, 6-aşamalı Feynman & FSRS-5/Anki çalışma arayüzü | `T-008`, `T-037`, `T-040`, `T-042` |
+
+### 9.2. Ayrıntılı Bileşen ↔ Görev ↔ Faz Matrisi
+
+Bu tablo, bu belgedeki her UI/UX bileşeninin mevcut **42 görev (`T-001`..`T-042`)** içinde tam olarak hangi faza, hangi göreve ve hangi geliştiriciye ait olduğunu kilitler:
+
+| UI/UX Bileşeni / Özellik | Faz | Bağlı Görev(ler) | Sahip | Hedef Modül / Crate | Sözleşme Dayanağı (`CONTRACTS.md`) |
+|---|---|---|---|---|---|
+| Dolma `tipSharpness`, Fosforlu 4 Blend, Teknik 5 Desen, Lazer `fadeDuration`, Kaligrafi/Suluboya | **Faz 1** | `T-007` | **Dev A (İmran)** | `crates/ink-brushes/` | Bölüm 2.5 `BrushConfigC::flags` (bit 3..11) + `tip_sharpness` formülü |
+| Masking Tape 3 Mod (`Freehand`/`Line`/`Rect`) + `All Hidden / All Display` çalışma modu | **Faz 3** | `T-008` | **Dev A (İmran)** | `crates/ink-brushes/` | Bölüm 2.5 `BrushConfigC::flags` (`TAPE_MODE` bit 8..9) |
+| 3 Silgi Modu (`Stroke`/`Precision`/`Lasso`), Highlighter/Tape Filtresi, Kement 5 Filtre Hit-Test | **Faz 1** | `T-011` | **Dev A (İmran)** | `crates/ink-eraser/` | Bölüm 2.5 `EraserSplitDescriptorC` + Bölüm 8 `EraserPreferences`, `LassoFilterMask` |
+| 0-CPU OKLab Akıllı Koyu Kağıt & Sürekli Kağıt Sıcaklığı Shader'ı | **Faz 2** | `T-016` | **Dev A (İmran)** | `apple/InkForgeApp/Metal/` | Bölüm 8 `AppearanceEyeCareConfig` |
+| `InkTouchView` 240 Hz, `UIUpdateLink` 1-Kare Düşük Gecikme & `Hold-to-Erase` geçici silgi girişi | **Faz 1** | `T-019` | **Dev A (İmran)** | `apple/InkForgeApp/Input/` | Bölüm 2.1 `RawTouchSample` + Bölüm 8 `EraserPreferences` |
+| Çift Araç Çubuğu (`Floating`/`TopSticky`), `CustomPenCase`, 5 Katmanlı `PenBarrelView`, 4 Kanallı Silgi, 10 Yerinde `~300pt` Araç Popover'ı + `BrushPreviewCanvas`, İzole Renk Paletleri + `PixelEyedropperOverlay`, Apple Pencil Pro `ArcMenu` / `Barrel Roll` / `Hover` | **Faz 1** | `T-020` | **Dev A (İmran)** | `apple/InkForgeApp/Input/`, `apple/InkForgeApp/HUD/` | Bölüm 8 `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `ToolPaletteLibrary` |
+| `ZoomLockPill`, `PageIndicatorPill`, `SketchRegionLocator` Minimap, Okuma/Odak Modu (`Exit Reading Mode`), `AppearanceEyeCarePopover` | **Faz 2** | `T-021` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/`, `apple/InkForgeApp/HUD/` | Bölüm 8 `AppearanceEyeCareConfig`, `ToolbarLayoutConfig` |
+| Çoklu Katman Kompozitörü, Katman Yönetim Paneli & `Clear Current Layer` (Undoable) | **Faz 2** | `T-022` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/` | Bölüm 4.1 `LayerSpecRecord` |
+| `DocumentTabStripView`, 4-Yönlü `SplitWorkspaceView` (`Reading in Duplicate`), 4-Sekmeli Sol/Sağ `DocumentSidebarView`, Edge-Tucking `FloatingPiPVideoView` (+ Frame Capture), `FloatingStudyBrowserView` & Apple-native `5+•••` `LassoContextBar` | **Faz 2** | `T-023` | **Dev A (İmran)** | `apple/InkForgeApp/Canvas/` | Bölüm 8 `ToolbarLayoutConfig` (`sidebar_edge`, `sidebar_width_pt`) |
+| Uyarlanabilir `WorkspaceHomeView` (`LazyVGrid(.adaptive(minimum: 150))`), SQLite UI Tercih/Kalem Kutusu/Palet Kalıcılığı (`ui_preferences` tablosu), Temiz 5-Kategorili `WorkspaceSettingsSplitView` & 8–10 `setAlternateIconName` | **Faz 1** | `T-027` | **Dev B (Süleyman)** | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/` | Bölüm 8 Tüm Soğuk Yol UI/UX Şemaları + `UiPreferencesApi` |
+| 50/50 `CreateNoteSplitSheet` + `TemplatePaperPreviewView`, Çift-CTA `ChangeTemplateSheet` (`Current Page` / `All Pages`), Prosedürel Şablonlar (`< 20 KB`) & Argon2id Kasa | **Faz 1** | `T-028` | **Dev B (Süleyman)** | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/` | Bölüm 8 `AppearanceEyeCareConfig`, `ToolbarLayoutConfig` |
+| Yüzen Ses Kapsülü (`FloatingAudioCapsule` + `SegmentedSeekBar`, 15 dk segment + `0.5x–3.0x`), Ses Yan Paneli & WidgetKit Live Activity | **Faz 3** | `T-037` | **Dev B (Süleyman)** | `apple/InkForgeApp/AudioAI/`, `apple/Extensions/LiveActivityExtension/` | Bölüm 5.1 `audio/<ulid>_000.opus` |
+| `AI Pen` / El Yazısı Güzelleştirme Popover'ı (`HandwritingBeautify`) & RAG Asistan Paneli | **Faz 3** | `T-040` | **Dev B (Süleyman)** | `apple/InkForgeApp/AudioAI/` | Bölüm 4.2 + Spec 08 4-Katmanlı AI Sözleşmesi |
+| Yüzen `FloatingTimerPill` (Pomodoro/Kronometre), 6-Aşamalı Feynman & FSRS-5/Anki Çalışma Arayüzü + Köprü Geri Dönüş Ekmek Kırıntısı | **Faz 3** | `T-042` | **Dev B (Süleyman)** | `apple/InkForgeApp/Study/` | Bölüm 4.2 `DocumentSessionApi` |

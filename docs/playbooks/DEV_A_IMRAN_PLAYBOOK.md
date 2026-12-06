@@ -44,22 +44,32 @@ Bu repoda `.agents/skills/` altında tanımlı **6 resmi skill** bulunur. Aşağ
 3. **Sözleşme İzolasyonu:** `crates/ink-contracts/` veya [`docs/CONTRACTS.md`](../CONTRACTS.md) değiştiğinde bu değişiklik normal `feat/` dalına karıştırılmaz; ayrı `contract/TXXX-...` PR'ında açılır ve **`@suleyman` + `@imran` çift insan onayı** alınır.
 4. **İpucu:** Büyük geometri/shader görevlerinde (`T-005`, `T-011`, `T-015`, `T-023`) dilersen uzun otonom doğrulama için `/goal` ile birlikte de çalıştırabilirsin.
 
-### Dev A (İmran) Sprint Haritası Özeti
+### Dev A (İmran) 3-Fazlı Uygulama Sırası Haritası (`Faz 1 → Faz 2 → Faz 3`)
 
-| Sprint | Görev Aralığı | Odak Alanı | Şartname (Spec) |
-|---|---|---|---|
-| **Sprint 1** | `T-001` – `T-004` | Sözleşmeler, 3-kanallı yumuşatma, dinamik genişlik, 3B RDP | [`01_ink_math_signal_processing.md`](../specs/01_ink_math_signal_processing.md) |
-| **Sprint 2** | `T-005` – `T-008` | Eğri/şerit üçgenleme, 240 Hz benchmark, birleşik fırçalar, maskeleme bandı | [`01`](../specs/01_ink_math_signal_processing.md) & [`02`](../specs/02_brushes_geometry_and_sandbox.md) |
-| **Sprint 3** | `T-009` – `T-012` | 0-ms şekil & karala-sil, `i_overlay` silgi + R*-Tree, Windows `ink-sandbox` | [`02_brushes_geometry_and_sandbox.md`](../specs/02_brushes_geometry_and_sandbox.md) |
-| **Sprint 4** | `T-013` – `T-016` | Sıfır-kopya C-ABI, triple-buffered `MTLBuffer`, Metal 3 & OKLab shader'ları | [`03_rust_c_abi_and_metal3_renderer.md`](../specs/03_rust_c_abi_and_metal3_renderer.md) |
-| **Sprint 5** | `T-017` – `T-020` | Tembel `MetalCanvasView`, bellek zırhı/Watchdog, `UIUpdateLink`, Pencil Pro, Çift Toolbar, Çoklu Kalem Kutusu & 10 Popup | [`03`](../specs/03_rust_c_abi_and_metal3_renderer.md), [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) & [`09`](../specs/09_ui_ux_design_system.md) |
-| **Sprint 6** | `T-021` – `T-023` | 4 kaydırma modu/sonsuz tuval, 1-tık Görünüm/Okuma, çoklu katman, 4-yönlü split, 4-sekme yan panel & PiP | [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) & [`09`](../specs/09_ui_ux_design_system.md) |
+> **Kanonik Faz Kuralı ([`docs/TASKBOARD.md`](../TASKBOARD.md) ile %100 hizalı):** Aşağıdaki sprint bölümleri teknik modül gruplamasıdır; **gerçek uygulama sırası** aşağıdaki **3-Fazlı Uygulama Haritası**'dır. Önce **Faz 1 (18 görev · MVP)** bitirilir (`T-008` ve `T-016` atlanarak), ardından **Faz 2 (4 görev · Pro v1.0)** ve son olarak **Faz 3 (1 görev · Ekosistem v2.0)** uygulanır.
+
+| Faz | Zaman & Boyut Bütçesi | İmran Görevleri & Önerilen Sıra (23 Görev) | UI Fazı (Bu Fazda İmran'ın Kurduğu Arayüzler) | Şartname (Spec) |
+|---|---|---|---|---|
+| **Faz 1 · Çekirdek MVP** | **Hf 1–8 · `< 25 MB`** | **18 görev:** `T-001` → `T-002` → `T-003` → `T-004` → `T-005` → `T-006` → `T-007` → `T-009` → `T-010` → `T-011` → `T-012` → `T-013` → `T-014` → `T-015` → `T-017` → `T-018` → `T-019` → `T-020` | **Çekirdek Editör UI (`T-019` + `T-020`):** Çift `Float`/`TopSticky` araç çubuğu, Çoklu `CustomPenCase` + 5-katmanlı `PenBarrelView`, 4-kanallı Silgi, 10 yerinde `~300 pt` araç popup'ı, araç-izole Paletler + Damlalık, Apple Pencil Pro Squeeze `ArcMenu` + 1:1 fiziksel cetvel | [`01`](../specs/01_ink_math_signal_processing.md) · [`02`](../specs/02_brushes_geometry_and_sandbox.md) · [`03`](../specs/03_rust_c_abi_and_metal3_renderer.md) · [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+| **Faz 2 · Pro Tablet v1.0** | **Hf 9–18 · `< 45 MB`** | **4 görev:** `T-016` → `T-021` → `T-022` → `T-023` | **Pro Tablet & Çoklu Çalışma UI (`T-016`, `T-021`, `T-022`, `T-023`):** OKLab Akıllı Gece Modu, Okuma/Odak Modu + Tek-Tık Görünüm/Göz Koruma popover'ı + Sonsuz Tuval (`SketchLocator`), Çoklu Katman Paneli, Çoklu Sekme + 4-Yönlü Split-Screen + 4-Sekmeli Yan Panel + Kenara Yaslanan PiP/Tarayıcı/Zamanlayıcı + Kement 5+`•••` Çubuğu | [`03`](../specs/03_rust_c_abi_and_metal3_renderer.md) · [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+| **Faz 3 · Ekosistem v2.0** | **Hf 19–30 · On-Demand** | **1 görev:** `T-008` | **Çalışma Ekosistemi Fırça UI (`T-008`):** Maskeleme Bandı Çalışma Fırçası (`Freehand`/`Line`/`Rect`) & Toplu `All Hidden / All Display` Gizle/Göster UI (Dev B `T-042` ile bağlanır) | [`02`](../specs/02_brushes_geometry_and_sandbox.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+
+### Dev A (İmran) Sprint Haritası Özeti (Teknik Modül Referansı)
+
+| Sprint | Görev Aralığı | Faz Dağılımı | Odak Alanı | Şartname (Spec) |
+|---|---|---|---|---|
+| **Sprint 1** | `T-001` – `T-004` | Tümü **Faz 1 · MVP** | Sözleşmeler, 3-kanallı yumuşatma, dinamik genişlik, 3B RDP | [`01_ink_math_signal_processing.md`](../specs/01_ink_math_signal_processing.md) |
+| **Sprint 2** | `T-005` – `T-008` | `T-005`..`T-007` **Faz 1** · `T-008` **Faz 3** | Eğri/şerit üçgenleme, 240 Hz benchmark, birleşik fırçalar, maskeleme bandı | [`01`](../specs/01_ink_math_signal_processing.md) & [`02`](../specs/02_brushes_geometry_and_sandbox.md) |
+| **Sprint 3** | `T-009` – `T-012` | Tümü **Faz 1 · MVP** | 0-ms şekil & karala-sil, `i_overlay` silgi + R*-Tree, Windows `ink-sandbox` | [`02_brushes_geometry_and_sandbox.md`](../specs/02_brushes_geometry_and_sandbox.md) |
+| **Sprint 4** | `T-013` – `T-016` | `T-013`..`T-015` **Faz 1** · `T-016` **Faz 2** | Sıfır-kopya C-ABI, triple-buffered `MTLBuffer`, Metal 3 & OKLab shader'ları | [`03_rust_c_abi_and_metal3_renderer.md`](../specs/03_rust_c_abi_and_metal3_renderer.md) |
+| **Sprint 5** | `T-017` – `T-020` | Tümü **Faz 1 · MVP** | Tembel `MetalCanvasView`, bellek zırhı/Watchdog, `UIUpdateLink`, Pencil Pro, Çift Toolbar, Çoklu Kalem Kutusu & 10 Popup | [`03`](../specs/03_rust_c_abi_and_metal3_renderer.md), [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) & [`09`](../specs/09_ui_ux_design_system.md) |
+| **Sprint 6** | `T-021` – `T-023` | Tümü **Faz 2 · Pro v1.0** | 4 kaydırma modu/sonsuz tuval, 1-tık Görünüm/Okuma, çoklu katman, 4-yönlü split, 4-sekme yan panel & PiP | [`04`](../specs/04_ipad_touch_ui_and_multiwindow.md) & [`09`](../specs/09_ui_ux_design_system.md) |
 
 ---
 
 ## SPRINT 1 — Çekirdek Sözleşme & Sinyal İşleme Omurgası (`T-001` – `T-004`)
 
-### `T-001` — `ink-math` Sıfır-Tahsis Arena Temeli (`FixedRing`, `ScratchSlab`, `ChunkBuffer`, `Vec2`)
+### `T-001` — `ink-math` Sıfır-Tahsis Arena Temeli (`FixedRing`, `ScratchSlab`, `ChunkBuffer`, `Vec2`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** Yok (Day-1 ilk görev — `crates/ink-contracts/` v1 Day-0'da zaten `main` üzerinde kilitli olduğundan Dev A `T-001` ve Dev B `T-024` aynı dakikada %100 paralel başlar!). Öncesinde [CI & Windows Kurulum Rehberi](./CI_AND_WINDOWS_TO_IPAD_GUIDE.md) Adım 1 tamamlanmış olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -82,7 +92,7 @@ cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warning
 
 ---
 
-### `T-002` — 3-Kanallı Sinyal Yumuşatma & Ekran-Uzayı Örnek Birleştirme
+### `T-002` — 3-Kanallı Sinyal Yumuşatma & Ekran-Uzayı Örnek Birleştirme [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-001` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -106,7 +116,7 @@ cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math --
 
 ---
 
-### `T-003` — Gecikmeli Gerçek Basınç Uzlaştırma, 4-Kaynaklı Dinamik Genişlik & Çift Uç Fiziği
+### `T-003` — Gecikmeli Gerçek Basınç Uzlaştırma, 4-Kaynaklı Dinamik Genişlik & Çift Uç Fiziği [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-002` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -130,7 +140,7 @@ cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math
 
 ---
 
-### `T-004` — Çevrimiçi 3B `(x, y, r)` Ramer–Douglas–Peucker Sadeleştirme
+### `T-004` — Çevrimiçi 3B `(x, y, r)` Ramer–Douglas–Peucker Sadeleştirme [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-003` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -155,7 +165,7 @@ cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math rd
 
 ## SPRINT 2 — Eğri/Şerit Üçgenleme, Benchmark & Fırça Motoru (`T-005` – `T-008`)
 
-### `T-005` — Merkez Eğri Uydurma & Öz-Kesişimsiz Değişken Genişlikli Şerit Üçgenleme
+### `T-005` — Merkez Eğri Uydurma & Öz-Kesişimsiz Değişken Genişlikli Şerit Üçgenleme [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-004` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -179,7 +189,7 @@ cargo clippy -p ink-math --all-targets -- -D warnings; cargo test -p ink-math
 
 ---
 
-### `T-006` — Sentetik 240 Hz Kalibrasyon & `criterion` Regresyon Benchmark Paketi
+### `T-006` — Sentetik 240 Hz Kalibrasyon & `criterion` Regresyon Benchmark Paketi [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -202,7 +212,7 @@ cargo test -p ink-math; cargo bench -p ink-math -- --quick
 
 ---
 
-### `T-007` — Birleşik Fırça Motoru (`crates/ink-brushes/`)
+### `T-007` — Birleşik Fırça Motoru (`crates/ink-brushes/`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -226,7 +236,7 @@ cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brus
 
 ---
 
-### `T-008` — Maskeleme Bandı Çalışma Fırçası
+### `T-008` — Maskeleme Bandı Çalışma Fırçası [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-007` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -251,7 +261,7 @@ cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brus
 
 ## SPRINT 3 — 0-ms Geometri, Vektör Silgi & Windows Canlı Laboratuvarı (`T-009` – `T-012`)
 
-### `T-009` — 0-ms Saf Geometrik Otomatik Şekil Tanıma (`DrawnShape`)
+### `T-009` — 0-ms Saf Geometrik Otomatik Şekil Tanıma (`DrawnShape`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -274,7 +284,7 @@ cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brus
 
 ---
 
-### `T-010` — 0-ms Saf Geometrik Karala-Sil (`ScribbleToErase`)
+### `T-010` — 0-ms Saf Geometrik Karala-Sil (`ScribbleToErase`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -297,7 +307,7 @@ cargo clippy -p ink-brushes --all-targets -- -D warnings; cargo test -p ink-brus
 
 ---
 
-### `T-011` — `i_overlay` Vektör Poligon Silgi & `rstar` R*-Tree Uzamsal İndeks / Kement
+### `T-011` — `i_overlay` Vektör Poligon Silgi & `rstar` R*-Tree Uzamsal İndeks / Kement [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-005` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -321,7 +331,7 @@ cargo clippy -p ink-eraser --all-targets -- -D warnings; cargo test -p ink-erase
 
 ---
 
-### `T-012` — Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`crates/ink-sandbox/`)
+### `T-012` — Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`crates/ink-sandbox/`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-006`, `T-007`, `T-009`, `T-010`, `T-011` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -347,7 +357,7 @@ cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace; c
 
 ## SPRINT 4 — Sıfır-Kopya C-ABI, Apple Silicon `MTLBuffer` & Metal 3 Shader'ları (`T-013` – `T-016`)
 
-### `T-013` — Sıfır-Kopya `extern "C"` C-ABI (`crates/ink-ffi/`) & `.xcframework` Paketleme
+### `T-013` — Sıfır-Kopya `extern "C"` C-ABI (`crates/ink-ffi/`) & `.xcframework` Paketleme [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-006`, `T-007`, `T-011` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -373,7 +383,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-014` — Apple Silicon Birleşik Bellek Üçlü-Tamponlu `.storageModeShared` `MTLBuffer` Halkası
+### `T-014` — Apple Silicon Birleşik Bellek Üçlü-Tamponlu `.storageModeShared` `MTLBuffer` Halkası [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-013` `main` dalına merge edilmiş ve `ios-xcframework.yml` yeşil olmalı. *(Bu görevden itibaren Scaleway 1-günlük Mac mini veya ortak Mac mini M1/M2 üzerinden Xcode doğrulaması yapılır.)*
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -397,7 +407,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-015` — Metal 3 Shader Paketi (`apple/InkForgeApp/Metal/Shaders.metal`)
+### `T-015` — Metal 3 Shader Paketi (`apple/InkForgeApp/Metal/Shaders.metal`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-014` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -422,7 +432,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-016` — 0-CPU OKLab/HSV Akıllı Gece Modu & Prosedürel Kağıt Metal Shader'ı
+### `T-016` — 0-CPU OKLab/HSV Akıllı Gece Modu & Prosedürel Kağıt Metal Shader'ı [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-015` `main` dalına merge edilmiş olmalı; **Dev B (Süleyman)**'in `T-028` prosedürel şablon parametre sözleşmesi okunmuş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -447,9 +457,9 @@ gh run watch --exit-status
 
 ## SPRINT 5 — Tembel GPU Tuvali, Bellek Zırhı & 1-Kare Dokunma Hattı (`T-017` – `T-020`)
 
-### `T-017` — Tembel `MetalCanvasView`, Çift Katmanlı Karo & `VectorTemporaryLayer`
+### `T-017` — Tembel `MetalCanvasView`, Çift Katmanlı Karo & `VectorTemporaryLayer` [Faz 1 · MVP]
 
-- **Bağımlılık Kontrolü:** `T-016` `main` dalına merge edilmiş olmalı.
+- **Bağımlılık Kontrolü:** `T-015` `main` dalına merge edilmiş olmalı *(Faz 1 MVP doğrudan `T-015` üzerinde başlar; Faz 2 `T-016` OKLab Gece Modu & Prosedürel Kağıt shader'ı `T-017` Z-yığınına sonradan takılır)*.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
@@ -471,7 +481,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-018` — Deterministik Bellek Zırhı, `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi
+### `T-018` — Deterministik Bellek Zırhı, `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-017` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -495,7 +505,7 @@ cargo test --workspace; gh run watch --exit-status
 
 ---
 
-### `T-019` — Doğrudan `UIResponder` `InkTouchView` & iOS 18+ `UIUpdateLink` 1-Kare Düşük Gecikme Hattı
+### `T-019` — Doğrudan `UIResponder` `InkTouchView` & iOS 18+ `UIUpdateLink` 1-Kare Düşük Gecikme Hattı [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-014` ve `T-017` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -519,7 +529,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-020` — `PalmRejectionEngine`, Apple Pencil Pro, Çift Araç Çubuğu (`Float`/`TopSticky`), Çoklu `CustomPenCase`, 10 Araç Popup'ı & Renk/Damlalık Sistemi
+### `T-020` — `PalmRejectionEngine`, Apple Pencil Pro, Çift Araç Çubuğu (`Float`/`TopSticky`), Çoklu `CustomPenCase`, 10 Araç Popup'ı & Renk/Damlalık Sistemi [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-019` `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 6 ajan (4 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -546,7 +556,7 @@ gh run watch --exit-status
 
 ## SPRINT 6 — Görünüm Modları, Çoklu Katman & Çoklu Pencere Deneyimi (`T-021` – `T-023`)
 
-### `T-021` — 4 Görünüm/Kaydırma Modu, Sonsuz Tuval (`SketchLocator`), Okuma Modu, 1-Tık Görünüm & Göz Koruma Popover'ı, `ExtendPage` & `ZoomLock`
+### `T-021` — 4 Görünüm/Kaydırma Modu, Sonsuz Tuval (`SketchLocator`), Okuma Modu, 1-Tık Görünüm & Göz Koruma Popover'ı, `ExtendPage` & `ZoomLock` [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-017`, `T-019` ve **Dev B (Süleyman)**'in `T-024` (`.lnote` sayfa modeli) `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -570,7 +580,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-022` — Çoklu Katman Birleştirici, Geri Alınabilir `Clear Current Layer` & Hızlı Görünürlük Filtresi
+### `T-022` — Çoklu Katman Birleştirici, Geri Alınabilir `Clear Current Layer` & Hızlı Görünürlük Filtresi [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-017` ve **Dev B (Süleyman)**'in `T-026` (Undo/Redo `AddLayer`/`MergeLayers`) `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 4 ajan (2 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).
@@ -593,7 +603,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-023` — 4-Yönlü Bölünmüş Ekran, Multi-Window, 4-Sekmeli Yan Panel, Kenara Katlanan PiP/Zamanlayıcı & 5+`•••` Kement Çubuğu
+### `T-023` — 4-Yönlü Bölünmüş Ekran, Multi-Window, 4-Sekmeli Yan Panel, Kenara Katlanan PiP/Zamanlayıcı & 5+`•••` Kement Çubuğu [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-021`, `T-022` ve **Dev B (Süleyman)**'in `T-027` Çalışma Alanı (Workspace) `main` dalına merge edilmiş olmalı.
 - **Swarm Kadrosu:** 5 ajan (3 paralel uygulama + `code-verifier` + `handoff-releaser`) — Model: `.agents/model-policy.json` (`default_swarm_model`).

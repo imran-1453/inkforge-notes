@@ -27,7 +27,7 @@
 
 | Temel Gösterge | Referans Sınıf A (562 MB) | Referans Sınıf B (244 MB) | `inkforge-notes` Hedefi |
 |---|---|---|---|
-| **İlk Kurulum Paket Boyutu** | `562.7 MB` XAPK | `244.6 MB` (`142.4 MiB` IPA) | **`< 45 MB`** (Faz 1–3 `< 25 MB`) |
+| **İlk Kurulum Paket Boyutu** | `562.7 MB` XAPK | `244.6 MB` (`142.4 MiB` IPA) | **`< 45 MB`** (Faz 1 MVP `< 25 MB`) |
 | **Cam-Gecikmesi (120 Hz)** | Ön tampon (`~8–14 ms`) | `UIUpdateLink` (`8.33 ms`, 1 kare) | **`<= 8.33 ms`** (1 kare, `~2–5 ns` FFI) |
 | **Sıcak Yol CPU (p50 / p99)** | C++ `@CriticalNative` | Swift ARC/CoW (`~215 / 580 µs`) | **Rust NEON (`~175 / < 250 µs`, 0 CoW)** |
 | **Vektör Poligon Silgi** | C++ `Clipper2` | C++/ObjC++ 4'lü kütüphane | **Saf Rust `i_overlay` + `rstar` (`< 300 µs`)** |
@@ -224,20 +224,29 @@ flowchart LR
 
 1. **Rust Doğruluk & Sıcak Yol Kapısı (`rust-ci.yml`):** `ubuntu-latest` + `windows-latest` üzerinde `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` ve `cargo test --release -p ink-ffi` (sıfır uyarı, `#[repr(C)]` derleme-zamanı kilitleri, release `catch_unwind` panik bariyeri).
 2. **Apple Cross-Compile, UniFFI & XcodeGen Kapısı (`ios-xcframework.yml`):** `macos-15` üzerinde `aarch64-apple-ios` + `aarch64-apple-ios-sim` release statik derleme (`opt-level = "s"`, `lto = "fat"`, `panic = "unwind"`, `strip = true`, evrensel `aarch64` ISA), `cbindgen` + `uniffi-bindgen` bağlamaları, `InkCore.xcframework` paketleme ve `xcodegen` + `xcodebuild` iPadOS Simulator derlemesi.
-3. **Paket Boyutu Tavanı (`size-gate`):** Çıkarılmış iPadOS `.app` paketi **`< 45 MB`** (Faz 1–3 **`< 25 MB`**); `.swiftmodule` / test artefaktı / `.mlmodelc` sızıntısı = kırmızı CI.
+3. **Paket Boyutu Tavanı (`size-gate`):** Çıkarılmış iPadOS `.app` paketi **`< 45 MB`** (Faz 1 MVP **`< 25 MB`**); `.swiftmodule` / test artefaktı / `.mlmodelc` sızıntısı = kırmızı CI.
 4. **Performans & Bellek Regresyon Kapısı:** `criterion` sıcak yol eşikleri (`< 60 µs/sample`, `p99 < 250 µs`), `i_overlay` fuzz `proptest` (`0` panik) ve `SIMULATED_AVAILABLE_MEMORY_MB` OOM güvenlik testleri.
 5. **16 KB Android Hazırlık Kapısı:** `.cargo/config.toml` içindeki `max-page-size=16384` ayarı ve `crates/*` sıfır-Apple bağımlılık izolasyonu her PR'da korunur.
 6. **Temiz-Oda & Gizli Anahtar Taraması:** API anahtarı, sertifika, DRM atlatma veya üçüncü parti kopya tespiti anında merge engeller.
 
 ---
 
-## 7. Altı Sprintlik Teslimat Planı Özeti
+## 7. 3-Fazlı Mühendislik Yol Haritası (`Faz 1 MVP` / `Faz 2 Pro v1.0` / `Faz 3 Ekosistem v2.0`)
 
-| Sprint | Odak | Dev A (İmran) | Dev B (Süleyman) | Çıkış Kapısı (Exit Gate) |
-|---|---|---|---|---|
-| **Sprint 1** | `ink-math` Temel Sinyal İşleme + `.lnote` & Undo | `T-001`..`T-004` | `T-024`..`T-026` | 3-kanallı `fit`/`window`, `120 ms` force, 3B RDP + `.lnote` codec `%40+` tasarruf + Undo `100%` test |
-| **Sprint 2** | Şerit/Benchmark, Fırçalar, Masking Tape + SQLite/Şablon/Kasa | `T-005`..`T-008` | `T-027`..`T-028` | `ink-math` `< 60 µs/sample`, 8+ fırça + FTS5/LexoRank/Argon2id kasa |
-| **Sprint 3** | 0-ms Geometri, Poligon Silgi, `ink-sandbox` + PDF/Office/Export | `T-009`..`T-012` | `T-029`..`T-032` | Windows canlı `ink-sandbox` + `i_overlay` silgi + çevrimdışı Office→PDF + `256 KiB` export |
-| **Sprint 4** | C-ABI, `.xcframework`, Metal 3 + CRDT, CloudKit/WebDAV & İşbirliği | `T-013`..`T-016` | `T-033`..`T-036` | `InkCore.xcframework` + zero-copy Metal 3 + CRDT `proptest` + `CKSyncEngine`/WebDAV + canlı işbirliği |
-| **Sprint 5** | Lazy Canvas, Bellek Zırhı, `UIUpdateLink`, Pencil Pro + Ses, STT & OCR | `T-017`..`T-020` | `T-037`..`T-039` | Gerçek iPad `<= 8.33 ms` çizim + 900 s ses/Live Activity + `SpeechTranscriber` + Türkçe `1.08f` OCR |
-| **Sprint 6** | 4 Mod, Katmanlar, Split + Metal Trace QA & AI, CAS, Çalışma + TestFlight RC | `T-021`..`T-023` (+ Metal Trace QA) | `T-040`..`T-042` (+ TestFlight RC) | Multi-Window + `< 45 MB` paket + 4-katmanlı AI + CAS + Feynman/FSRS/Anki + TestFlight RC |
+Tüm **42 görev (`T-001`..`T-042`)**, paket boyutu tavanı ve UI/UX yüzeyleri 3 kademeli teslimat fazına ayrılmıştır (**`23 + 12 + 7 = 42`**):
+
+| Faz | Zaman & Paket Tavanı | Görev Sayısı | Dev A (İmran) | Dev B (Süleyman) | Çıkış Kapısı (Exit Gate) |
+|---|---|---:|---|---|---|
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`23`** (`18` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020` | `T-024`..`T-028` | Gerçek iPad `<= 8.33 ms` 1-kare çizim, `ink-math` `< 60 µs/sample`, `i_overlay` silgi, Windows `ink-sandbox`, `.lnote`/Undo/SQLite/FTS5/Kasa, `< 25 MB` paket |
+| **Faz 2: Pro Tablet v1.0** | Hf 9–18 · **`< 45 MB`** | **`12`** (`4` / `8`) | `T-016`, `T-021`, `T-022`, `T-023` | `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` | OKLab Gece Modu, Katmanlar, 4-Yönlü Split/Multi-Window/PiP, PDF + %100 çevrimdışı Office→PDF + `256 KiB` Export, `CKSyncEngine`/WebDAV delta sync, TR `1.08f` OCR/FTS5, CAS, `< 45 MB` TestFlight RC |
+| **Faz 3: Ekosistem v2.0** *(AI, Ses, Çalışma & CRDT)* | Hf 19–30 · **On-Demand** | **`7`** (`1` / `6`) | `T-008` | `T-033`, `T-036`, `T-037`, `T-038`, `T-040`, `T-042` | Maskeleme Bandı çalışma modu, Rust HLC+OR-Set CRDT (canlı işbirliği + Undo), 900 s ses/Live Activity, cihaz içi STT, 4-katmanlı `AI Pen`/RAG, 6-aşamalı Feynman & FSRS-5/Anki `.apkg` |
+
+> **Faz 2 Senkronizasyon Ayrıştırması:** `T-034` (`CKSyncEngine` + WebDAV içerik-adresli delta sync) Faz 3 CRDT motorunu (`T-033`) beklemez (`Bağımlılık: T-024, T-027`). Faz 2'de içerik-adresli delta sync + temiz Çakışma Kartı (`T-035`) çalışır; Faz 3'te `T-033` geldiğinde otomatik CRDT birleştirme devreye girer.
+
+### Fazlara Göre UI/UX Dağılımı ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md))
+
+| Faz | Teslim Edilen UI/UX Bileşenleri & Bağlı Görevler |
+|---|---|
+| **Faz 1 — Çekirdek MVP Arayüzü** | • **`T-019`:** `InkTouchView` + `UIUpdateLink` 1-kare düşük gecikme hattı<br>• **`T-020`:** Çift `Floating`/`TopSticky` araç çubuğu, Çoklu Kalem Kutusu `CustomPenCase` + 5-katmanlı vektör `PenBarrelView`, 4-kanallı Silgi, 10 yerinde `~300pt` araç popover'ı + canlı `BrushPreviewCanvas`, araca izole Renk Paleti + `PixelEyedropperOverlay`, Apple Pencil Pro Squeeze `ArcMenu` + Barrel Roll<br>• **`T-027`:** Akışkan Çalışma Alanı (`Workspace Home`), `UiPreferencesApi`, 5-kategorili `NavigationSplitView` Ayarlar, 8–10 yeniden başlatmasız uygulama ikonu<br>• **`T-028`:** 50/50 canlı önizlemeli Not Oluşturma diyaloğu + Çift-CTA (`Sadece Bu Sayfa` / `Tüm Sayfalar`) şablon değiştirici + `< 20 KB` prosedürel kağıtlar |
+| **Faz 2 — Pro Tablet v1.0 Arayüzü** | • **`T-016`:** 0-CPU OKLab Akıllı Gece Modu shader'ı<br>• **`T-021`:** Okuma/Odak Modu (`Exit Reading Mode`), Tek-Tık Birleşik Görünüm & Göz Koruma Popover'ı, Sonsuz Tuval `Sketch Locator`, Zoom Kilidi<br>• **`T-022`:** Çoklu Katman Kompozitörü & Katman Yönetim Paneli<br>• **`T-023`:** Çoklu Belge Sekme Şeridi, 4-Yönlü Split-Screen (`Reading in Duplicate`), 4-Sekmeli Kenar Çubuğu, Kenara Yaslanan Video PiP + Kare Yakala & Yüzen Tarayıcı, Apple-native `5+•••` Kement Aksiyon Çubuğu |
+| **Faz 3 — Ekosistem v2.0 Arayüzü** | • **`T-008`:** Maskeleme Bandı (`All Hidden / All Display`) çalışma modu<br>• **`T-037`:** Yüzen Ses Kapsülü + `SegmentedSeekBar` + WidgetKit Live Activity<br>• **`T-040`:** `AI Pen` / El Yazısı Güzelleştirme Popover'ı & RAG paneli<br>• **`T-042`:** Yüzen Pomodoro Zamanlayıcı hapı, 6-aşamalı Feynman & FSRS-5/Anki çalışma arayüzü |

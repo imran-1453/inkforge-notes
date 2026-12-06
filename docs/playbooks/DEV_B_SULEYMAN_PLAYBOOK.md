@@ -53,22 +53,32 @@ Dev A (İmran) Sprint 1–4 boyunca `ink-math`, `ink-brushes`, `ink-eraser` ve M
 2. **Sahte (Mock) Tuval & Sentetik Vuruş Üreticisi:** `ink-doc`, `ink-storage`, `ink-crdt`, `ink-sync` ve `ink-study` testlerinde gerçek Apple Pencil veya Metal GPU gerekmez — `proptest` ile üretilmiş sentetik vuruş dizileri, geçici klasörler (`tempfile`), bellek-içi SQLite (`:memory:`), mock `BandRasterSource` ve sahte `InMemoryCloudAdapter` kullanarak tüm mantığı Süleyman'ın Windows PC'sinde `< 2 sn` içinde doğrularsın.
 3. **Sıfır Çakışma:** İmran'ın dizinlerine (`crates/ink-math/`, `crates/ink-brushes/`, `crates/ink-eraser/`, `crates/ink-sandbox/`, `crates/ink-ffi/src/hot_path.rs`, `apple/InkForgeApp/{Canvas,Metal,Input}/`) **ASLA** dokunma; yeni ortak bir alan gerekiyorsa `contract/suleyman-TXXX-...` adıyla izole bir sözleşme PR'ı aç.
 
-### Dev B (Süleyman) Sprint Haritası Özeti
+### Dev B (Süleyman) 3-Fazlı Uygulama Sırası Haritası (`Faz 1 → Faz 2 → Faz 3`)
 
-| Sprint | Görev Aralığı | Odak Alanı | Şartname (Spec) |
-|---|---|---|---|
-| **Sprint 1** | `T-024` – `T-026` | `.lnote` `packageV2`, ikili vuruş kodeki, Arena Undo/Redo | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) |
-| **Sprint 2** | `T-027` – `T-028` | SQLite + Cold-Path UI Tercihleri + Adaptif Workspace + 5-Kategorili Ayarlar/İkonlar + QuickLook; 50/50 Canlı Önizlemeli Şablonlar + Dual-CTA + Şifreli Kasa | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
-| **Sprint 3** | `T-029` – `T-032` | PDFKit + `PdfImageShrinker`, Çevrimdışı Office, Zengin Metin/LaTeX, Bantlı Export | [`06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) |
-| **Sprint 4** | `T-033` – `T-036` | HLC+OR-Set CRDT (İşbirlikçi Undo!), CloudKit/WebDAV Delta Sync, WS & LAN HTTP | [`07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) |
-| **Sprint 5** | `T-037` – `T-039` | 15-dk Ses + Yüzen Ses Kapsülü (`SegmentedSeekBar`) + Live Activity, Cihaz İçi STT, Hibrit OCR + `~300pt` Güzelleştirme Paneli + FTS5 | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
-| **Sprint 6** | `T-040` – `T-042` | 4-Katmanlı 0-Ağırlıklı AI (`AI / Convert to Text`), Sembolik Matematik CAS, FSRS/Anki/Feynman + Yüzen Sayaç Hapı & `LinkBreadcrumb` | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
+> **Kanonik Faz Kuralı ([`docs/TASKBOARD.md`](../TASKBOARD.md) ile %100 hizalı):** Aşağıdaki sprint bölümleri teknik modül gruplamasıdır; **gerçek uygulama sırası** aşağıdaki **3-Fazlı Uygulama Haritası**'dır. Önce **Faz 1 (5 görev · MVP)** bitirilir, ardından **Faz 2 (8 görev · Pro v1.0)** (`T-034` Faz 3 `T-033`'ü beklemeden `T-024`/`T-027` üzerinde içerik-adresli delta sync + çakışma kartıyla başlar!) ve son olarak **Faz 3 (6 görev · Ekosistem v2.0)** uygulanır.
+
+| Faz | Zaman & Boyut Bütçesi | Süleyman Görevleri & Önerilen Sıra (19 Görev) | UI Fazı (Bu Fazda Süleyman'ın Kurduğu Arayüzler) | Şartname (Spec) |
+|---|---|---|---|---|
+| **Faz 1 · Çekirdek MVP** | **Hf 1–8 · `< 25 MB`** | **5 görev:** `T-024` → `T-025` → `T-026` → `T-027` → `T-028` | **Çekirdek Workspace UI (`T-027` + `T-028`):** Adaptif Workspace Ana Ekran (`iPad` + `iPhone` alt başparmak kapsülü) + `UiPreferencesApi` + 5-Kategorili Ayarlar + yeniden başlatmasız 8–10 alternatif uygulama ikonu + $O(1)$ QuickLook; 50/50 Canlı Önizlemeli Not Oluşturma (`CreateNoteDialogView`) + Dual-CTA Şablon Değiştirici (`Sadece Bu Sayfa` / `Tüm Sayfalar`) + Şifreli Kasa kilit ekranı | [`05`](../specs/05_document_format_storage_and_undo.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+| **Faz 2 · Pro Tablet v1.0** | **Hf 9–18 · `< 45 MB`** | **8 görev:** `T-029` → `T-030` → `T-031` → `T-032` → `T-034` *(Faz 3 `T-033`'ü beklemeden `T-024`/`T-027` ile başlar)* → `T-035` → `T-039` → `T-041` | **Pro Belge, Bulut, OCR & CAS UI (`T-029`, `T-031`, `T-032`, `T-035`, `T-039`, `T-041`):** PDF parolalı açılış/outline/link gezgini, Zengin Metin + satır içi KaTeX/LaTeX kartları + `VisionKit` tarayıcı/kırpıcı, Export seçenekleri, Sürüm Geçmişi (`5 Auto / 3 Pinned`) & Çakışma Çözüm Kartı + `SyncStatusPill`, `~300 pt` El Yazısı Güzelleştirme & `ConvertToTextSheet`, MathLive/KaTeX Bilimsel Hesap Makinesi | [`06`](../specs/06_pdf_offline_office_and_export.md) · [`07`](../specs/07_crdt_sync_cloud_and_collab.md) · [`08`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+| **Faz 3 · Ekosistem v2.0** | **Hf 19–30 · On-Demand** | **6 görev:** `T-037` → `T-038` → `T-040` → `T-042` → `T-033` → `T-036` | **Ses, AI, Çalışma & Canlı İşbirliği UI (`T-037`, `T-038`, `T-040`, `T-042`, `T-036`):** Yüzen Ses Kapsülü (`SegmentedSeekBar` + 15-dk parça/yer imi) + WidgetKit Live Activity, 3-sekmeli Sesli Not Stüdyosu, AI Asistan Sohbet/Yan Panel + Kement `AI / Convert to Text`, FSRS-5 3B Kart Destesi + 6-Aşamalı Feynman + Yüzen Pomodoro/Sayaç Hapı + `LinkBreadcrumb`, Canlı İşbirliği Lazer İmleç + Ses Odası Çubuğu + `60 KB` LAN Web UI | [`07`](../specs/07_crdt_sync_cloud_and_collab.md) · [`08`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09`](../specs/09_ui_ux_design_system.md) |
+
+### Dev B (Süleyman) Sprint Haritası Özeti (Teknik Modül Referansı)
+
+| Sprint | Görev Aralığı | Faz Dağılımı | Odak Alanı | Şartname (Spec) |
+|---|---|---|---|---|
+| **Sprint 1** | `T-024` – `T-026` | Tümü **Faz 1 · MVP** | `.lnote` `packageV2`, ikili vuruş kodeki, Arena Undo/Redo | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) |
+| **Sprint 2** | `T-027` – `T-028` | Tümü **Faz 1 · MVP** | SQLite + Cold-Path UI Tercihleri + Adaptif Workspace + 5-Kategorili Ayarlar/İkonlar + QuickLook; 50/50 Canlı Önizlemeli Şablonlar + Dual-CTA + Şifreli Kasa | [`05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
+| **Sprint 3** | `T-029` – `T-032` | Tümü **Faz 2 · Pro v1.0** | PDFKit + `PdfImageShrinker`, Çevrimdışı Office, Zengin Metin/LaTeX, Bantlı Export | [`06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) |
+| **Sprint 4** | `T-033` – `T-036` | `T-034`, `T-035` **Faz 2** · `T-033`, `T-036` **Faz 3** | HLC+OR-Set CRDT (İşbirlikçi Undo!), CloudKit/WebDAV Delta Sync, WS & LAN HTTP | [`07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) |
+| **Sprint 5** | `T-037` – `T-039` | `T-039` **Faz 2** · `T-037`, `T-038` **Faz 3** | 15-dk Ses + Yüzen Ses Kapsülü (`SegmentedSeekBar`) + Live Activity, Cihaz İçi STT, Hibrit OCR + `~300pt` Güzelleştirme Paneli + FTS5 | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
+| **Sprint 6** | `T-040` – `T-042` | `T-041` **Faz 2** · `T-040`, `T-042` **Faz 3** | 4-Katmanlı 0-Ağırlıklı AI (`AI / Convert to Text`), Sembolik Matematik CAS, FSRS/Anki/Feynman + Yüzen Sayaç Hapı & `LinkBreadcrumb` | [`08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) · [`09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) |
 
 ---
 
 ## SPRINT 1 — Belge Formatı, Kompakt Kodek & Undo/Redo Motoru (`T-024` – `T-026`)
 
-### `T-024` — Temiz-Oda `.lnote` `packageV2` Belge Konteyneri (`crates/ink-doc/`)
+### `T-024` — Temiz-Oda `.lnote` `packageV2` Belge Konteyneri (`crates/ink-doc/`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** Yok! (`crates/ink-contracts/` v1 Day-0'da kilitli olduğundan Dev B `T-024`'e ve Dev A `T-001`'e 1. günün 1. dakikasından itibaren %100 paralel başlar!)
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-024` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
@@ -110,7 +120,7 @@ cargo fmt --all -- --check; cargo clippy -p ink-doc --all-targets -- -D warnings
 
 ---
 
-### `T-025` — Kompakt İkili Vuruş Kodeki (`crates/ink-doc/src/codec/`)
+### `T-025` — Kompakt İkili Vuruş Kodeki (`crates/ink-doc/src/codec/`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-001` ve `T-024` `main` dalına merge edilmiş olmalı *(İmran `T-003`/`T-007` ile pre-baked genişlik bayrağını onaylamışsa kontrol et; değilse `ink-contracts` bayrağı üzerinden devam et)*.
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-025` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (§5.4).
@@ -147,7 +157,7 @@ cargo clippy -p ink-doc --all-targets -- -D warnings; cargo test -p ink-doc code
 
 ---
 
-### `T-026` — Rust Arena Tabanlı Komut Undo/Redo Motoru (`crates/ink-doc/src/undo/`)
+### `T-026` — Rust Arena Tabanlı Komut Undo/Redo Motoru (`crates/ink-doc/src/undo/`) [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-024` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-026` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
@@ -190,7 +200,7 @@ cargo clippy -p ink-doc --all-targets -- -D warnings; cargo test -p ink-doc undo
 
 ## SPRINT 2 — SQLite Metadata, Prosedürel Şablonlar & Şifreli Kasa (`T-027` – `T-028`)
 
-### `T-027` — Yerel Metadata Deposu (`meta.sqlite`), UI/Kalem Ergonomisi Kalıcılığı (`UniFFI`), Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook
+### `T-027` — Yerel Metadata Deposu (`meta.sqlite`), UI/Kalem Ergonomisi Kalıcılığı (`UniFFI`), Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-024` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-027` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 4 & Bölüm 8 Soğuk Yol UI Sözleşmeleri).
@@ -232,7 +242,7 @@ cargo clippy -p ink-storage -p ink-ffi --all-targets -- -D warnings; cargo test 
 
 ---
 
-### `T-028` — Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`), 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Kriptografik Not Kasası
+### `T-028` — Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`), 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Kriptografik Not Kasası [Faz 1 · MVP]
 
 - **Bağımlılık Kontrolü:** `T-027` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-028` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
@@ -275,7 +285,7 @@ cargo clippy -p ink-storage --all-targets -- -D warnings; cargo test -p ink-stor
 
 ## SPRINT 3 — PDF Motoru, Çevrimdışı Office, Zengin Metin & Bantlı Export (`T-029` – `T-032`)
 
-### `T-029` — Yüksek Performanslı PDF Motoru & `PdfImageShrinker` OOM Kalkanı
+### `T-029` — Yüksek Performanslı PDF Motoru & `PdfImageShrinker` OOM Kalkanı [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-024` `main` dalına merge edilmiş olmalı *(İmran'ın `T-014` Xcode projesi henüz oluşmadıysa Swift modül dosyalarını + `PdfEngineAdapter` protokolünü ve `PdfEngineTests.swift` testlerini bağımsız oluştur)*.
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-029` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
@@ -316,7 +326,7 @@ cargo test --workspace; gh run watch --exit-status
 
 ---
 
-### `T-030` — %100 Çevrimdışı JS Office → PDF Dönüştürücü (`apple/InkForgeApp/OfficeConvert/`)
+### `T-030` — %100 Çevrimdışı JS Office → PDF Dönüştürücü (`apple/InkForgeApp/OfficeConvert/`) [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-029` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-030` bölümü).
@@ -357,7 +367,7 @@ gh run watch --exit-status
 
 ---
 
-### `T-031` — Zengin Metin Kutusu, Satır İçi KaTeX/LaTeX Matematik Kartları & `VisionKit` Belge Tarayıcı
+### `T-031` — Zengin Metin Kutusu, Satır İçi KaTeX/LaTeX Matematik Kartları & `VisionKit` Belge Tarayıcı [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-024`, `T-026`, `T-027` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-031` bölümü).
@@ -398,7 +408,7 @@ cargo test -p ink-doc; gh run watch --exit-status
 
 ---
 
-### `T-032` — OOM-Korumalı Bantlı Akış Export & Çok Formatlı İçe/Dışa Aktarım Merkezi
+### `T-032` — OOM-Korumalı Bantlı Akış Export & Çok Formatlı İçe/Dışa Aktarım Merkezi [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-024`, `T-025`, `T-029` `main` dalına merge edilmiş olmalı *(İmran'ın `T-017` `SnapshotTarget` hazır değilse mock `BandRasterSource` bant üreticisiyle Rust streaming çekirdeğini %100 test et!)*.
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-032` bölümü).
@@ -442,7 +452,7 @@ cargo clippy -p ink-doc --all-targets -- -D warnings; cargo test -p ink-doc expo
 
 ## SPRINT 4 — CRDT Motoru, Çoklu Bulut Sync & Gerçek Zamanlı İşbirliği (`T-033` – `T-036`)
 
-### `T-033` — Rust HLC + OR-Set CRDT Motoru (Nedensel İşbirlikçi Undo/Redo ile!)
+### `T-033` — Rust HLC + OR-Set CRDT Motoru (Nedensel İşbirlikçi Undo/Redo ile!) [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-001`, `T-024`, `T-026` `main` dalına merge edilmiş olmalı. *(Tamamen Süleyman'ın Windows PC'sinde %100 saf Rust olarak geliştirilir ve matematiksel olarak kanıtlanır!)*
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-033` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
@@ -483,9 +493,10 @@ cargo clippy -p ink-crdt --all-targets -- -D warnings; cargo test -p ink-crdt --
 
 ---
 
-### `T-034` — Birleşik `CloudStorageAdapter` (`CKSyncEngine` + WebDAV + Drive + OneDrive + S3)
+### `T-034` — Birleşik `CloudStorageAdapter` (`CKSyncEngine` + WebDAV + Drive + OneDrive + S3) [Faz 2 · Pro v1.0]
 
-- **Bağımlılık Kontrolü:** `T-024`, `T-033` `main` dalına merge edilmiş olmalı.
+- **Bağımlılık Kontrolü:** `T-024`, `T-027` `main` dalına merge edilmiş olmalı *(Faz 2'de `T-033` CRDT beklenmeden içerik-adresli delta sync + çakışma kartı ile başlar; Faz 3 `T-033` geldiğinde otomatik CRDT birleştirme katmanı eklenir)*.
+- **Faz Notu:** `T-034` ve `T-035` Faz 2'de (Pro Tablet v1.0) yalnızca `T-024` (`.lnote` içerik-adresli parça deposu) ve `T-027` (`sync_state`) üzerinde çalışır; Faz 3'teki `T-033` CRDT motoru bu iki görevi bloklamaz.
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-034` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
@@ -524,7 +535,7 @@ cargo clippy -p ink-sync --all-targets -- -D warnings; cargo test -p ink-sync
 
 ---
 
-### `T-035` — Delta Senkronizasyon Durum Makinesi, Sürüm Geçmişi & Çakışma Çözüm UX'i
+### `T-035` — Delta Senkronizasyon Durum Makinesi, Sürüm Geçmişi & Çakışma Çözüm UX'i [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-034` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-035` bölümü).
@@ -565,7 +576,7 @@ cargo clippy -p ink-sync --all-targets -- -D warnings; cargo test -p ink-sync
 
 ---
 
-### `T-036` — Gerçek Zamanlı İşbirliği WebSocket Protokolü, Sesli Odalar & `60 KB` Yerel Wi-Fi HTTP Aktarım
+### `T-036` — Gerçek Zamanlı İşbirliği WebSocket Protokolü, Sesli Odalar & `60 KB` Yerel Wi-Fi HTTP Aktarım [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-033`, `T-034`, `T-035` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-036` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
@@ -608,7 +619,7 @@ cargo clippy -p ink-sync --all-targets -- -D warnings; cargo test -p ink-sync co
 
 ## SPRINT 5 — Ses-Vuruş Senkronu, Cihaz İçi STT & El Yazısı OCR (`T-037` – `T-039`)
 
-### `T-037` — Kesinti-Dirençli 15-dk Segmentli Ses Kaydı (`timeOffset`), Yüzen Ses Kapsülü (`SegmentedSeekBar`) & WidgetKit Live Activity
+### `T-037` — Kesinti-Dirençli 15-dk Segmentli Ses Kaydı (`timeOffset`), Yüzen Ses Kapsülü (`SegmentedSeekBar`) & WidgetKit Live Activity [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-024`, `T-027` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-037` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 & 8) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
@@ -649,7 +660,7 @@ cargo test --workspace; gh run watch --exit-status
 
 ---
 
-### `T-038` — Cihaz İçi Konuşma-Metin (STT) & Sesli Not Stüdyosu
+### `T-038` — Cihaz İçi Konuşma-Metin (STT) & Sesli Not Stüdyosu [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-037` `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-038` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
@@ -690,7 +701,7 @@ cargo clippy -p ink-study --all-targets -- -D warnings; cargo test -p ink-study 
 
 ---
 
-### `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı OCR, `~300pt` El Yazısı Güzelleştirme Paneli & Arka Plan `ocrDirty` SQLite FTS5 İndeksleyici
+### `T-039` — Sıfır-Ağırlıklı Hibrit El Yazısı OCR, `~300pt` El Yazısı Güzelleştirme Paneli & Arka Plan `ocrDirty` SQLite FTS5 İndeksleyici [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-027` (`meta.sqlite` FTS5 & `LassoFilterMask`) `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-039` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Popup #10 & #11) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 8 `LassoFilterMask`).
@@ -734,7 +745,7 @@ cargo clippy -p ink-ocr-prep -p ink-study -p ink-storage --all-targets -- -D war
 
 ## SPRINT 6 — 4-Katmanlı AI Asistanı, Sembolik Matematik CAS & Öğrenci Ekosistemi (`T-040` – `T-042`)
 
-### `T-040` — Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement `AI / Convert to Text` Merkezi
+### `T-040` — Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement `AI / Convert to Text` Merkezi [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-031` (LaTeX blokları) ve `T-039` (FTS5 yerel RAG indeksi & OCR) `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-040` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Kement 5-Birincil Eylem Çubuğu & Bölüm 6 Yan Panel) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
@@ -775,7 +786,7 @@ cargo clippy -p ink-study --all-targets -- -D warnings; cargo test -p ink-study 
 
 ---
 
-### `T-041` — İsteğe Bağlı Çevrimdışı Sembolik Matematik CAS & Bilimsel Hesap Makinesi
+### `T-041` — İsteğe Bağlı Çevrimdışı Sembolik Matematik CAS & Bilimsel Hesap Makinesi [Faz 2 · Pro v1.0]
 
 - **Bağımlılık Kontrolü:** `T-031` (LaTeX blokları) `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-041` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
@@ -817,7 +828,7 @@ cargo clippy -p ink-math-cas -p ink-study --all-targets -- -D warnings; cargo te
 
 ---
 
-### `T-042` — Öğrenci Aktif Çalışma Ekosistemi (`crates/ink-study/` + Yüzen Sayaç Hapı & `LinkBreadcrumb` — Final Görev!)
+### `T-042` — Öğrenci Aktif Çalışma Ekosistemi (`crates/ink-study/` + Yüzen Sayaç Hapı & `LinkBreadcrumb` — Final Görev!) [Faz 3 · Ekosistem v2.0]
 
 - **Bağımlılık Kontrolü:** `T-027`, `T-037`, `T-040` ve İmran'ın `T-008` (Maskeleme Bandı) `main` dalına merge edilmiş olmalı.
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-042` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 Yüzen Sayaç Hapı, `PageIndicator` `LinkBreadcrumb` & Liquid Glass token'ları) & [`docs/CONTRACTS.md`](../CONTRACTS.md).

@@ -119,3 +119,24 @@ Full evidence and external doc verification live in [`docs/CLAUDE_AUDIT_TRIAGE.m
 2. **Orphan Contract Identifier ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md)):** Replaced an undefined section-3 eraser config symbol in the heading/TOC with the canonical [`CONTRACTS.md`](./CONTRACTS.md) §8.3 struct name `EraserPreferences`.
 3. **Cross-Spec Task Alignment (`T-027` vs `T-028`):** Aligned [`TASKBOARD.md`](./TASKBOARD.md) and [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) with [`05_document_format_storage_and_undo.md`](./specs/05_document_format_storage_and_undo.md) and [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) so the 5-Category `NavigationSplitView` Settings (`WorkspaceSettingsSplitView`) and 8–10 restart-free Alternate App Icons (`setAlternateIconName`) consistently belong to **`T-027`**, while **`T-028`** owns procedural templates (`< 20 KB`), 50/50 Create Note, Dual-CTA Template Switcher, and Argon2id/ChaCha20-Poly1305 Vault.
 4. **Cold-Path Bridge & Field-Name Parity ([`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md), [`04_ipad_touch_ui_and_multiwindow.md`](./specs/04_ipad_touch_ui_and_multiwindow.md)):** Replaced an orphan Cold-Path preferences bridge name with canonical `UiPreferencesApi`, aligned legacy left/right/collapsed toolbar ID field names to [`CONTRACTS.md`](./CONTRACTS.md) §8.1 `leadingToolIds`/`trailingToolIds`/`hiddenToolIds`, and unified the Floating Pen Case edge-snap drag threshold from `< 28 pt` to `<= 72 pt` (matching [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) §1.3).
+
+---
+
+## 6. Rev 5 — 3-Fazlı Mühendislik Yol Haritası (`Faz 1 / Faz 2 / Faz 3`) ve UI Faz Dağılımı Doğrulaması
+
+> **Rev 5 Auditor:** `phase-verifier-push` (Programmatic Parity Verifier & GitHub Publisher)  
+> **Audit Date:** 2026-12-06  
+> **Scope:** 7 documentation files (`README.md`, `docs/00_MASTER_ARCHITECTURE.md`, `docs/TASKBOARD.md`, `docs/specs/09_ui_ux_design_system.md`, `docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md`, `docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md`, and `docs/VERIFICATION_REPORT.md`)  
+> **Code Freeze Proof:** `0` Rust, Swift, `ink-contracts`, Xcode, or CI workflow files modified (live CI baseline `96c37d0` remains intact)  
+> **Rev 5 Verdict:** **PASS — 0 Defects Found Across 100% Cross-File Parity & Hygiene Checks**
+
+### 6.1. Programmatic Audit Checks & Measured Counts
+
+| Verification Gate | Tooling / Method | Scope & Measured Proof | Result |
+|---|---|---|---|
+| **Git Scope & Code Freeze** | `git status --short` | Strictly 6 roadmap/playbook/spec docs + this report (`0` Rust/Swift/CI/contract diffs) | **PASS** |
+| **3-Phase Cross-File Parity (`23 + 12 + 7 = 42`)** | Programmatic task-by-task parser across [`TASKBOARD.md`](./TASKBOARD.md), [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md), and [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) | **Faz 1 (23):** `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020` (Dev A: `18`) + `T-024`..`T-028` (Dev B: `5`) • **Faz 2 (12):** `T-016`, `T-021`..`T-023` (Dev A: `4`) + `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` (Dev B: `8`) • **Faz 3 (7):** `T-008` (Dev A: `1`) + `T-033`, `T-036`..`T-038`, `T-040`, `T-042` (Dev B: `6`) — **42/42 exact match** | **PASS (42/42)** |
+| **Faz 2 Sync Decoupling (`T-034`)** | Programmatic column & section parser in [`TASKBOARD.md`](./TASKBOARD.md) and [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) | `T-034` depends strictly on `` `T-024`, `T-027` `` (decoupled from Faz 3 `T-033` CRDT) in both files | **PASS** |
+| **UI-per-Phase Alignment (`09_ui_ux_design_system.md` §9)** | Programmatic table verifier on §§9.1 & 9.2 of [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) | All `12/12` UI-bearing tasks (`T-008`, `T-016`, `T-019`..`T-023`, `T-027`, `T-028`, `T-037`, `T-040`, `T-042`) match exact canonical `Faz 1 / Faz 2 / Faz 3` assignments in both summary and component matrix | **PASS (12/12)** |
+| **Taskboard, Swarm & Agent Policy Integrity** | Programmatic repo audit | `42/42` `Todo` rows in `TASKBOARD.md`; `/swarm` prompt blocks intact (`Dev A: 24`, `Dev B: 20`); `6/6` `.agents/skills/*`; valid `.agents/model-policy.json`; `İmran`/`Süleyman` naming (`0` `Friend`/`Arkadaş` regressions); `0` clean-room leaks | **PASS** |
+| **Markdown Links & Fenced Code Blocks** | Code-stripped relative link resolver + fence parity check | All `30 / 30` `.md` files scanned: `0` broken relative links (`80+` links verified), `0` unbalanced code fences (`README`: 8, `00_MASTER`: 6, `TASKBOARD`: 2, `09_ui_ux`: 8, `DEV_A`: 94, `DEV_B`: 78, `VERIFICATION_REPORT`: 0) | **PASS** |

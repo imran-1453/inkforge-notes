@@ -15,11 +15,21 @@ Proje, iki büyük endüstriyel referans sınıfının (yüksek frekanslı 240 H
 | **Cam-Gecikmesi (120 Hz ProMotion)** | `<= 8.33 ms` (1 kare) | iPadOS 18+ `UIUpdateLink` (`wantsLowLatencyEventDispatch`) + 240 Hz `coalescedTouches` |
 | **Sıcak Yol Köprü Bedeli** | `~2–5 ns` (`0 ms` hissedilen fark) | Saf `extern "C"` C-ABI + Apple Silicon `.storageModeShared` üçlü `MTLBuffer` halkası |
 | **Windows'ta Geliştirme Payı** | **`%75–80` kod** | Saf Rust Çekirdek (`crates/*`) + `ink-sandbox` (`egui`/`winit`) canlı Windows çizim penceresi |
-| **İlk Kurulum Paket Boyutu** | **`< 45 MB`** (Faz 1–3 `< 25 MB`) | Prosedürel vektör şablon (`< 20 KB`), 0 gömülü CoreML ağırlığı, ODR on-demand varlıklar |
+| **İlk Kurulum Paket Boyutu** | **`< 45 MB`** (Faz 1 MVP `< 25 MB`) | Prosedürel vektör şablon (`< 20 KB`), 0 gömülü CoreML ağırlığı, ODR on-demand varlıklar |
 | **Poligon Silgi & Geometri** | `< 250 µs` p99, `0` jank | Saf Rust `i_overlay` Boolean Difference + `rstar` R*-Tree + 0-ms ML-siz şekil/karalama |
 | **UI/UX & Kalem Ergonomisi** | `1:1 pt` / `≥ 44×44pt` HIG + Liquid Glass | Çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, `ArcMenu`, izole paletler + damlalık, 1-tık Göz Koruma ([`09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md)) |
 | **İşbirliği & Bulut Eşitleme** | Çevrimdışı CRDT + **Canlı Undo/Redo** | Rust HLC + OR-Set CRDT + `CKSyncEngine` (CloudKit) + WebDAV / Google Drive / OneDrive |
 | **Gelecek Android Desteği** | Tek komutla hazır (`cargo ndk`) | `16 KB` ELF `PT_LOAD` hizalamalı `cdylib` + `@CriticalNative` + `CanvasRenderBackend` |
+
+### 3-Fazlı Yol Haritası (Faz 1 / Faz 2 / Faz 3 & UI Dağılımı)
+
+Tüm **42 görev (`T-001`..`T-042`)** [docs/TASKBOARD.md](docs/TASKBOARD.md) ve [docs/00_MASTER_ARCHITECTURE.md](docs/00_MASTER_ARCHITECTURE.md) içinde 3 aşamalı mühendislik fazına bölünmüştür:
+
+| Faz | Zaman & Paket | Görev (Dev A / Dev B) | Çekirdek Kapsam | Faz UI/UX Dağılımı ([`09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md)) |
+|---|---|---:|---|---|
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`23`** (`18` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`, `T-024`..`T-028` (`ink-math`, fırça, silgi, sandbox, C-ABI, Metal 3, `.lnote`, Undo, SQLite/FTS5, Kasa) | `InkTouchView` + `UIUpdateLink` (`T-019`); Çift `Floating`/`TopSticky` araç çubuğu, `CustomPenCase` + `PenBarrelView`, 4-kanallı Silgi, 10 `~300pt` popover + `BrushPreviewCanvas`, izole paletler + damlalık, Pencil Pro `ArcMenu`/Barrel Roll (`T-020`); Akışkan `Workspace Home` + 5-kategorili Ayarlar + 8–10 ikon (`T-027`); 50/50 Not Oluşturma + Çift-CTA Şablon Değiştirici (`T-028`) |
+| **Faz 2: Pro Tablet v1.0** | Hf 9–18 · **`< 45 MB`** | **`12`** (`4` / `8`) | `T-016`, `T-021`..`T-023`, `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` (PDF, %100 çevrimdışı Office→PDF, Export, `CKSyncEngine`/WebDAV delta sync, TR OCR/FTS5, CAS) | OKLab Akıllı Gece Modu (`T-016`); Okuma/Odak Modu, 1-Tık Görünüm/Göz Koruma, `Sketch Locator`, Zoom Kilidi (`T-021`); Çoklu Katman Paneli (`T-022`); Çoklu Sekme, 4-Yönlü Split (`Reading in Duplicate`), 4-Sekmeli Yan Panel, Video PiP/Tarayıcı, `5+•••` Kement Çubuğu (`T-023`) |
+| **Faz 3: Ekosistem v2.0** | Hf 19–30 · **On-Demand** | **`7`** (`1` / `6`) | `T-008`, `T-033`, `T-036`..`T-038`, `T-040`, `T-042` (CRDT + Canlı İşbirliği, Ses/STT, 4-Katmanlı AI/RAG, Feynman/FSRS-5/Anki) | Maskeleme Bandı `All Hidden / All Display` (`T-008`); Yüzen Ses Kapsülü + `SegmentedSeekBar` + Live Activity (`T-037`); `AI Pen` / El Yazısı Güzelleştirme & RAG paneli (`T-040`); Yüzen Pomodoro hapı, Feynman & FSRS-5/Anki arayüzü (`T-042`) |
 
 ---
 
