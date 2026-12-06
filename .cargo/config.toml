@@ -8,9 +8,11 @@ incremental = true
 # ---------------------------------------------------------------------------
 # iPadOS / iOS Targets (built on macOS CI `macos-15` or shared Mac mini)
 # ---------------------------------------------------------------------------
+# Universal 64-bit iPadOS baseline (NEON SIMD is enabled by default on aarch64).
+# Do NOT pin `target-cpu=apple-a14`: iPadOS 17/18 supports A10/A12/A13 iPads,
+# where ARMv8.4/v8.5-A instructions would trap with SIGILL at runtime.
 [target.aarch64-apple-ios]
 rustflags = [
-    "-C", "target-cpu=apple-a14",
     "-C", "relocation-model=pic",
 ]
 

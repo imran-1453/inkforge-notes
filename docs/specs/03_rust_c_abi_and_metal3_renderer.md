@@ -48,7 +48,7 @@ flowchart LR
   1. `crates/ink-ffi/` içinde tüm 240 Hz sıcak yol fonksiyonlarının saf `extern "C"` olarak export edilmesi.
   2. `cbindgen` ile `ink_core.h` + `module.modulemap` otomatik üretimi.
   3. Bit-paketli `u64` delta dönüşleri `(offset << 32) | count` ve çoklu çıktı için `StrokePatchHeader`.
-  4. `panic = "abort"` (Release profili) + FFI sınırında `std::panic::catch_unwind` + `InkFfiStatus` hata kodları.
+  4. `[profile.release]` `panic = "unwind"` + FFI sınırında `std::panic::catch_unwind` -> `InkFfiStatus::InternalPanic (-99)` + sıcak-yol `#![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]`.
   5. `aarch64-apple-ios` (gerçek iPad) ve `aarch64-apple-ios-sim` (Apple Silicon Simulator) hedeflerini tek `InkCore.xcframework` paketinde toplayan betik.
   6. Gelecek Android köprüsü için paralel `cdylib` (`16 KB` ELF sayfa hizalaması + `@CriticalNative` uyumlu JNI köprü iskeleti).
 
@@ -79,11 +79,11 @@ scripts/
 - `ink-eraser = { path = "../ink-eraser" }`
 - `[target.'cfg(target_os = "android")'.dependencies]`: `jni = { version = "0.21", default-features = false }`
 - `[build-dependencies]`: `cbindgen = "0.27"`
-- Kök `Cargo.toml` Release profili: `panic = "abort"`, `lto = "fat"`, `codegen-units = 1`, `opt-level = 3` (veya boyut kritikse `opt-level = "z"` sıcak yol `ink-math` için `opt-level = 3` override).
+- Kök `Cargo.toml` Release profili: `panic = "unwind"` (`catch_unwind` + `UniFFI` panik çevirisi için zorunlu), `lto = "fat"`, `codegen-units = 1`, `opt-level = "s"`, `strip = true`.
 
 ### 3. Tam Struct / ABI / Header Sözleşmeleri
 
-#### A. Paylaşımlı `#[repr(C)]` Veri Yapıları ([`docs/CONTRACTS.md`](../CONTRACTS.md) ve `crates/ink-contracts/src/hot_path.rs` ile Bit-Birebir Hizalı)
+#### A. Paylaşımlı `#[repr(C)]` Veri Yapıları ([`docs/CONTRACTS.md`](../CONTRACTS.md) ve `crates/ink-contracts/src/lib.rs` ile Bit-Birebir Hizalı)
 
 ```rust
 /// 240 Hz ham dokunma örneği (Swift UITouch -> Rust). Boyut: 48 bayt, Hizalama: 8 bayt.
@@ -198,6 +198,22 @@ pub struct BrushConfigC {
     pub reserved: u32,                // 16-bayt hizalama ve ileri uyumluluk (0)
 }
 const _: () = assert!(core::mem::size_of::<BrushConfigC>() == 48);
+
+/// Silgi bölmesi sonrası oluşan tek bir alt-vuruşun düz tampon tanımlayıcısı. Boyut: 48 bayt, Hizalama: 8 bayt.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EraserSplitDescriptorC {
+    pub removed_id_lo: u64,
+    pub removed_id_hi: u64,
+    pub replacement_id_lo: u64,       // 0 ise tamamen silindi
+    pub replacement_id_hi: u64,
+    pub first_point_offset: u32,
+    pub point_count: u32,
+    pub flags: u32,                   // bit0=WHOLE_REMOVED, bit1=SPLIT_REPLACEMENT
+    pub reserved: u32,
+}
+const _: () = assert!(core::mem::size_of::<EraserSplitDescriptorC>() == 48);
+const _: () = assert!(core::mem::align_of::<EraserSplitDescriptorC>() == 8);
 ```
 
 #### B. Kesin `extern "C"` Fonksiyon İmzaları (`crates/ink-ffi/src/hot_path.rs` — [`docs/CONTRACTS.md`](../CONTRACTS.md) §3 ile Birebir Eşli)
@@ -205,6 +221,9 @@ const _: () = assert!(core::mem::size_of::<BrushConfigC>() == 48);
 ```rust
 /// Opaque motor tutamacı (Magic header 0x494E4B46 "INKF" ile sarılı; Swift'te OpaquePointer).
 pub struct InkEngine;
+
+#[no_mangle]
+pub extern "C" fn ink_core_abi_version() -> u32;
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_engine_create(
@@ -326,6 +345,51 @@ pub unsafe extern "C" fn ink_hit_test_rect(
     out_cap: usize,
     out_written: *mut usize,
 ) -> InkFfiStatus;
+
+/// Son tamamlanan vuruşun 3B-RDP sonrası StrokePoint (24 B) dizisini sıfır-heap dışa aktarır.
+#[no_mangle]
+pub unsafe extern "C" fn ink_stroke_export_points(
+    eng: *const InkEngine,
+    out_points: *mut StrokePoint,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// Aktif sayfa R*-Tree uzamsal indeksini sıfırlar.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_clear(eng: *mut InkEngine) -> InkFfiStatus;
+
+/// Sayfa açılış hidrasyonu, Undo/Redo ve CRDT Add/Transform sonrası vuruşu R*-Tree'ye yazar.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_upsert_stroke(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    layer_id: u32,
+    brush: *const BrushConfigC,
+    points: *const StrokePoint,
+    point_count: usize,
+) -> InkFfiStatus;
+
+/// Undo/Redo ve CRDT Tombstone sonrası vuruşu R*-Tree indeksinden kaldırır.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_remove_stroke(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+) -> InkFfiStatus;
+
+/// ink_eraser_move_slice tarafından biriktirilen bölünmüş alt-vuruşları düz tamponlara aktarır.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_drain_splits(
+    eng: *mut InkEngine,
+    out_splits: *mut EraserSplitDescriptorC,
+    out_split_cap: usize,
+    out_splits_written: *mut usize,
+    out_points: *mut StrokePoint,
+    out_point_cap: usize,
+    out_points_written: *mut usize,
+) -> InkFfiStatus;
 ```
 
 #### C. `module.modulemap` ve `cbindgen.toml`
@@ -364,9 +428,9 @@ include = [
    - `#[inline(always)] pub fn pack_delta(offset: u32, count: u32) -> u64 { ((offset as u64) << 32) | (count as u64) }`
    - Swift tarafında: `let offset = Int(packed >> 32)`, `let count = Int(packed & 0xFFFF_FFFF)`.
    - `packed == u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) hata veya tampon yetersizliği (`BufferTooSmall`) işaretidir; bu durumda Swift `MTLBuffer` kapasitesini `2×` büyütüp çağrıyı tekrarlar.
-3. **Panik Bariyeri & `panic="abort"` Uyumluluğu:**
-   - Geliştirme/test profillerinde (`panic = "unwind"`) her `extern "C"` fonksiyonu `std::panic::catch_unwind(AssertUnwindSafe(|| ...))` ile sarılarak Rust paniğinin C/Swift yığınına sıçraması (Undefined Behavior) engellenir.
-   - Release profilinde `panic = "abort"` açıktır (ikili boyutundan ~400 KB tasarruf + zero unwind table); bu nedenle sıcak yoldaki tüm crate'lerde `#[deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]` zorunludur — dizin taşması derleme zamanında yasaklanır.
+3. **Panik Bariyeri & Release `panic = "unwind"` Güvenliği:**
+   - Hem Debug/Test hem de Release profillerinde (`[profile.release]` `panic = "unwind"`) her `extern "C"` fonksiyonu `std::panic::catch_unwind(AssertUnwindSafe(|| ...))` ile sarılarak Rust paniğinin C/Swift yığınına sıçraması (Undefined Behavior) ve öğrencinin kaydedilmemiş notunu `SIGABRT` ile kaybetmesi önlenir (`InkFfiStatus::InternalPanic = -99` / `u64::MAX`, ayrıca `UniFFI` soğuk-yol panik çevirisi de release'de aktif kalır; `cargo test --release -p ink-ffi` ile CI'da kilitlenir).
+   - Ek savunma derinliği olarak tüm sıcak-yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` zorunludur.
 4. **`.xcframework` Paketleme Betiği (`scripts/build_xcframework.sh`):**
    - Adım 1: `cargo build --release --target aarch64-apple-ios -p ink-ffi`
    - Adım 2: `cargo build --release --target aarch64-apple-ios-sim -p ink-ffi`

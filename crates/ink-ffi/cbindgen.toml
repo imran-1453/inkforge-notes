@@ -19,6 +19,7 @@ include = [
     "StampInstance",
     "StrokePatchHeader",
     "BrushConfigC",
+    "EraserSplitDescriptorC",
     "InkFfiStatus",
     "InkEngine",
 ]

@@ -72,10 +72,13 @@ Klonladıktan hemen sonra aşağıdaki 4 komutun **sıfır hata ve sıfır uyar�
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test --release -p ink-ffi
 cargo run -p ink-sandbox
 ```
 
 Beklenen çıktı: Tüm 11 crate'in birim testleri geçer ve `ink-sandbox` Day-1 duman testi `tessellated 2 vertices` mesajını basar.
+
+> **`Cargo.lock` Kilitleme Kuralı (`B-04`):** `ink-ffi` (`staticlib`/`cdylib`) ve `ink-sandbox` son ürünleri ürettiğimiz için `Cargo.lock` `.gitignore` içinde **değildir**. İlk yerel `cargo test` sonrasında oluşan `Cargo.lock` dosyasını commit edin; böylece Windows, Linux ve `macos-15` CI tamamen deterministik bağımlılık sürümleriyle derler.
 
 ### 1.4 Antigravity Workspace Kurulumu (İki Ayrı Gemini Pro Hesabı İçin)
 
@@ -105,21 +108,21 @@ git config --global user.email "<suleyman-github-eposta>"
 gh auth status
 ```
 
-#### Tam Otomatik `/swarm` `handoff-releaser` Akışı Nasıl Çalışır?
+#### Otomatik `/swarm` `handoff-releaser` Akışı Nasıl Çalışır?
 
-Süleyman yalnızca `git pull` yapıp [`DEV_B_SULEYMAN_PLAYBOOK.md`](DEV_B_SULEYMAN_PLAYBOOK.md) içindeki **Tek Tık Günlük Başlangıç Komutunu** veya ilgili **`T-XXX` `/swarm` promptunu** Antigravity'ye yapıştırır; gerisini **`gemini-4-neon-high`** alt ajanları sırayla halleder:
+Süleyman yalnızca `git pull` yapıp [`DEV_B_SULEYMAN_PLAYBOOK.md`](DEV_B_SULEYMAN_PLAYBOOK.md) içindeki **Tek Tık Günlük Başlangıç Komutunu** veya ilgili **`T-XXX` `/swarm` promptunu** Antigravity'ye yapıştırır; alt ajanlar modeli [`.agents/model-policy.json`](../../.agents/model-policy.json) üzerinden okuyarak sırayla yürütür:
 
-1. **Günlük Senkron & Karşı PR İncelemesi (`pr-reviewer`):** `git checkout main; git pull --rebase origin main` ve `gh pr list --state open` çalışır. İmran'ın (`@imran`) açık bir PR'ı varsa `pr-reviewer` (`.agents/skills/pr-review/SKILL.md`) diff'i `docs/CONTRACTS.md` ve `.agents/rules/ownership.md` açısından denetler; uygunsa `gh pr review --approve` + `gh pr merge --squash --delete-branch` ile birleştirir.
-2. **Sıfır Çakışmalı Paralel Geliştirme (`*-dev`):** Koordinatör (`.agents/skills/swarm-task-execution/SKILL.md`) görevi `feat/suleyman-TXXX` dalında 2–3 münhasır uygulama ajanına böler (her biri `.agents/skills/test-driven-development/SKILL.md` ve hata durumunda `.agents/skills/systematic-debugging/SKILL.md` yükler).
-3. **Bağımsız Kod Doğrulama (`code-verifier`):** Tüm uygulama ajanları bitince `code-verifier` (`.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`) hata, uç durum, sözleşme uyumu, `cargo clippy -- -D warnings` ve `cargo test` / `proptest` kanıtını denetler.
-4. **Tam Otomatik Kapanış & PR (`handoff-releaser`):** `code-verifier` onay verdiği anda `handoff-releaser` (`.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`):
+1. **Günlük Senkron & Karşı PR İncelemesi (`pr-reviewer` — İnsan Onay Kapılı):** `git checkout main; git pull --ff-only origin main` ve `gh pr list --state open` çalışır. İmran'ın (`@imran`) açık bir PR'ı varsa `pr-reviewer` (`.agents/skills/pr-review/SKILL.md`) diff'i `docs/CONTRACTS.md` ve `.agents/rules/ownership.md` açısından denetler, `gh pr checks <PR_NO> --watch` ile CI kapılarını doğrular ve **kullanıcıya (insana) onay özeti sunar**; yalnızca insan açık onay verdiğinde `gh pr merge --squash --delete-branch` çalışır (`contract/*` ve altyapı PR'larında otomatik merge kesinlikle yasaktır).
+2. **Sıfır Çakışmalı Paralel Geliştirme (`impl-*`):** Koordinatör (`.agents/skills/swarm-task-execution/SKILL.md`) görevi `feat/suleyman-TXXX` dalında 2–3 münhasır uygulama ajanına böler (her biri `.agents/skills/test-driven-development/SKILL.md` ve hata durumunda `.agents/skills/systematic-debugging/SKILL.md` yükler).
+3. **Bağımsız Kod Doğrulama (`code-verifier`):** Tüm uygulama ajanları bitince `code-verifier` (`.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`) hata, uç durum, sözleşme uyumu, `cargo clippy -- -D warnings`, `cargo test --workspace` ve `cargo test --release -p ink-ffi` kanıtını denetler.
+4. **Otomatik Kapanış & PR (`handoff-releaser`):** `code-verifier` onay verdiği anda `handoff-releaser` (`.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`):
    - Son test kapılarını çalıştırır,
-   - `docs/TASKBOARD.md` içinde yalnızca ilgili `T-XXX` satırını `In Review` yapar,
-   - `docs/HANDOFF_LOG.md` en üstüne **İmran'ın ajanı (`@imran`)** için ayrıntılı devir kaydı (değişen dosyalar, hazır fonksiyonlar & çağrı örnekleri, açılan sıradaki görevler) yazar,
-   - `feat/suleyman-TXXX` dalında `git commit` + `git push -u origin feat/suleyman-TXXX` yapar,
-   - `gh pr create --base main --head feat/suleyman-TXXX ...` ile GitHub PR'ını otomatik açar!
+   - `docs/TASKBOARD.md` içinde yalnızca ilgili `T-XXX` satırını `Done` yapar (yalnızca squash-merge ile `main`'e geçer; ortak sayaç yok!),
+   - Göreve özel yeni **`docs/handoff/T-XXX.md`** dosyasını oluşturur (sıfır merge çakışması!),
+   - `feat/suleyman-TXXX` dalında **açık dosya listesiyle** (`git add <files>`, `git add -A` yasak!) `git commit` + `git push -u origin feat/suleyman-TXXX` yapar,
+   - `gh pr create --base main --head feat/suleyman-TXXX ...` ile GitHub PR'ını açar!
 
-> **Özet:** Süleyman'ın elle `TASKBOARD.md` veya `HANDOFF_LOG.md` düzenlemesine, commit mesajı yazmasına ya da tarayıcıdan PR açmasına gerek kalmaz — ertesi gün İmran'ın `/swarm` `pr-reviewer` ajanı PR'ı otomatik bulur, inceler ve merge eder!
+> **Özet:** Süleyman'ın elle `TASKBOARD.md` düzenlemesine, commit mesajı yazmasına ya da tarayıcıdan PR açmasına gerek kalmaz — ertesi gün İmran'ın `/swarm` `pr-reviewer` ajanı PR'ı ve CI durumunu inceleyip tek onayla birleştirir!
 
 ---
 
@@ -148,11 +151,12 @@ Dosya: [`.github/workflows/rust-ci.yml`](../../.github/workflows/rust-ci.yml)
 
 - **Tetikleyici:** `main` dalına yapılan push'lar ve tüm Pull Request'ler.
 - **Matris:** Hem `ubuntu-latest` hem `windows-latest` üzerinde paralel çalışır (böylece Windows yol ayracı `\` / `/` veya MSVC-GCC farklılıkları anında yakalanır).
-- **Zorunlu 4 Kapı:**
+- **Zorunlu 5 Kapı:**
   1. `cargo fmt --all -- --check` — Kod biçimi %100 standart.
   2. `cargo clippy --workspace --all-targets -- -D warnings` — Tek bir uyarı bile PR'ı durdurur.
   3. `cargo test --workspace` — Tüm birim ve `proptest` özellik testleri geçer.
-  4. **Boyut Kapısı (`size-gate`):** `libink_ffi.a` / `ink_ffi.lib` release çıktısı `15 MB` üstüne çıkarsa derleme otomatik kırılır.
+  4. `cargo test --release -p ink-ffi` — Release profilinde `panic = "unwind"` + `catch_unwind` FFI panik bariyerini doğrular.
+  5. **Boyut Kapısı (`size-gate`):** Linked paylaşımlı kütüphane (`libink_ffi.so` / `ink_ffi.dll`) release çıktısı `15 MB` üstüne çıkarsa derleme otomatik kırılır.
 
 ### 2.2 `ios-xcframework.yml` — Windows'tan Mac'siz `.xcframework` & TestFlight Üretimi
 
@@ -160,11 +164,11 @@ Dosya: [`.github/workflows/ios-xcframework.yml`](../../.github/workflows/ios-xcf
 
 - **Donanım:** GitHub `macos-15` (3-çekirdek Apple Silicon M1, 7 GB RAM).
 - **Ne Yapar?**
-  1. `aarch64-apple-ios` (fiziksel iPad) ve `aarch64-apple-ios-sim` (Apple Silicon Simulator) hedeflerini kurar.
-  2. `cargo build -p ink-ffi --release --target ...` ile `opt-level = "s"`, `lto = "fat"`, `panic = "abort"`, `strip = true` bayraklarıyla iki statik kütüphane üretir.
-  3. `cbindgen --config crates/ink-ffi/cbindgen.toml` ile `ink_core.h` ve `module.modulemap` dosyalarını oluşturur.
-  4. `xcodebuild -create-xcframework` ile `build/InkCore.xcframework` paketini oluşturur ve 14 gün boyunca GitHub Actions Artifact olarak saklar.
-  5. `apple/InkForgeApp.xcodeproj` Sprint 4 (`T-013`) ile eklendiğinde otomatik iPadOS Simulator derlemesini de çalıştırır.
+  1. `aarch64-apple-ios` (fiziksel iPad — evrensel `aarch64`, A10/A12/A13/A14+/M-serisi uyumlu) ve `aarch64-apple-ios-sim` (Apple Silicon Simulator) hedeflerini kurar.
+  2. Host `libink_ffi.dylib` derleyip sürüm-kilitli `uniffi-bindgen` (`--features bindgen-cli`) ile `ink_ffi.swift` ve `ink_ffiFFI.h` soğuk-yol bağlamalarını üretir.
+  3. `cargo build -p ink-ffi --release --target ...` ile `opt-level = "s"`, `lto = "fat"`, `panic = "unwind"`, `strip = true` bayraklarıyla iki statik kütüphane üretir (`< 15 MB` kapısı).
+  4. `cbindgen --config crates/ink-ffi/cbindgen.toml` ile `ink_core.h` üretir, `ink_ffiFFI.h` ile birleştirerek tek `module.modulemap` (`InkCoreFFI` + `ink_ffiFFI`) ve `build/InkCore.xcframework` paketini oluşturur.
+  5. **1. Günden İtibaren Gerçek Xcode Derlemesi (`C-04`):** `xcodegen generate --spec apple/project.yml` ile `apple/InkForgeApp.xcodeproj` üretir (Git'e commit edilmez!) ve `xcodebuild build -scheme InkForgeApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO` ile tüm Swift kodunu (Sprint 2–3 dahil!) her PR'da doğrular.
 
 ### 2.3 Otomatik TestFlight Yüklemesi İçin GitHub Secrets (Sprint 4'te Eklenir)
 
@@ -218,7 +222,7 @@ GitHub Actions `macos-15` harika bir otomatik derleyicidir ancak **canlı Xcode 
 
 ## 4. İmran + Süleyman + İki `/swarm` AI İçin Sıfır-Çakışma Günlük Koordinasyon Protokolü
 
-İki geliştirici ve iki Antigravity ajanı aynı repoda çalışırken merge çakışması yaşamamanın sırrı **katı dizin sınırları + küçük PR'lar + yazılı el değiştirme (`HANDOFF_LOG.md`)** disiplinidir.
+İki geliştirici ve iki Antigravity ajanı aynı repoda çalışırken merge çakışması yaşamamanın sırrı **katı dizin sınırları + küçük PR'lar + görev başına el değiştirme dosyaları (`docs/handoff/T-XXX.md`)** disiplinidir.
 
 ### 4.1 Günlük Git İş Akışı (Her Görev İçin Standart Döngü)
 
@@ -237,18 +241,21 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 4. TASKBOARD.md durumunu güncelle + HANDOFF_LOG.md'ye kayıt ekle, commit at
-#    (Not: /swarm handoff-releaser 4. ve 5. adımları otomatik yapar!)
-git status
-git add -A
+# 4. TASKBOARD.md satırını `Done` yap + yeni `docs/handoff/T-XXX.md` oluştur, açık dosya yollarıyla commit at
+#    (Not: /swarm handoff-releaser 4. ve 5. adımları otomatik yapar; `git add -A` YASAKTIR!)
+git status --short
+git add <gorev-dosyalari> docs/TASKBOARD.md docs/handoff/T-002.md
 git commit -m "feat(ink-math): T-002 implement 3-channel smoothing and sample merge"
 
-# 5. Push et ve PR aç (karşı geliştiricinin AI'ı inceleyecek)
+# 5. Push et ve PR aç (karşı geliştiricinin AI'ı ve kendisi inceleyecek)
 git push -u origin feat/imran-T002
 gh pr create --fill --reviewer <imran-veya-suleyman-github-kullanici>
 ```
 
-> **Altın Merge Kuralı:** `main` dalına doğrudan `git push` YASAKTIR. GitHub Branch Protection ayarında `rust-ci.yml` yeşil olmadan ve karşı tarafın PR onayı gelmeden merge kilitli olmalıdır. Merge yöntemi olarak her zaman **Squash and merge** seçin (temiz tek commit geçmişi).
+> **Altın Merge Kuralı & GitHub Free Private Repo Uyarısı (`P-04`):**
+> - `main` dalına doğrudan `git push` YASAKTIR. Merge yöntemi olarak her zaman **Squash and merge** seçin (temiz tek commit geçmişi).
+> - **Önemli GitHub Free Plan Sınırı:** GitHub Free planındaki **özel (`private`)** depolarda sunucu tarafı *Branch Protection Rules*, *Repository Rulesets* ve *CODEOWNERS zorlaması* **uygulanmaz** (özel repoda zorlama için **GitHub Education** [öğrenci/akademisyen için ücretsiz Pro], **GitHub Pro ($4/ay)** veya **GitHub Team** gerekir).
+> - Bu nedenle depoda Free planda bile %100 çalışan **[`.github/workflows/pr-guard.yml`](../../.github/workflows/pr-guard.yml)** sahiplik/sözleşme denetçisi + **[`.github/CODEOWNERS`](../../.github/CODEOWNERS)** + `pr-reviewer` **insan onay kapısı** birlikte kullanılır. Hiçbir PR, `rust-ci.yml` + `ios-xcframework.yml` + `pr-guard.yml` yeşil olmadan ve geliştirici açıkça onaylamadan merge edilmez!
 
 ### 4.2 Paylaşımlı Sözleşme Değişiklik Protokolü (`ink-contracts` & `docs/CONTRACTS.md`)
 
@@ -257,7 +264,7 @@ gh pr create --fill --reviewer <imran-veya-suleyman-github-kullanici>
 1. Değişiklik **küçük ve izole tek bir PR** olarak açılır: `contract/TXXX-kisa-aciklama` (normal özellik koduyla karıştırılmaz!).
 2. `ABI_VERSION` kırıcı bir `#[repr(C)]` değişiminde mutlaka `+1` artırılır ve `size_of`/`align_of` testleri güncellenir.
 3. Karşı tarafın Antigravity ajanı `.agents/skills/pr-review/SKILL.md` ile sözleşme PR'ını kontrol eder ve onaylar.
-4. Sözleşme PR'ı `main`'e girdikten sonra her iki taraf `git pull --rebase origin main` yapar; `docs/HANDOFF_LOG.md`'ye sözleşme güncellemesi işlenir.
+4. Sözleşme PR'ı `main`'e girdikten sonra her iki taraf `git pull --rebase origin main` yapar; `docs/handoff/T-XXX.md` kaydına sözleşme güncellemesi işlenir.
 
 ### 4.3 AI'dan AI'a PR İnceleme (Cross-Review) Kopyala-Yapıştır Promptu
 
@@ -270,13 +277,13 @@ Aşağıdakileri tek tek denetle ve somut dosya:satır bulgularıyla Türkçe k�
 1. Sahiplik sınırı ihlali var mı (karşı geliştiricinin dizinine dokunulmuş mu)?
 2. Sıcak yol yasakları çiğnenmiş mi (240 Hz yolda UniFFI/JSON/heap allocation/panic riski, wgpu/CoreML ağırlığı)?
 3. İlgili `docs/specs/0X_*.md` görevindeki tüm kabul kriterleri ve TDD testleri gerçekten yazılmış mı?
-4. `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` güncellenmiş mi?
-Sonuç olarak ONAY (Approve) veya DÜZELTME İSTE (Request Changes) kararı + kopyalanabilir PR yorumu ver.
+4. `docs/TASKBOARD.md` (`Done`) ve yeni `docs/handoff/T-XXX.md` dosyası eklenmiş mi?
+Sonuç olarak ONAY (Approve — İnsan Onayı Bekleniyor) veya DÜZELTME İSTE (Request Changes) kararı + kopyalanabilir PR yorumu ver.
 ```
 
 ### 4.4 Günlük 5 Dakikalık Senkronizasyon Ritmi
 
-- **Güne başlarken:** Kendi playbook'undaki (`DEV_A_IMRAN_PLAYBOOK.md` veya `DEV_B_SULEYMAN_PLAYBOOK.md`) **Tek Tık Günlük Başlangıç `/swarm` Komutunu** yapıştır (`git pull --rebase origin main` → açık PR incele/merge et → `docs/HANDOFF_LOG.md` oku → sıradaki görevi başlat).
+- **Güne başlarken:** Kendi playbook'undaki (`DEV_A_IMRAN_PLAYBOOK.md` veya `DEV_B_SULEYMAN_PLAYBOOK.md`) **Tek Tık Günlük Başlangıç `/swarm` Komutunu** yapıştır (`git pull --ff-only origin main` → açık PR & CI incele, insan onayından sonra merge et → `docs/handoff/` oku → sıradaki görevi başlat).
 - **Gün ortası / PR açılınca:** `handoff-releaser` PR'ı açtıktan sonra karşı tarafa (İmran ↔ Süleyman) kısa mesaj at: *"PR #14 (`T-024`) hazır, günlük `/swarm` ile inceleyip merge edebilirsin."*
 - **Günü kapatırken:** Yarım kalan iş varsa WIP dalına push et (`git push`), `main`'i asla kırık bırakma.
 

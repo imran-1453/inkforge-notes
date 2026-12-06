@@ -1,0 +1,28 @@
+# InkForge Notes — Görev Başına Devir Kayıtları (`docs/handoff/`)
+
+> **Amaç:** Dev A (**İmran / `@imran`**) ve Dev B (**Süleyman / `@suleyman`**) eşzamanlı PR açtığında tek bir `HANDOFF_LOG.md` dosyasında %100 oluşan merge çakışmasını kökten bitirmek.
+> **Kural:** Her tamamlanan `T-XXX` görevi için `handoff-releaser` YALNIZCA yeni ve değişmez **`docs/handoff/T-XXX.md`** dosyasını oluşturur (ör. `T-001.md`, `T-024.md`). Mevcut devir dosyaları düzenlenmez!
+
+---
+
+## Standart `docs/handoff/T-XXX.md` Şablonu
+
+```markdown
+# [YYYY-AA-GG] — `T-XXX` — <Dev A (İmran) | Dev B (Süleyman)>
+
+- **Alıcı Takım Arkadaşı:** `@suleyman` *(veya `@imran`)*
+- **Dal & PR:** `feat/<imran|suleyman>-TXXX-<kisa-ad>` (`#<PR_NO>`)
+- **Özet:** <1-2 cümlede ne üretildiği ve hangi spec kriterlerinin karşılandığı>
+- **Değişen / Eklenen Dosyalar:**
+  - `path/to/file.rs`
+- **Yeni Kamuya Açık API / Fonksiyonlar & Çağrı Örneği:**
+  - `ink_crate::MyType::new(...)` — <ne işe yarar ve nasıl çağrılır>
+- **Sözleşme / API Etkisi:** <Yok | izole `contract/*` PR ile `docs/CONTRACTS.md` §X güncellendi>
+- **Doğrulama Kanıtı (Gerçek Komut Çıktısı):**
+  - `cargo fmt --all -- --check` -> PASS
+  - `cargo clippy --workspace --all-targets -- -D warnings` -> PASS
+  - `cargo test --workspace` -> <N> passed, 0 failed
+  - `cargo test --release -p ink-ffi` -> PASS
+- **Karşı Geliştirici (`@suleyman` / `@imran`) İçin Sonraki Adım:**
+  - <Hangi görevin kilidinin açıldığı ve dikkat edilmesi gereken kesin noktalar>
+```

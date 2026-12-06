@@ -9,11 +9,29 @@ license.workspace = true
 name = "ink_ffi"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = []
+# Host-only feature used in CI/macOS to run the version-locked `uniffi-bindgen` generator.
+# Never enabled when cross-compiling `libink_ffi.a` for iPadOS/Android.
+bindgen-cli = ["uniffi/cli"]
+
 [dependencies]
 ink-brushes = { workspace = true }
 ink-contracts = { workspace = true }
+ink-crdt = { workspace = true }
+ink-doc = { workspace = true }
 ink-eraser = { workspace = true }
 ink-math = { workspace = true }
+ink-storage = { workspace = true }
+ink-study = { workspace = true }
+ink-sync = { workspace = true }
+thiserror = { workspace = true }
+uniffi = { workspace = true }
 
 [lints]
 workspace = true

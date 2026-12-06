@@ -7,15 +7,16 @@
 
 ## 1. Proje Kimliği ve Temel Mimari
 
-- **Proje:** `inkforge-notes` — iPadOS-öncelikli, Android-hazır, ultra düşük gecikmeli (`<= 8.33 ms`) temiz-oda dijital not alma uygulaması.
-- **Mimari:** **Saf Rust Çekirdek (`crates/*`, ~%75–80 kod)** + **İnce Swift 6 / Metal 3 / SwiftUI iPadOS Kabuğu (`apple/*`, ~%20–25 kod)**.
-- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran`**, **Dev B: Süleyman / `@suleyman`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm` + **`gemini-4-neon-high`**) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions `macos-15` veya ortak Mac mini üzerinden yürütülür.
+- **Proje:** `inkforge-notes` — iPadOS 17.0+ (iPadOS 18+/26+/27+ aşamalı zenginleştirme), Android-hazır, ultra düşük gecikmeli (`<= 8.33 ms`) temiz-oda dijital not alma uygulaması.
+- **Mimari:** **Saf Rust Çekirdek (`crates/*`, ~%75–80 kod)** + **İnce Swift 6 / Metal 3 / SwiftUI iPadOS Kabuğu (`apple/*`, ~%20–25 kod, XcodeGen `apple/project.yml`)**.
+- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran`**, **Dev B: Süleyman / `@suleyman`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm`, varsayılan model [`.agents/model-policy.json`](.agents/model-policy.json) üzerinden okunur) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions `macos-15` veya ortak Mac mini üzerinden yürütülür.
 - **Tek Doğruluk Kaynakları (Source of Truth):**
   - Mimari: [`docs/00_MASTER_ARCHITECTURE.md`](docs/00_MASTER_ARCHITECTURE.md)
   - Teknik Sözleşmeler: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
   - Görev Tahtası (`T-001`..`T-042`): [`docs/TASKBOARD.md`](docs/TASKBOARD.md)
   - Görev Spesifikasyonları: `docs/specs/01_*.md` .. `08_*.md`
-  - Günlük Devir: [`docs/HANDOFF_LOG.md`](docs/HANDOFF_LOG.md)
+  - Görev Devir Kayıtları (Sıfır Çakışma): [`docs/handoff/`](docs/handoff/README.md) *(arşiv/yönlendirme: [`docs/HANDOFF_LOG.md`](docs/HANDOFF_LOG.md))*
+  - Swarm Model Politikası: [`.agents/model-policy.json`](.agents/model-policy.json)
 
 ---
 
@@ -24,12 +25,12 @@
 Ayrıntıları [`.agents/rules/architecture.md`](.agents/rules/architecture.md) içinde zorunlu kural olarak tanımlanan bu ilkeler **hiçbir PR'da esnetilemez**:
 
 1. **%100 Clean-Room Hijyeni:** Hiçbir üçüncü parti uygulamadan kopyalanmış kod, decompile dökümü, tescilli varlık, DRM/IAP atlatması veya gömülü API anahtarı/sertifika depoya **ASLA** girmez.
-2. **120 Hz / 1-Kare Cam Gecikmesi (`<= 8.33 ms`):** Apple Pencil 240 Hz sıcak yolunda (`InkTouchView` -> `ink-ffi` -> `ink-math`/`ink-brushes`/`ink-eraser` -> `MTLBuffer` -> Metal 3):
-   - **Sıfır heap tahsisi**, **sıfır `UniFFI`**, **sıfır JSON/Protobuf serileştirmesi**.
+2. **120 Hz / 1-Kare Cam Gecikmesi (`<= 8.33 ms`):** Apple Pencil 240 Hz sıcak yolunda (`InkTouchView` -> `ink-ffi/src/hot_path.rs` -> `ink-math`/`ink-brushes`/`ink-eraser` -> `MTLBuffer` -> Metal 3):
+   - **Sıfır heap tahsisi** (önceden ayrılmış sabit kapasiteli tamponlar), **sıfır `UniFFI`**, **sıfır JSON/Protobuf serileştirmesi**.
    - Yalnızca `#[repr(C)]` + `extern "C"` (`~2–5 ns`) ve Apple Silicon `.storageModeShared` üçlü `MTLBuffer` halkasına doğrudan yazım.
-   - Her `extern "C"` giriş noktasında `std::panic::catch_unwind` ve `out_cap` sınır kontrolü zorunludur.
-3. **iPad'de `wgpu` / `Vello` YASAKTIR:** GPU sunumu doğrudan Swift 6 + Metal 3 + iPadOS 18+ `UIUpdateLink` üzerinden yapılır. (`wgpu`/`Vello` +1–2 kare gecikme ve +10–15 MB boyut ekler.)
-4. **Sıfır Gömülü ML Ağırlığı & `< 45 MB` Paket Tavanı:** `.mlmodelc`, `.gguf`, gömülü CPython (`44 MiB`), monolitik OpenCV (`19 MB`) veya statik 324 PDF şablonu depoya/ana pakete eklenemez. Şekil/karalama algılama `%100` saf geometridir (`< 0.5 ms`); AI ve OCR Apple yerel çerçeveleri (`FoundationModels`, `Vision`, `PKStrokeRecognizer`, `Speech`) + ince SSE istemcisi veya on-demand paketlerle çalışır.
+   - Her `extern "C"` giriş noktasında `std::panic::catch_unwind` ve `out_cap` sınır kontrolü zorunludur; `[profile.release]` içinde `panic = "unwind"` korunur ki `InternalPanic (-99)` ve `UniFFI` panik çevirisi üretimde gerçekten çalışsın.
+3. **iPad'de `wgpu` / `Vello` YASAKTIR:** GPU sunumu doğrudan Swift 6 + Metal 3 + iPadOS 18+ `UIUpdateLink` (iPadOS 17 `CADisplayLink` yedeğiyle) üzerinden yapılır. (`wgpu`/`Vello` +1–2 kare gecikme ve +10–15 MB boyut ekler.)
+4. **Sıfır Gömülü ML Ağırlığı & `< 45 MB` Paket Tavanı:** `.mlmodelc`, `.gguf`, gömülü CPython (`44 MiB`), monolitik OpenCV (`19 MB`) veya statik 324 PDF şablonu depoya/ana pakete eklenemez. Şekil/karalama algılama `%100` saf geometridir (`< 0.5 ms`); AI ve OCR Apple yerel çerçeveleri (`FoundationModels`, `Vision`, `PKStrokeRecognizer`, `Speech`) + ince SSE istemcisi veya on-demand paketlerle çalışır (`#available` + SDK derleme koruması zorunludur).
 5. **Ana İş Parçacığı ve Bellek Zırhı:** Ana iş parçacığında disk I/O, SQLite sorgusu, PDF XObject çözümü, OCR veya ağır poligon kesişimi YASAKTIR (`Watchdog 0.4 s`, `MainThreadTripwire`). Tekil bitmap `os_proc_available_memory() / 4` ve `16,384 px / 100 MP` tavanını aşamaz.
 6. **Gelecek Android Hazırlığı:** `crates/*` (yalnızca `ink-sandbox` hariç) `%100` Apple bağımsız kalır; tüm native hedefler `16 KB` (`0x4000`) ELF `PT_LOAD` hizalamasıyla uyumludur.
 
@@ -37,72 +38,73 @@ Ayrıntıları [`.agents/rules/architecture.md`](.agents/rules/architecture.md) 
 
 ## 3. Sahiplik Sınırları ve Dal / PR İş Akışı
 
-Kesin dizin haritası [`.agents/rules/ownership.md`](.agents/rules/ownership.md) dosyasındadır:
-- **Dev A (İmran / `@imran`):** `T-001`..`T-023` -> `crates/{ink-math,ink-brushes,ink-eraser,ink-sandbox,ink-ffi}/`, `apple/InkForgeApp/{Canvas,Metal,Input}/`
-- **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `apple/InkForgeApp/{Workspace,PDF,OfficeConvert,AudioAI,Study}/`, `apple/Extensions/`
-- **Ortak Sözleşme Alanı:** `crates/ink-contracts/` ve `docs/CONTRACTS.md` -> **Çift onay şarttır!** Her iki geliştirici de PR'ı inceleyip onaylamadan merge edilemez.
+Kesin dizin haritası [`.agents/rules/ownership.md`](.agents/rules/ownership.md) ve [`.github/CODEOWNERS`](.github/CODEOWNERS) dosyalarındadır (ayrıca [`.github/workflows/pr-guard.yml`](.github/workflows/pr-guard.yml) tarafından her PR'da otomatik zorlanır):
+- **Dev A (İmran / `@imran`):** `T-001`..`T-023` -> `crates/{ink-math,ink-brushes,ink-eraser,ink-sandbox}/`, `crates/ink-ffi/{src/hot_path.rs,cbindgen.toml}`, `scripts/`, `apple/InkForgeApp/{Canvas,Metal,Input,HUD,Export}/`, `apple/InkForgeTests/DevA/`
+- **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/{Workspace,Library,Document,PDF,OfficeConvert,Office,Sync,AudioAI,Audio,Study,Collab,TransferViaHTTP}/`, `apple/Extensions/`, `apple/InkForgeTests/DevB/`
+- **Ortak Sözleşme & Altyapı Alanı (Çift Onay Zorunlu):** `crates/ink-contracts/`, `docs/CONTRACTS.md`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, `.github/`, `crates/ink-ffi/{Cargo.toml,src/lib.rs,src/bin/}`, `apple/project.yml`, `apple/InkForgeApp/{Info.plist,InkForgeApp.entitlements,InkForgeApp.swift}`
 
 ### Zorunlu Git & PR Kuralları
 1. **`main` dalına doğrudan push YASAKTIR.**
 2. Her görev kendi kısa ömürlü dalında geliştirilir:
-   - İmran (`@imran`): `feat/imran-T001-rust-workspace` (veya `fix/imran-T003-...`)
+   - İmran (`@imran`): `feat/imran-T001-math-arena` (veya `fix/imran-T003-...`)
    - Süleyman (`@suleyman`): `feat/suleyman-T024-lnote-container` (veya `fix/suleyman-T025-...`)
-   - Ortak sözleşme: `contract/TXXX-kisa-aciklama`
+   - Ortak sözleşme: `contract/TXXX-kisa-aciklama` (normal özellik koduyla karıştırılmaz!)
 3. Her PR yalnızca **tek bir görev (`T-XXX`)** veya atomik bir alt-dilimi kapsar; karşı geliştiricinin dizinlerine dokunmaz.
-4. PR açılmadan önce yerel doğrulama kanıtı (çıktı özeti) üretilir:
+4. PR açılmadan önce yerel doğrulama kanıtı (çıktı özeti) üretilir ve `git add` yalnızca göreve ait açık dosya yollarıyla yapılır (`git add -A` yasaktır):
    - `cargo fmt --all -- --check`
    - `cargo clippy --workspace --all-targets -- -D warnings`
-   - `cargo test --workspace` (ve ilgili crate için `proptest` / `criterion` benchmarkları)
+   - `cargo test --workspace` ve `cargo test --release -p ink-ffi`
+5. **İnsan Onayı Kapısı:** Hiçbir PR insan (İmran/Süleyman) açık onayı ve tüm GitHub Actions CI kontrolleri (`gh pr checks`) yeşil olmadan birleştirilemez.
 
 ---
 
-## 4. Zorunlu `docs/TASKBOARD.md` ve `docs/HANDOFF_LOG.md` Güncelleme Kuralı
+## 4. Zorunlu `docs/TASKBOARD.md` ve `docs/handoff/T-XXX.md` Güncelleme Kuralı
 
-Bir görevi (`T-XXX`) bitirdiğini ilan eden **her PR** aynı commit/PR içinde şu iki dosyayı güncellemek ZORUNDADIR:
+Bir görevi (`T-XXX`) tamamlayan **her PR** aynı commit/PR içinde şu iki güncellemeyi yapmak ZORUNDADIR (sıfır merge çakışması modeli):
 
-1. **`docs/TASKBOARD.md`:** İlgili satırın durumunu `Todo` -> `In Progress` -> `In Review` -> `Done` olarak güncelle; PR numarasını ve son güncelleme tarihini yaz.
-2. **`docs/HANDOFF_LOG.md`:** En üste (en yeni üstte) standart formatla bir devir kaydı ekle:
+1. **`docs/TASKBOARD.md`:** Git-izli durum yalnızca **2 kesin duruma** sahiptir: **`Todo`** ve **`Done`**. `handoff-releaser` yalnızca kendi `T-XXX` satırını `Done` olarak işaretler ve `PR` sütununa dal/PR bilgisini yazar (bu değişiklik `main`'e yalnızca PR squash-merge edildiğinde girer; canlı `In Progress` / `In Review` durumunun tek kaynağı açık GitHub PR'larıdır: `gh pr list --state open`).
+2. **`docs/handoff/T-XXX.md`:** Göreve özel tekil ve değişmez devir dosyası oluşturur (`docs/handoff/README.md` şablonuna göre):
    - Hangi görev (`T-XXX`) ve dal tamamlandı,
    - Oluşturulan/değişen dosyalar ve kamuya açık yeni API/sözleşmeler,
    - Koşulan doğrulama komutları ve ölçüm sonuçları (test sayısı, µs benchmark),
-   - Karşı geliştiricinin (**`@suleyman`** veya **`@imran`**) bu PR'dan sonra açılan veya dikkat etmesi gereken bir sonraki adımı (yeni kamuya açık API ve çağrı örnekleriyle birlikte).
+   - Karşı geliştiricinin (**`@suleyman`** veya **`@imran`**) bir sonraki adımı (yeni kamuya açık API ve çağrı örnekleriyle birlikte).
 
-> **Kural:** `TASKBOARD.md` ve `HANDOFF_LOG.md` güncellenmeden, `code-verifier` onaylamadan ve doğrulama komutları gerçekten çalıştırılmadan hiçbir görev `Done` / `In Review` sayılmaz. Her `/swarm` görevinde bu kapanış ve `gh pr create` işlemi adanmış **`handoff-releaser`** ajanı tarafından tam otomatik yürütülür!
+> **Kural:** `TASKBOARD.md` ve `docs/handoff/T-XXX.md` güncellenmeden, `code-verifier` onaylamadan ve doğrulama komutları gerçekten çalıştırılmadan PR açılmaz. Her `/swarm` görevinde bu kapanış ve `gh pr create` işlemi adanmış **`handoff-releaser`** ajanı tarafından otomatik yürütülür.
 
 ---
 
-## 5. Zorunlu `/swarm` Çalışma Modeli (`gemini-4-neon-high`) ve Beceri Yönlendirme Tablosu
+## 5. Zorunlu `/swarm` Çalışma Modeli ve Beceri Yönlendirme Tablosu
 
-### Zorunlu Model ve 3 Katmanlı `/swarm` Politikası
-- **Tek Model Kuralı:** `T-001`..`T-042` kapsamındaki **tüm `/swarm` alt ajanları** (`impl-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) istisnasız **`gemini-4-neon-high` (Gemini 4 Neon (High))** modeline sabitlenir.
+### Tek Doğruluk Kaynaklı Model ve 3 Katmanlı `/swarm` Politikası
+- **Tek Model Politikası Kaynağı:** Varsayılan `/swarm` alt ajan modeli [`.agents/model-policy.json`](.agents/model-policy.json) dosyasındaki **`default_swarm_model`** alanından okunur (güncel değer: `gemini-4-neon-high`; kota durumunda `fallback_on_quota`). Tüm `enforced_roles` (`impl-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) bu politikaya uyar.
 - **3 Katmanlı Görev Mimarisi:** Her görev şu akışla yürütülür ([`swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md)):
   1. **2–3 Uygulama Ajanı (`impl-*`):** Sıfır dosya çakışmalı iş bölümüyle TDD kodu + test yazar.
   2. **1 Salt-Okunur `code-verifier` Ajanı:** Tüm değişen dosyaları `docs/CONTRACTS.md` ve `docs/specs/*.md` karşısında denetler, `cargo fmt` / `clippy -D warnings` / `cargo test` koşar, **0 kusur** olana dek `impl-*` ajanlarından düzeltme ister.
-  3. **1 Otomatik `handoff-releaser` Ajanı:** `code-verifier` `[approved]` dediğinde final testleri koşar, `docs/TASKBOARD.md` + `docs/HANDOFF_LOG.md` (`@suleyman` veya `@imran` için) günceller, `feat/<imran|suleyman>-TXXX` dalına commit+push yapar ve `gh pr create` ile PR açar.
+  3. **1 Otomatik `handoff-releaser` Ajanı:** `code-verifier` `[approved]` dediğinde final testleri koşar, `docs/TASKBOARD.md` (`T-XXX` -> `Done`) + `docs/handoff/T-XXX.md` günceller, açık dosya listesiyle commit+push yapar ve `gh pr create` ile PR açar.
 
 ### Antigravity Slash Komutları
 | Komut | Ne Zaman Kullan? |
 |---|---|
-| `/swarm` | **Her `T-001`..`T-042` görevi ve her günlük oturum başı senkronizasyonu için ZORUNLU varsayılan akış** (tüm alt ajanlar `gemini-4-neon-high`). |
+| `/swarm` | **Her `T-001`..`T-042` görevi ve her günlük oturum başı senkronizasyonu için ZORUNLU varsayılan akış** (model: `.agents/model-policy.json`). |
 | `/grill-me` | `docs/CONTRACTS.md` veya `crates/ink-contracts/` içinde **ortak sözleşme değişikliği** yapmadan önce tasarım belirsizliklerini netleştirmek için. |
 | `/plan` | Mimari açıdan riskli görevlerde (`T-005`, `T-011`, `T-015`, `T-024`, `T-033`, `T-040`) `/swarm` işçilerini dağıtmadan önce adım adım planı kilitlemek için. |
 | `/goal` | Uzun soluklu benchmark/fuzz görevlerinde (`T-006`, `T-011`, `T-033`) tüm kabul kriterleri sağlanana kadar kesintisiz ilerlemek için. |
 
 ### Beceri Yönlendirme Tablosu (`.agents/skills/` — 6/6 Zorunlu Beceri)
-| Beceri | Dosya | Hangi `/swarm` Rolü Yükler? | Ne Zaman Zorunlu Olarak Yüklenir? | Zorunlu Model |
+| Beceri | Dosya | Hangi `/swarm` Rolü Yükler? | Ne Zaman Zorunlu Olarak Yüklenir? | Model Kaynağı |
 |---|---|---|---|---|
-| **Swarm Task Execution** | [`.agents/skills/swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md) | **Coordinator** | Her `T-001`..`T-042` görevini `/swarm` ile başlatırken (3 katmanlı `impl-*` + `code-verifier` + `handoff-releaser` dağıtımı). | `gemini-4-neon-high` |
-| **Swarm Handoff & Sync** | [`.agents/skills/swarm-handoff-sync/SKILL.md`](.agents/skills/swarm-handoff-sync/SKILL.md) | **`handoff-releaser`** & **Coordinator** | **Bölüm A:** Görev sonunda otomatik test + `TASKBOARD.md` + `HANDOFF_LOG.md` + `git push` + `gh pr create`. **Bölüm B:** İmran veya Süleyman oturum başında `git pull` + açık PR incelemesi/merge + sıradaki görevi başlatırken. | `gemini-4-neon-high` |
-| **Test-Driven Development** | [`.agents/skills/test-driven-development/SKILL.md`](.agents/skills/test-driven-development/SKILL.md) | **`impl-*` (Uygulama Ajanları)** | `crates/*` veya `apple/*` altında her yeni algoritma, codec, fırça, silgi, CRDT veya köprü kodu yazılırken (önce kırmızı test, sonra en yalın yeşil kod). | `gemini-4-neon-high` |
-| **Systematic Debugging** | [`.agents/skills/systematic-debugging/SKILL.md`](.agents/skills/systematic-debugging/SKILL.md) | **`impl-*`** & **`code-verifier`** | Her beklenmedik test hatası, sayısal sapma, `i_overlay` köşe bozulması, FFI çökmesi veya performans regresyonunda (kanıtlı kök neden analizi). | `gemini-4-neon-high` |
-| **Verification Before Completion** | [`.agents/skills/verification-before-completion/SKILL.md`](.agents/skills/verification-before-completion/SKILL.md) | **`code-verifier`** & **`handoff-releaser`** | `code-verifier` `[approved]` vermeden ve `handoff-releaser` PR açmadan / `TASKBOARD.md` güncellemeden HEMEN önce taze `fmt`/`clippy`/`test` kapısı için. | `gemini-4-neon-high` |
-| **Peer PR Review** | [`.agents/skills/pr-review/SKILL.md`](.agents/skills/pr-review/SKILL.md) | **`code-verifier`** & **`pr-reviewer`** | Her `/swarm` görev içi salt-okunur kod denetiminde (`code-verifier`) ve oturum başında İmran (`@imran`) ↔ Süleyman (`@suleyman`) açık PR'larını inceleyip merge ederken (`pr-reviewer`). | `gemini-4-neon-high` |
+| **Swarm Task Execution** | [`.agents/skills/swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md) | **Coordinator** | Her `T-001`..`T-042` görevini `/swarm` ile başlatırken (3 katmanlı `impl-*` + `code-verifier` + `handoff-releaser` dağıtımı). | `.agents/model-policy.json` |
+| **Swarm Handoff & Sync** | [`.agents/skills/swarm-handoff-sync/SKILL.md`](.agents/skills/swarm-handoff-sync/SKILL.md) | **`handoff-releaser`** & **Coordinator** | **Bölüm A:** Görev sonunda otomatik test + `TASKBOARD.md` + `docs/handoff/T-XXX.md` + `git push` + `gh pr create`. **Bölüm B:** Oturum başında `git pull` + açık PR incelemesi (insan onaylı merge) + sıradaki görev. | `.agents/model-policy.json` |
+| **Test-Driven Development** | [`.agents/skills/test-driven-development/SKILL.md`](.agents/skills/test-driven-development/SKILL.md) | **`impl-*` (Uygulama Ajanları)** | `crates/*` veya `apple/*` altında her yeni algoritma, codec, fırça, silgi, CRDT veya köprü kodu yazılırken (önce kırmızı test, sonra en yalın yeşil kod). | `.agents/model-policy.json` |
+| **Systematic Debugging** | [`.agents/skills/systematic-debugging/SKILL.md`](.agents/skills/systematic-debugging/SKILL.md) | **`impl-*`** & **`code-verifier`** | Her beklenmedik test hatası, sayısal sapma, `i_overlay` köşe bozulması, FFI çökmesi veya performans regresyonunda (kanıtlı kök neden analizi). | `.agents/model-policy.json` |
+| **Verification Before Completion** | [`.agents/skills/verification-before-completion/SKILL.md`](.agents/skills/verification-before-completion/SKILL.md) | **`code-verifier`** & **`handoff-releaser`** | `code-verifier` `[approved]` vermeden ve `handoff-releaser` PR açmadan HEMEN önce taze `fmt`/`clippy`/`test` kapısı için. | `.agents/model-policy.json` |
+| **Peer PR Review** | [`.agents/skills/pr-review/SKILL.md`](.agents/skills/pr-review/SKILL.md) | **`code-verifier`** & **`pr-reviewer`** | Her `/swarm` görev içi salt-okunur kod denetiminde (`code-verifier`) ve oturum başında açık PR'ları inceleyip insan onayına sunarken (`pr-reviewer`). | `.agents/model-policy.json` |
 
 ---
 
 ## 6. Kod Kalitesi ve Dil Standartları
 
-- **Kod & Yorumlar:** Tüm Rust/Swift tanımlayıcıları, dosya adları ve API dokümantasyonu **İngilizce**; planlar, PR açıklamaları, `HANDOFF_LOG.md` ve geliştirici içi iletişim **net Türkçe** (teknik terimler backtick içinde) yazılır.
-- **Rust Güvenlik Sıkılığı:** Sıcak yol crate'lerinde (`ink-math`, `ink-brushes`, `ink-eraser`, `ink-ffi`) `unwrap()` / `expect()` ve kontrolsüz dilim indekslemesi (`#[deny(clippy::indexing_slicing)]`) üretim kodunda yasaktır (yalnızca `#[cfg(test)]` içinde serbesttir).
-- **Swift 6 Katı Eşzamanlılık:** Tüm Swift dosyaları `SWIFT_STRICT_CONCURRENCY = complete` altında derlenir; Metal/CATiledLayer köprüleri dışında `nonisolated(unsafe)` yasaktır.
+- **Kod & Yorumlar:** Tüm Rust/Swift tanımlayıcıları, dosya adları ve API dokümantasyonu **İngilizce**; planlar, PR açıklamaları, `docs/handoff/T-XXX.md` ve geliştirici içi iletişim **net Türkçe** (teknik terimler backtick içinde) yazılır.
+- **Rust Güvenlik Sıkılığı:** Sıcak yol crate'lerinde (`ink-contracts`, `ink-math`, `ink-brushes`, `ink-eraser`, `ink-ffi/src/hot_path.rs`) `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` derleme zamanında aktif zorunludur.
+- **Swift 6 Katı Eşzamanlılık:** Tüm el yazımı Swift dosyaları (`InkForgeApp`, `InkForgeTests`) `SWIFT_STRICT_CONCURRENCY = complete` altında derlenir; Metal/CATiledLayer köprüleri dışında `nonisolated(unsafe)` yasaktır (`UniFFI` üretimi `apple/Generated/` izole `InkColdBridge` hedefinde derlenir).
 - **Windows-First Test Edilebilirlik:** `crates/ink-math` .. `crates/ink-study` içindeki her özellik Windows'ta `cargo test` ile `< 5 s` içinde doğrulanabilir olmalıdır.

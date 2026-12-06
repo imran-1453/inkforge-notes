@@ -2,7 +2,7 @@
 
 > **120 Hz ProMotion / 240 Hz Apple Pencil, Sıfır-Kopya Rust Çekirdek + İnce Swift 6 / Metal 3 Kabuk, Android-Hazır, %100 Clean-Room Dijital Not Uygulaması**
 
-`inkforge-notes`, **Dev A (İmran / `@imran`) ve Dev B (Süleyman / `@suleyman`)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm` + `gemini-4-neon-high`)** kullanarak geliştirilen; iPadOS-öncelikli, sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
+`inkforge-notes`, **Dev A (İmran / `@imran`) ve Dev B (Süleyman / `@suleyman`)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm`, model politikası: [`.agents/model-policy.json`](.agents/model-policy.json))** kullanarak geliştirilen; iPadOS 17.0+ (18+/26+/27+ aşamalı zenginleştirme), sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
 
 ---
 
@@ -101,20 +101,20 @@ cargo run -p ink-sandbox
 
 ## 4. İmran (`@imran`) ve Süleyman (`@suleyman`) `/swarm` İle Nasıl Sıfır Çakışmayla Çalışır?
 
-Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm` + `gemini-4-neon-high`)** oturumlarının **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
+Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** oturumlarının **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
 
 1. **Tek Anayasa (`AGENTS.md`):** Her iki geliştiricinin Antigravity oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
-2. **Sıfır Çakışmalı Sahiplik Haritası (`.agents/rules/ownership.md`):**
+2. **Sıfır Çakışmalı Sahiplik Haritası (`.agents/rules/ownership.md` & `.github/CODEOWNERS`):**
    - **Dev A (İmran / `@imran`):** `T-001`..`T-023` (`feat/imran-TXXX` — mürekkep fiziği, fırçalar, poligon silgi, `ink-sandbox`, C-ABI, Metal 3, iPad dokunma & çoklu pencere).
    - **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` (`feat/suleyman-TXXX` — `.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
-   - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca **hem İmran hem Süleyman'ın PR onayıyla** değiştirilir.
-3. **Her Görevde 3 Katmanlı `/swarm` + `gemini-4-neon-high` Motoru:**
-   - Tüm görevler (`T-001`..`T-042`) **`gemini-4-neon-high` (Gemini 4 Neon (High))** modeline sabitlenmiş **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
-   - `code-verifier` 0 kusur onayladığında `handoff-releaser` otomatik olarak final testleri koşar, [docs/TASKBOARD.md](docs/TASKBOARD.md) ve [docs/HANDOFF_LOG.md](docs/HANDOFF_LOG.md) dosyalarını günceller, dalı push eder ve `gh pr create` ile PR açar.
-4. **Tek Tık Oturum Başı Senkronizasyonu:** İmran veya Süleyman PC'ye oturduğunda `git pull` yapıp kendi playbook'undaki tek satırlık `/swarm` komutunu yapıştırır; `pr-reviewer` açık takım arkadaşı PR'ını denetleyip birleştirir ve hemen sıradaki görev başlar!
+   - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca izole `contract/*` dalında ve **hem İmran hem Süleyman'ın PR onayıyla** değiştirilir (`.github/workflows/pr-guard.yml` tarafından her PR'da denetlenir).
+3. **Her Görevde 3 Katmanlı `/swarm` Motoru (Model: `.agents/model-policy.json`):**
+   - Tüm görevler (`T-001`..`T-042`) [`.agents/model-policy.json`](.agents/model-policy.json) (`default_swarm_model`) politikasına göre **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
+   - `code-verifier` 0 kusur onayladığında `handoff-releaser` otomatik olarak final testleri koşar, [docs/TASKBOARD.md](docs/TASKBOARD.md) satırını ve göreve özel [docs/handoff/](docs/handoff/README.md) (`T-XXX.md`) dosyasını oluşturur, açık dosya listesiyle push eder ve `gh pr create` ile PR açar.
+4. **Tek Tık Oturum Başı Senkronizasyonu (İnsan Onay Kapılı):** İmran veya Süleyman PC'ye oturduğunda `git pull` yapıp kendi playbook'undaki tek satırlık `/swarm` komutunu yapıştırır; `pr-reviewer` açık PR'ı ve CI durumunu (`gh pr checks`) denetleyip insan onayına sunar ve ardından sıradaki görev başlar!
 
 ### 6 Zorunlu Antigravity Becerisi (`.agents/skills/` — Beceri Yönlendirme Tablosu)
-> **Model Politikası:** Aşağıdaki tüm roller istisnasız **`gemini-4-neon-high` (Gemini 4 Neon (High))** üzerinde çalıştırılır.
+> **Model Politikası:** Tüm alt ajan rolleri tek doğruluk kaynağı olan [`.agents/model-policy.json`](.agents/model-policy.json) (`default_swarm_model`) dosyasından okunur.
 
 | Beceri | Dosya | Hangi `/swarm` Rolü Kullanır? | Ne Zaman Zorunlu? |
 |---|---|---|---|
@@ -130,9 +130,9 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm` + `
 ## 5. Dokümantasyon ve Kaynak Dizini
 
 ### Yönetişim, Kurallar & Beceriler
-- [AGENTS.md](AGENTS.md) — İki `/swarm` oturumu için ortak anayasa, model politikası (`gemini-4-neon-high`) ve beceri yönlendirme tablosu
+- [AGENTS.md](AGENTS.md) & [.agents/model-policy.json](.agents/model-policy.json) — İki `/swarm` oturumu için ortak anayasa, merkezi model politikası ve beceri yönlendirme tablosu
 - [.agents/rules/architecture.md](.agents/rules/architecture.md) — Her zaman aktif mimari güvenlik korkulukları (`< 8.33 ms`, sıfır-kopya, `< 45 MB`, clean-room)
-- [.agents/rules/ownership.md](.agents/rules/ownership.md) — Dev A (İmran) / Dev B (Süleyman) kesin dizin ve görev sahiplik haritası
+- [.agents/rules/ownership.md](.agents/rules/ownership.md) & [.github/CODEOWNERS](.github/CODEOWNERS) — Dev A (İmran) / Dev B (Süleyman) kesin dizin ve görev sahiplik haritası
 - `.agents/skills/`:
   - [swarm-task-execution/SKILL.md](.agents/skills/swarm-task-execution/SKILL.md)
   - [swarm-handoff-sync/SKILL.md](.agents/skills/swarm-handoff-sync/SKILL.md)
@@ -144,8 +144,8 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm` + `
 ### Ana Mimari, Sözleşmeler & Takip
 - [docs/00_MASTER_ARCHITECTURE.md](docs/00_MASTER_ARCHITECTURE.md) — 6 katmanlı kapsamlı Türkçe ana mimari planı
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) — Kesin `#[repr(C)]` C-ABI, UniFFI, `.lnote` `packageV2`, CRDT ve hata sözleşmeleri
-- [docs/TASKBOARD.md](docs/TASKBOARD.md) — Tüm **42 görevin (`T-001`..`T-042`)** sprint, bağımlılık ve durum tablosu
-- [docs/HANDOFF_LOG.md](docs/HANDOFF_LOG.md) — Dev A ↔ Dev B yapılandırılmış devir günlüğü
+- [docs/TASKBOARD.md](docs/TASKBOARD.md) — Tüm **42 görevin (`T-001`..`T-042`)** dengeli sprint, bağımlılık ve 2-durumlu (`Todo`/`Done`) tablosu
+- [docs/handoff/README.md](docs/handoff/README.md) — Dev A ↔ Dev B sıfır-çakışmalı görev başına devir dosyaları (`docs/handoff/T-XXX.md`)
 
 ### Detaylı Mühendislik Spesifikasyonları (`docs/specs/`)
 | Spec Dosyası | Sorumlu | Görev Aralığı | Kapsam |
@@ -160,11 +160,11 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm` + `
 | [08_audio_ocr_ai_math_and_study.md](docs/specs/08_audio_ocr_ai_math_and_study.md) | Dev B (Süleyman) | `T-037`..`T-042` | 15 dk ses+`timeOffset`+Live Activity, cihaz içi STT, hibrit OCR/FTS5 (TR `1.08f`), 4-katmanlı AI, CAS, Feynman & FSRS/Anki |
 
 ### Turnkey `/swarm` Çalıştırma Kılavuzları & CI (`docs/playbooks/`, `.github/`)
-- [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` (`gemini-4-neon-high`) promptları
-- [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@suleyman`) için `T-024`..`T-042` kopyala-yapıştır `/swarm` (`gemini-4-neon-high`) promptları
-- [docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md](docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) — Windows kurulum, GitHub Actions `macos-15` ve ortak Mac mini rehberi
-- [Cargo.toml](Cargo.toml) & [.cargo/config.toml](.cargo/config.toml) — Rust workspace & derleme/hizalama yapılandırması
-- [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml) & [.github/workflows/ios-xcframework.yml](.github/workflows/ios-xcframework.yml) — Otomatik CI boru hatları
+- [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` promptları
+- [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@suleyman`) için `T-024`..`T-042` kopyala-yapıştır `/swarm` promptları
+- [docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md](docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) — Windows kurulum, GitHub Actions `macos-15`, XcodeGen (`apple/project.yml`) ve ortak Mac mini rehberi
+- [Cargo.toml](Cargo.toml), [.cargo/config.toml](.cargo/config.toml) & [apple/project.yml](apple/project.yml) — Rust workspace, derleme/hizalama ve XcodeGen iPadOS yapılandırması
+- [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml), [.github/workflows/ios-xcframework.yml](.github/workflows/ios-xcframework.yml) & [.github/workflows/pr-guard.yml](.github/workflows/pr-guard.yml) — Otomatik CI ve sahiplik koruma boru hatları
 
 ---
 

@@ -10,13 +10,17 @@ on:
       - "Cargo.lock"
       - ".cargo/**"
       - "crates/**"
+      - "!crates/ink-sandbox/**"
       - "apple/**"
       - ".github/workflows/ios-xcframework.yml"
   pull_request:
     branches: [main]
     paths:
-      - "crates/ink-contracts/**"
-      - "crates/ink-ffi/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "crates/**"
+      - "!crates/ink-sandbox/**"
       - "apple/**"
       - ".github/workflows/ios-xcframework.yml"
   workflow_dispatch:
@@ -31,7 +35,7 @@ env:
 
 jobs:
   build-xcframework:
-    name: Build InkCore.xcframework (macos-15)
+    name: Build InkCore.xcframework & iPadOS App (macos-15)
     runs-on: macos-15
 
     steps:
@@ -60,6 +64,25 @@ jobs:
           fi
           cbindgen --version
 
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Build host dylib & generate UniFFI Swift cold-path bindings
+        run: |
+          mkdir -p build/uniffi apple/Generated
+          cargo build -p ink-ffi --release
+          cargo run -p ink-ffi --features bindgen-cli --bin uniffi-bindgen -- \
+            generate \
+            --library target/release/libink_ffi.dylib \
+            --language swift \
+            --out-dir build/uniffi
+          cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
+          ls -la build/uniffi apple/Generated
+
       - name: Build libink_ffi.a for physical iPadOS (aarch64-apple-ios)
         run: cargo build -p ink-ffi --release --target aarch64-apple-ios
 
@@ -77,15 +100,21 @@ jobs:
             echo "$SLICE stripped: ${BEFORE_BYTES} -> ${AFTER_BYTES} bytes"
           done
 
-      - name: Generate C header (ink_core.h) & Clang module.modulemap
+      - name: Generate C header (ink_core.h) & combined Clang module.modulemap
         run: |
           mkdir -p build/include
           cbindgen --config crates/ink-ffi/cbindgen.toml \
             --crate ink-ffi \
             --output build/include/ink_core.h
+          cp build/uniffi/ink_ffiFFI.h build/include/ink_ffiFFI.h
           cat <<'EOF' > build/include/module.modulemap
           module InkCoreFFI {
               header "ink_core.h"
+              export *
+          }
+
+          module ink_ffiFFI {
+              header "ink_ffiFFI.h"
               export *
           }
           EOF
@@ -115,22 +144,23 @@ jobs:
             fi
           done
 
-      - name: Upload InkCore.xcframework artifact
+      - name: Upload InkCore.xcframework & UniFFI Swift bindings artifacts
         uses: actions/upload-artifact@v4
         with:
           name: InkCore-xcframework
-          path: build/InkCore.xcframework
+          path: |
+            build/InkCore.xcframework
+            build/uniffi/ink_ffi.swift
           retention-days: 14
 
-      - name: Optional Xcode iPadOS Simulator Build (active once apple/InkForgeApp.xcodeproj exists)
+      - name: Generate Xcode project via XcodeGen & build iPadOS Simulator shell
         run: |
-          if [ -d "apple/InkForgeApp.xcodeproj" ]; then
-            cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
-            xcodebuild build \
-              -project apple/InkForgeApp.xcodeproj \
-              -scheme InkForgeApp \
-              -destination 'generic/platform=iOS Simulator' \
-              CODE_SIGNING_ALLOWED=NO
-          else
-            echo "apple/InkForgeApp.xcodeproj not yet created (expected until Sprint 4 / T-013); skipping Xcode shell build."
-          fi
+          mkdir -p apple/Frameworks
+          rm -rf apple/Frameworks/InkCore.xcframework
+          cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
+          xcodegen generate --spec apple/project.yml
+          xcodebuild build \
+            -project apple/InkForgeApp.xcodeproj \
+            -scheme InkForgeApp \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO

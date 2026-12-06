@@ -1,0 +1,63 @@
+# ==============================================================================
+# InkForge Notes — Code Ownership (Mirrors `.agents/rules/ownership.md`)
+# ==============================================================================
+# NOTE: Replace `@suleyman` with Dev B's exact GitHub username once invited.
+# NOTE: On GitHub Free private repositories, server-side CODEOWNERS enforcement
+# requires GitHub Pro / GitHub Education / Team. Ownership boundaries are ALSO
+# enforced on every PR by `.github/workflows/pr-guard.yml`.
+
+# --- Shared Contracts & Infrastructure (Dual-Approval Required) ---
+/crates/ink-contracts/                     @imran-1453 @suleyman
+/docs/CONTRACTS.md                         @imran-1453 @suleyman
+/Cargo.toml                                @imran-1453 @suleyman
+/Cargo.lock                                @imran-1453 @suleyman
+/.cargo/                                   @imran-1453 @suleyman
+/.github/                                  @imran-1453 @suleyman
+/.agents/                                  @imran-1453 @suleyman
+/AGENTS.md                                 @imran-1453 @suleyman
+/crates/ink-ffi/Cargo.toml                 @imran-1453 @suleyman
+/crates/ink-ffi/src/lib.rs                 @imran-1453 @suleyman
+/crates/ink-ffi/src/bin/                   @imran-1453 @suleyman
+/apple/project.yml                         @imran-1453 @suleyman
+/apple/InkForgeApp/Info.plist              @imran-1453 @suleyman
+/apple/InkForgeApp/InkForgeApp.entitlements @imran-1453 @suleyman
+/apple/InkForgeApp/InkForgeApp.swift       @imran-1453 @suleyman
+
+# --- Dev A (İmran): 240 Hz Ink Engine, Metal 3 Renderer, Touch/HUD/Export ---
+/crates/ink-math/                          @imran-1453
+/crates/ink-brushes/                       @imran-1453
+/crates/ink-eraser/                        @imran-1453
+/crates/ink-sandbox/                       @imran-1453
+/crates/ink-ffi/src/hot_path.rs            @imran-1453
+/crates/ink-ffi/cbindgen.toml              @imran-1453
+/scripts/                                  @imran-1453
+/apple/InkForgeApp/Canvas/                 @imran-1453
+/apple/InkForgeApp/Metal/                  @imran-1453
+/apple/InkForgeApp/Input/                  @imran-1453
+/apple/InkForgeApp/HUD/                    @imran-1453
+/apple/InkForgeApp/Export/                 @imran-1453
+/apple/InkForgeTests/DevA/                 @imran-1453
+/docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md    @imran-1453
+
+# --- Dev B (Süleyman): .lnote Storage, SQLite, CRDT/Sync, PDF/Audio/AI/Study ---
+/crates/ink-doc/                           @suleyman
+/crates/ink-storage/                       @suleyman
+/crates/ink-crdt/                          @suleyman
+/crates/ink-sync/                          @suleyman
+/crates/ink-study/                         @suleyman
+/crates/ink-ffi/src/cold_path.rs           @suleyman
+/apple/InkForgeApp/Workspace/              @suleyman
+/apple/InkForgeApp/Library/                @suleyman
+/apple/InkForgeApp/Document/               @suleyman
+/apple/InkForgeApp/PDF/                    @suleyman
+/apple/InkForgeApp/OfficeConvert/          @suleyman
+/apple/InkForgeApp/Office/                 @suleyman
+/apple/InkForgeApp/Sync/                   @suleyman
+/apple/InkForgeApp/AudioAI/                @suleyman
+/apple/InkForgeApp/Audio/                  @suleyman
+/apple/InkForgeApp/Study/                  @suleyman
+/apple/InkForgeApp/Collab/                 @suleyman
+/apple/InkForgeApp/TransferViaHTTP/        @suleyman
+/apple/Extensions/                         @suleyman
+/apple/InkForgeTests/DevB/                 @suleyman
+/docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md @suleyman

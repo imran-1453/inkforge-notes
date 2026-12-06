@@ -222,7 +222,7 @@ sequenceDiagram
 
 ### (1) Görev Özeti & Kapsam
 - **Amaç:** İki katmanlı, sıfır gömülü ağırlıklı bir konuşma tanıma (*ASR*) soyutlaması ve tam ekran **Sesli Not Stüdyosu (*Voice Note Studio*)** inşa etmek:
-  1. **iPadOS Varsayılan Motor (`0 MB` gömülü ağırlık):** Apple `Speech.framework` — modern `Speech.DictationTranscriber` + `AssetInventory` (uygulama içi dil varlığı indirme ilerlemesi) ve klasik `SFSpeechRecognizer` için **60 saniye sınırı aşan kesintisiz segment devir (*rollover*) motoru** (`16.000 Hz` mono yeniden örnekleme + `segmentConfirmedBase`).
+  1. **iPadOS Varsayılan Motor (`0 MB` gömülü ağırlık):** Apple `Speech.framework` — iOS 26+ uzun ders kayıtları için birincil **`SpeechAnalyzer` + `SpeechTranscriber`** + `AssetInventory` (`DictationTranscriber` yalnızca kısa dikte/arama için opsiyonel) ve iOS 17–25 cihazlar için klasik `SFSpeechRecognizer` **60 saniye sınırı aşan kesintisiz segment devir (*rollover*) motoru** (`16.000 Hz` mono yeniden örnekleme + `segmentConfirmedBase`). Tüm iOS 26+ sembolleri `if #available(iOS 26.0, *)` + SDK derleme korumasıyla sarılır (`macos-15` / Xcode 16 SDK'sında sıfır hata ile derlenir!).
   2. **Temiz `AsrBackend` Arayüzü (Gelecek Android `:asr` Süreci ve İsteğe Bağlı Çevrimdışı Pro Mod):** İndirilebilir/izole **Sherpa-ONNX** (VAD + konuşmacı ayrımı + noktalama + opsiyonel OpenFST ITN) arka ucunu tek sözleşmeyle tak-çıkar hale getirmek.
   3. **Birleşik Belge Modelli Sesli Not Stüdyosu:** Canlı dalga formu, konuşmacı etiketli senkronize transkript, **zaman damgalı Hızlı Not / Karalama Defteri (`Scratchpad`)**, yerel SwiftUI Markdown AI Özeti (sıfır `WebView`!) ve Ses / Markdown / PDF / `.lnote` dışa aktarımı.
 - **Bağımlılıklar:** `T-024`, `T-037` (15 dk segmentli ses yakalama), `T-040` (AI Akıllı Özet & İki Dilli Çeviri).
@@ -234,7 +234,7 @@ crates/ink-study/src/
 
 apple/InkForgeApp/AudioAI/Transcription/
 ├── AsrBackend.swift              # AsrBackend protokolü, AsrEvent (partial/final/speaker/error), AsrLocaleStatus
-├── AppleSpeechAsrBackend.swift   # iOS 26+ DictationTranscriber + AssetInventory & iOS 18+ SFSpeechRecognizer rollover
+├── AppleSpeechAsrBackend.swift   # iOS 26+ SpeechAnalyzer+SpeechTranscriber (+ opsiyonel DictationTranscriber) & iOS 17–25 SFSpeechRecognizer rollover (#available + SDK guard)
 ├── Pcm16kResampler.swift         # AVAudioConverter 48/44.1 kHz -> 16.000 Hz mono PCM16 yeniden örnekleyici
 └── SherpaOnnxAdapterStub.swift   # Opsiyonel/izole indirilebilir Sherpa-ONNX (VAD+Diarization+Punct) protokol bağdaştırıcısı
 
@@ -336,8 +336,8 @@ public protocol AsrBackend: Sendable {
 ### (4) Adım Adım Algoritma, Sabitler & Uç Durumlar
 1. **Kesintisiz 60 Saniye Rollover Algoritması (`AppleSpeechAsrBackend`):**
    - `AVAudioEngine` donanım tap çıktısı (48 kHz / 44,1 kHz) `Pcm16kResampler` ile **`16.000 Hz`** mono `Int16` akışına dönüştürülür (aynı akış `T-037` kodlayıcısına ve aktif `AsrBackend`'e fan-out edilir).
-   - iOS 26+ cihazlarda `DictationTranscriber(locale:, preset: .shortDictation)` + `AssetInventory.assetInstallationRequest` kullanılır.
-   - Klasik `SFSpeechRecognizer` yolunda her **`50.0 s`** eşiğinde (`ROLLOVER_THRESHOLD_SEC = 50.0`, Apple'ın 60 s sınırından 10 s önce!):
+   - iOS 26+ cihazlarda uzun ders/toplantı kayıtları için birincil motor **`SpeechAnalyzer` + `SpeechTranscriber`** + `AssetInventory.assetInstallationRequest` kullanılır (`DictationTranscriber` yalnızca kısa arama/dikte girişleri için opsiyoneldir). Tüm iOS 26+ sembolleri `if #available(iOS 26.0, *)` ve SDK/derleyici korumasıyla sarılır ki `macos-15` / Xcode 16 SDK'sında kesintisiz derlensin.
+   - iOS 17–25 klasik `SFSpeechRecognizer` yolunda her **`50.0 s`** eşiğinde (`ROLLOVER_THRESHOLD_SEC = 50.0`, Apple'ın 60 s sınırından 10 s önce!):
      1. Yeni `SFSpeechAudioBufferRecognitionRequest` (tercihen `requiresOnDeviceRecognition = true`) hazırlanır.
      2. Önceki görev `finishingRecognitionTask` alanına alınıp `endAudio()` çağrılır; son kesinleşen metin `segmentConfirmedBase`'e eklenir.
      3. Gelen yeni PCM tamponları sıfır kelime kaybıyla yeni isteğe yönlendirilir (`~500 ms` örtüşen halka tamponu ile cümle ortası kesintisi önlenir).
@@ -373,8 +373,8 @@ public protocol AsrBackend: Sendable {
 ### (1) Görev Özeti & Kapsam
 - **Amaç:** Paket boyutuna **0 B nöral ağırlık** ekleyerek iPadOS'ta yüksek doğruluklu el yazısı tanıma, kementten `"Metne Dönüştür"` (*Convert to Text*) ve tüm defterler arası `< 30 ms` tam metin el yazısı araması sunmak.
 - **Hibrit Mimari:**
-  1. **Birincil Vektör Motoru (iOS 27+ / desteklenen OS):** Apple `PencilKit.PKStrokeRecognizer` (actor-izole, vuruş noktalarının geometrik mesafe aralığıyla seyreltilmesi + `PKStroke.id <-> InkStroke.id` birebir vuruş eşleme haritası).
-  2. **Evrensel Raster Yedek Motoru (iOS 18+):** Apple `Vision.VNRecognizeTextRequest` (desteklenmeyen dillerde otomatik İngilizce yedekli + normalize dikdörtgen kutudan `rstar` R-Tree vuruş eşleme).
+  1. **Birincil Vektör Motoru (iOS 27+ / desteklenen OS):** Apple `PencilKit.PKStrokeRecognizer` (actor-izole, vuruş noktalarının geometrik mesafe aralığıyla seyreltilmesi + `PKStroke.id <-> InkStroke.id` birebir vuruş eşleme haritası; `macos-15` / Xcode 16–26 SDK'larında derleme kırılmasını önlemek için `if #available(iOS 27.0, *)` + `#if compiler(...)` / SDK derleme koruması ZORUNLUDUR).
+  2. **Evrensel Raster Yedek Motoru (iOS 17+):** Apple `Vision.VNRecognizeTextRequest` (desteklenmeyen dillerde otomatik İngilizce yedekli + normalize dikdörtgen kutudan `rstar` R-Tree vuruş eşleme).
   3. **Saf Rust Geometrik Satır/Blok Segmenter (`crates/ink-ocr-prep/`):** Freenotes'un geometrik düzen çözümleme ilkelerinden temiz-oda esinlenilmiş; `[-30°, +30°]` projeksiyon histogramı vadi kesimi, `created_at_ms` zamansal yazım sırası koruması, üst üste CJK/Hangul tek karakter birleştirme ve **dil-duyarlı diyakritik baş boşluğu** profilleri (**Türkçe `1.08f`**, Portekizce `1.07f`, Almanca/İspanyolca `1.05f`, İtalyanca `1.03f`, İngilizce `1.00f` — gelecek Android/çapraz platform OCR ve akıllı satır seçimi/kement hizalama için doğrudan kullanılır!).
   4. **Arka Plan `ocrDirty` Kuyruğu & SQLite `FTS5` İndeksleyici:** Değişen sayfalar (`drawing_revision` arttığında `ocr_dirty = 1`) düşük öncelikli arka plan iş parçacığında tanınıp `T-027` `meta.sqlite` içindeki `ocr_fts5` sanal tablosuna ve vuruş/kutu koordinat tablosuna yazılır.
 - **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite` `ocr_fts5` tablosu), `T-011` (`rstar` vuruş sınır kutuları).
@@ -396,7 +396,7 @@ crates/ink-storage/src/
 
 apple/InkForgeApp/AudioAI/OCR/
 ├── HandwritingOcrCoordinator.swift   # Dual-engine router (.appleVector vs .visionRaster) + dual-budget LRU
-├── AppleVectorStrokeEngine.swift     # actor: PKStrokeRecognizer + mesafe seyreltme + idMap
+├── AppleVectorStrokeEngine.swift     # actor: iOS 27+ PKStrokeRecognizer (#available + SDK derleme korumalı) + mesafe seyreltme + idMap
 ├── VisionRasterOcrEngine.swift       # actor: VNRecognizeTextRequest (accurate/fast) + boundingBox -> stroke eşleme
 ├── BackgroundOcrQueue.swift          # Boşta/düşük-öncelikli ocrDirty işçisi + bellek baskısı duraklatma
 └── ConvertToTextSheet.swift          # Kement/AI Pen çift kaynaklı (.handwriting + .screenshot) metne çevirme UI

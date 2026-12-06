@@ -13,9 +13,9 @@
 
 ---
 
-## 2. Sıcak Yol `#[repr(C)]` Bellek Yapıları (`crates/ink-contracts/src/hot_path.rs`)
+## 2. Sıcak Yol `#[repr(C)]` Bellek Yapıları (`crates/ink-contracts/src/lib.rs`)
 
-Tüm yapılar Apple Silicon ARM64 (iPadOS), x86_64/ARM64 (Windows/macOS) ve ARM64 Android için sabit boyutlu ve hizalıdır (`const_assert!` ile `size_of` ve `align_of` derleme zamanında kilitlenir).
+Tüm yapılar Apple Silicon ARM64 (iPadOS), x86_64/ARM64 (Windows/macOS) ve ARM64 Android için sabit boyutlu ve hizalıdır (`const _: () = assert!(...)` ile `size_of` ve `align_of` derleme zamanında kilitlenir).
 
 ### 2.1. `RawTouchSample` (`48 bytes`, `align(8)`)
 `InkTouchView` (`coalescedTouches` / `predictedTouches`) tarafından 240 Hz hızında doldurulup doğrudan Rust'a geçirilen ham dokunma örneği:
@@ -51,8 +51,8 @@ pub struct RawTouchSample {
     /// Aktif viewport zoom ölçeği (screen-space merge & zoom-aware 3D RDP için).
     pub zoom_scale: f32,
 }
-// const_assert!(core::mem::size_of::<RawTouchSample>() == 48);
-// const_assert!(core::mem::align_of::<RawTouchSample>() == 8);
+const _: () = assert!(core::mem::size_of::<RawTouchSample>() == 48);
+const _: () = assert!(core::mem::align_of::<RawTouchSample>() == 8);
 ```
 
 ### 2.2. `CleanSample` (`40 bytes`, `align(4)`) & `StrokePoint` (`24 bytes`, `align(4)`)
@@ -75,8 +75,8 @@ pub struct CleanSample {
     pub roll_angle: f32,
     pub flags: u32,        // bit0=FROZEN, bit1=PENDING_FORCE, bit2=SHARP_CORNER
 }
-// const_assert!(core::mem::size_of::<CleanSample>() == 40);
-// const_assert!(core::mem::align_of::<CleanSample>() == 4);
+const _: () = assert!(core::mem::size_of::<CleanSample>() == 40);
+const _: () = assert!(core::mem::align_of::<CleanSample>() == 4);
 
 /// Bellek içi kompakt kalıcı vuruş noktası (3B RDP sonrası, SIMD dostu).
 /// Toplam boyut: 24 bayt, hizalama: 4 bayt.
@@ -90,7 +90,8 @@ pub struct StrokePoint {
     pub tilt_packed: u32,  // Paketli (altitude_u10 | azimuth_u11 | roll_u11)
     pub dt_micros: u32,    // Önceki noktadan geçen mikrosaniye (ses timeOffset & delta codec)
 }
-// const_assert!(core::mem::size_of::<StrokePoint>() == 24);
+const _: () = assert!(core::mem::size_of::<StrokePoint>() == 24);
+const _: () = assert!(core::mem::align_of::<StrokePoint>() == 4);
 ```
 
 ### 2.3. `InkVertex` (`56 bytes`, `align(4)`) & `InkRibbonVertex` (`24 bytes`, `align(4)`)
@@ -111,7 +112,8 @@ pub struct InkVertex {
     pub edge_aa: f32,          // Analitik kenar mesafesi (-1..+1, fwidth AA)
     pub brush_flags: u32,      // bit0=HIGHLIGHTER, bit1=PREDICTED, bit2=TAPE, bit3=LASER
 }
-// const_assert!(core::mem::size_of::<InkVertex>() == 56);
+const _: () = assert!(core::mem::size_of::<InkVertex>() == 56);
+const _: () = assert!(core::mem::align_of::<InkVertex>() == 4);
 
 /// Hafif vektör şerit köşesi (yüksek yoğunluklu saf vektör kalemler için 2.3x daha küçük bant genişliği).
 /// Toplam boyut: 24 bayt, hizalama: 4 bayt.
@@ -119,12 +121,13 @@ pub struct InkVertex {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InkRibbonVertex {
     pub pos: [f32; 2],         // 8 B
-    pub rgba_packed: u32,      // 4 B (BGRA8 veya RGBA8 premultiplied)
+    pub rgba_packed: u32,      // 4 B (Kanonik Little-Endian Premultiplied RGBA8: 0xAA_BB_GG_RR = u32::from_le_bytes([r,g,b,a]))
     pub edge_dist: f32,        // 4 B ([-1.0, +1.0] analitik fwidth AA)
     pub arc_length: f32,       // 4 B (kesikli/noktalı faz)
     pub flags: u32,            // 4 B
 }
-// const_assert!(core::mem::size_of::<InkRibbonVertex>() == 24);
+const _: () = assert!(core::mem::size_of::<InkRibbonVertex>() == 24);
+const _: () = assert!(core::mem::align_of::<InkRibbonVertex>() == 4);
 ```
 
 ### 2.4. `StampInstance` (`32 bytes`, `align(4)`)
@@ -143,7 +146,8 @@ pub struct StampInstance {
     pub rgba_packed: u32,      // 4 B — Paketli renk
     pub texture_slot_and_seed: u32, // 4 B — Alt 16 bit: atlas slot ID, üst 16 bit: deterministik LCG seed
 }
-// const_assert!(core::mem::size_of::<StampInstance>() == 32);
+const _: () = assert!(core::mem::size_of::<StampInstance>() == 32);
+const _: () = assert!(core::mem::align_of::<StampInstance>() == 4);
 ```
 
 ### 2.5. `StrokePatchHeader` (`48 bytes`, `align(8)`) & `BrushConfigC` (`48 bytes`, `align(4)`)
@@ -164,8 +168,8 @@ pub struct StrokePatchHeader {
     pub dirty_min: [f32; 2],   // Etkilenen AABB sol-üst (kısmi tile invalidation için)
     pub dirty_max: [f32; 2],   // Etkilenen AABB sağ-alt
 }
-// const_assert!(core::mem::size_of::<StrokePatchHeader>() == 48);
-// const_assert!(core::mem::align_of::<StrokePatchHeader>() == 8);
+const _: () = assert!(core::mem::size_of::<StrokePatchHeader>() == 48);
+const _: () = assert!(core::mem::align_of::<StrokePatchHeader>() == 8);
 
 /// Sıcak yol aktif fırça parametre paketi.
 /// Toplam boyut: 48 bayt, hizalama: 4 bayt.
@@ -184,16 +188,39 @@ pub struct BrushConfigC {
     pub nib_thin: f32,         // Varsayılan 0.60
     pub streamline: f32,       // [0.0, 1.0] stabilizasyon şiddeti
     pub opacity: f32,          // [0.0, 1.0]
-    pub rgba_packed: u32,      // Premultiplied renk
+    pub rgba_packed: u32,      // Kanonik Little-Endian Premultiplied RGBA8 (0xAA_BB_GG_RR)
     pub stamp_spacing: f32,    // Çap yüzdesi (ör. 0.15)
     pub flags: u32,            // bit0=STRAIGHT_SNAP, bit1=NON_BUILDUP, bit2=PRESSURE_CONE_85_75
     pub reserved: u32,         // 16-bayt hizalama ve ileri uyumluluk için ayrılmış (0)
 }
-// const_assert!(core::mem::size_of::<BrushConfigC>() == 48);
-// const_assert!(core::mem::align_of::<BrushConfigC>() == 4);
+const _: () = assert!(core::mem::size_of::<BrushConfigC>() == 48);
+const _: () = assert!(core::mem::align_of::<BrushConfigC>() == 4);
+
+/// Silgi bölmesi sonrası oluşan tek bir alt-vuruşun düz tampon tanımlayıcısı.
+/// Toplam boyut: 48 bayt, hizalama: 8 bayt.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EraserSplitDescriptorC {
+    pub removed_id_lo: u64,
+    pub removed_id_hi: u64,
+    pub replacement_id_lo: u64, // 0 ise tamamen silindi (alt-vuruş yok)
+    pub replacement_id_hi: u64,
+    pub first_point_offset: u32, // Düz StrokePoint tamponundaki başlangıç indeksi
+    pub point_count: u32,        // Bu alt-vuruşa ait StrokePoint sayısı
+    pub flags: u32,              // bit0=ERASER_FLAG_WHOLE_REMOVED, bit1=ERASER_FLAG_SPLIT_REPLACEMENT
+    pub reserved: u32,
+}
+const _: () = assert!(core::mem::size_of::<EraserSplitDescriptorC>() == 48);
+const _: () = assert!(core::mem::align_of::<EraserSplitDescriptorC>() == 8);
 ```
 
-### 2.6. Bit-Paketli Delta Dönüş Sözleşmesi (`u64`)
+### 2.6. Kanonik Veri Dönüşüm Yardımcıları (`crates/ink-contracts/src/lib.rs`)
+Dev A ↔ Dev B arasında sessiz endianness, renk veya fırça uyuşmazlığını sıfırlayan kilitli yardımcılar:
+- **128-Bit Vuruş Kimliği (`[u8; 16]` ↔ `(stroke_id_lo, stroke_id_hi)`):** Standart RFC 4122 / ULID big-endian ağ bayt sırası: `bytes[0..8]` = `hi.to_be_bytes()`, `bytes[8..16]` = `lo.to_be_bytes()`. Daima `ink_contracts::stroke_id_to_u64_pair` ve `stroke_id_from_u64_pair` kullan.
+- **Kanonik Paketli Renk (`rgba_packed: u32`):** Tüm sıcak-yol ve depolama `u32` renkleri kesinlikle **Little-Endian Premultiplied RGBA8 (`0xAA_BB_GG_RR` = `u32::from_le_bytes([r, g, b, a])`)** biçimindedir (`packed & 0xFF = R`, `>> 8 = G`, `>> 16 = B`, `>> 24 = A`; ör. opak siyah = `0xFF00_0000`). Daima `ink_contracts::pack_premul_rgba8` / `unpack_premul_rgba8` kullan.
+- **Kanonik `brush_blob` v1 (`49 B`):** `[BRUSH_BLOB_VERSION = 0x01]` + 48 B deterministik little-endian `BrushConfigC` (`reserved = 0` zorunlu). Daima `ink_contracts::encode_brush_blob` / `decode_brush_blob` kullan.
+
+### 2.7. Bit-Paketli Delta Dönüş Sözleşmesi (`u64`)
 Yüksek frekanslı C-ABI çağrıları ek struct kopyasını önlemek için `(offset << 32) | count` kuralını destekler:
 - Üst 32 bit (`val >> 32`): hedef tamponda yazılan ilk eleman ofseti (`u32`).
 - Alt 32 bit (`val & 0xFFFF_FFFF`): yazılan geçerli eleman sayısı (`u32`).
@@ -204,10 +231,10 @@ Yüksek frekanslı C-ABI çağrıları ek struct kopyasını önlemek için `(of
 ## 3. Sıcak Yol `extern "C"` C-ABI Fonksiyon İmzaları (`crates/ink-ffi/src/hot_path.rs`)
 
 > **Güvenlik Değişmezleri:**
-> 1. Her fonksiyon `std::panic::catch_unwind` ile sarılıdır; panik C-ABI sınırını ASLA geçmez.
-> 2. Tüm işaretçiler (`eng`, `samples`, `out_verts`, `out_patch`) null kontrolünden geçer.
-> 3. `out_cap` aşımı tespit edildiğinde `InkFfiStatus::BufferTooSmall` döner ve bellek taşması engellenir.
-> 4. `cbindgen` bu dosyadan otomatik `ink_core.h` + `module.modulemap` üretir.
+> 1. Her fonksiyon `std::panic::catch_unwind` ile sarılıdır; `[profile.release]` içinde `panic = "unwind"` zorunludur ki panik C-ABI sınırını ASLA geçmeden `InkFfiStatus::InternalPanic (-99)` (veya `u64::MAX`) olarak yakalansın (`cargo test --release -p ink-ffi` ile CI'da kilitlenir).
+> 2. Tüm işaretçiler (`eng`, `samples`, `out_verts`, `out_patch`, `out_points`, `out_splits`) null kontrolünden geçer; sıcak yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` aktiftir.
+> 3. `out_cap` aşımı tespit edildiğinde `InkFfiStatus::BufferTooSmall` döner ve bellek taşması engellenir (`ink_push_samples` sabit kapasitelidir, asla sıcak yolda heap büyütmez; `ink_tessellate_into` pending veriyi grow-and-retry için korur, `ink_stroke_cancel` temiz çıkış sağlar).
+> 4. `cbindgen` bu dosyadan otomatik `ink_core.h` üretir; `uniffi-bindgen` ile üretilen `ink_ffiFFI.h` ile aynı `module.modulemap` içinde paketlenir.
 
 ```rust
 /// Opak motor tanıtıcısı (Swift tarafında OpaquePointer).
@@ -226,6 +253,10 @@ pub enum InkFfiStatus {
     StrokeNotActive = -6,
     InternalPanic = -99,
 }
+
+/// Derlenmiş C-ABI sürümünü döndürür (Swift/Kotlin başlangıçta başlık/kütüphane paritesini doğrular).
+#[no_mangle]
+pub extern "C" fn ink_core_abi_version() -> u32;
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_engine_create(
@@ -346,6 +377,53 @@ pub unsafe extern "C" fn ink_hit_test_rect(
     out_ids_hi: *mut u64,
     out_cap: usize,
     out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// Son tamamlanan vuruşun 3B-RDP sonrası StrokePoint (24 B) dizisini sıfır-heap kopyalar
+/// (.lnote codec T-025 ve CRDT StrokeOpKind::Add için). out_points == null iken gereken uzunluğu yazar.
+#[no_mangle]
+pub unsafe extern "C" fn ink_stroke_export_points(
+    eng: *const InkEngine,
+    out_points: *mut StrokePoint,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// Aktif sayfa R*-Tree uzamsal indeksini ve vuruş kayıtlarını sıfırlar.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_clear(eng: *mut InkEngine) -> InkFfiStatus;
+
+/// Sayfa açılış hidrasyonu, Undo/Redo ve CRDT Add/Transform sonrası vuruşu R*-Tree'ye yazar/günceller.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_upsert_stroke(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    layer_id: u32,
+    brush: *const BrushConfigC,
+    points: *const StrokePoint,
+    point_count: usize,
+) -> InkFfiStatus;
+
+/// Undo/Redo ve CRDT Tombstone sonrası vuruşu R*-Tree indeksinden kaldırır.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_remove_stroke(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+) -> InkFfiStatus;
+
+/// ink_eraser_move_slice tarafından biriktirilen bölünmüş alt-vuruşları düz tamponlara aktarır
+/// (CRDT StrokeOpKind::SplitByEraser ve UndoCommand::SplitStrokeByEraser için).
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_drain_splits(
+    eng: *mut InkEngine,
+    out_splits: *mut EraserSplitDescriptorC,
+    out_split_cap: usize,
+    out_splits_written: *mut usize,
+    out_points: *mut StrokePoint,
+    out_point_cap: usize,
+    out_points_written: *mut usize,
 ) -> InkFfiStatus;
 ```
 
@@ -531,6 +609,18 @@ Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) 
 | `optional_channels` | Yalnızca `channel_mask` bitleri açıksa | Dokulu/kurşun/suluboya fırçalarda `u8`/`u16` nicemli kuvvet & eğim |
 | Dış Zarf | **Zstd (seviye 3)** | `chunks/<sha256>.zst` dosyasında depolanır |
 
+### 5.5. Kanonik `brush_blob` v1 İkili Formatı (`49 B` — `crates/ink-contracts/src/lib.rs`)
+CRDT `StrokeOpKind::Add` ve `.lnote` depolama katmanında taşınan `brush_blob: Vec<u8>` kesinlikle aşağıdaki **49 baytlık** deterministik little-endian şemaya uyar (`encode_brush_blob` / `decode_brush_blob`):
+
+| Ofset | Boyut | Alan | Kodlama |
+|---|---|---|---|
+| `0` | `1 B` | `version` | `0x01` (`BRUSH_BLOB_VERSION`) |
+| `1..5` | `4 B` | `brush_kind`, `width_source`, `nib_rule`, `rotation_mode` | `4 × u8` |
+| `5..33` | `28 B` | `base_width`, `min_width_mul`, `max_width_mul`, `nib_angle_rad`, `nib_thin`, `streamline`, `opacity` | `7 × f32` (IEEE-754 LE) |
+| `33..37` | `4 B` | `rgba_packed` | `u32` LE (`0xAA_BB_GG_RR` premultiplied RGBA8) |
+| `37..45` | `8 B` | `stamp_spacing` (`f32` LE), `flags` (`u32` LE) | LE |
+| `45..49` | `4 B` | `reserved` | `0x0000_0000` (sıfır değilse `InvalidArgument`) |
+
 ---
 
 ## 6. CRDT & Canlı İşbirliği Sözleşmeleri (`crates/ink-crdt/`, `crates/ink-sync/`)
@@ -539,17 +629,20 @@ CollaNote'un işbirliği modunda Undo/Redo'yu kapatma kısıtını aşmak için 
 
 ```rust
 /// Hibrit Mantıksal Saat (Hybrid Logical Clock) — toplam sıralama (Ord) garantili.
+/// `replica_id`: fiziksel cihaz/oturum benzersiz eşitlik bozucu kimliği (`OpId.actor_id` ile karıştırılmaz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct HlcTimestamp {
     /// Fiziksel saat (Unix milisaniye, monotonik olarak ileri taşınır).
     pub wall_ms: u64,
-    /// Aynı milisaniyedeki nedensel sayaç.
+    /// Aynı milisaniyedeki nedensel sayaç (taşmada checked_add -> InkCoreError::CrdtMergeError).
     pub logical: u16,
     /// Deterministik eşitlik bozucu cihaz/oturum kimliği (hashlenmiş u64).
     pub replica_id: u64,
 }
 
 /// Her atomik CRDT işleminin küresel benzersiz kimliği.
+/// `actor_id`: kullanıcı/yazar kimliği — `ScopedUndoManager` aynı kullanıcının çoklu cihazdaki
+/// işlemlerini kapsar ve işbirlikçilerin vuruşlarına dokunmaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct OpId {
     pub timestamp: HlcTimestamp,
@@ -664,4 +757,4 @@ pub enum InkCoreError {
 1. Değişiklik ihtiyacını tespit eden geliştirici `/grill-me` ile tasarım etkisini netleştirir.
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
 3. PR açılır; hem **Dev A (İmran / `@imran`)** hem **Dev B (Süleyman / `@suleyman`)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
-4. `main`'e merge sonrası `docs/HANDOFF_LOG.md` güncellenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.
+4. `main`'e merge sonrası yeni `docs/handoff/T-XXX.md` kaydı eklenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.

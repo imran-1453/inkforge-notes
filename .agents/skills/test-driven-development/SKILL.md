@@ -1,11 +1,11 @@
 ---
 name: test-driven-development
-description: Lean Red-Green-Refactor TDD discipline for /swarm impl-* workers (gemini-4-neon-high) in inkforge-notes Rust crates and Swift bridges. Load before implementing any new algorithm, math filter, brush, polygon eraser, binary codec, undo command, or CRDT rule.
+description: Lean Red-Green-Refactor TDD discipline for /swarm impl-* workers (model from .agents/model-policy.json) in inkforge-notes Rust crates and Swift bridges. Load before implementing any new algorithm, math filter, brush, polygon eraser, binary codec, undo command, or CRDT rule.
 ---
 
 # Test-Driven Development (`inkforge-notes`)
 
-> **`/swarm` Rolü & Model:** Bu beceriyi her `T-001`..`T-042` görevindeki tüm **uygulama ajanları (`impl-*`, model: `gemini-4-neon-high`)** zorunlu olarak yükler. Üst orkestrasyon için [`swarm-task-execution`](../swarm-task-execution/SKILL.md), beklenmedik hata durumlarında [`systematic-debugging`](../systematic-debugging/SKILL.md) ile birlikte çalışır.
+> **`/swarm` Rolü & Model:** Bu beceriyi her `T-001`..`T-042` görevindeki tüm **uygulama ajanları (`impl-*`, model: [`.agents/model-policy.json`](../../model-policy.json) -> `default_swarm_model`)** zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md), beklenmedik hata durumlarında [`systematic-debugging`](../systematic-debugging/SKILL.md) ile birlikte çalışır.
 >
 > **Demir Kural:** Testi yazmadan üretim algoritması yazma. Kırmızı (başarısız) olduğunu görmediğin bir testin gerçekten doğru şeyi doğruladığını bilemezsin.
 

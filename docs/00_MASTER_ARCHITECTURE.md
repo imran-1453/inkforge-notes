@@ -1,8 +1,8 @@
 # InkForge Notes — Ana Sistem Mimarisi (`00_MASTER_ARCHITECTURE.md`)
 
 > **Durum:** Onaylı Temiz-Oda (*Clean-Room*) Referans Mimarisi (v1.0)  
-> **Hedef Platform:** iPadOS 18+ Birincil (Apple Silicon M1–M4 / A-serisi, ProMotion 120 Hz, Apple Pencil 240 Hz) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
-> **Geliştirici Ekibi:** **Dev A (İmran / `@imran`)** & **Dev B (Süleyman / `@suleyman`)** — Her ikisi de **Windows PC + Antigravity (`/swarm` + `gemini-4-neon-high`)**  
+> **Hedef Platform:** Minimum **iPadOS 17.0+** (iPadOS 18+ `UIUpdateLink` 1-kare hızlı yol, iPadOS 26+ `FoundationModels`/`SpeechTranscriber`, iPadOS 27+ `PKStrokeRecognizer` aşamalı zenginleştirme; Apple Silicon M1–M4 / A10–A17+) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
+> **Geliştirici Ekibi:** **Dev A (İmran / `@imran`)** & **Dev B (Süleyman / `@suleyman`)** — Her ikisi de **Windows PC + Antigravity (`/swarm`, model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
 > **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`AGENTS.md`](../AGENTS.md)
 
 ---
@@ -218,8 +218,8 @@ flowchart LR
 
 ## 6. Zorunlu CI Kalite Kapıları (Automated Architecture Guardrails)
 
-1. **Rust Doğruluk & Sıcak Yol Kapısı (`rust-ci.yml`):** `ubuntu-latest` + `windows-latest` üzerinde `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (sıfır uyarı, `#[repr(C)]` boyut/hizalama kilit testleri).
-2. **Apple Cross-Compile & ABI Kapısı (`ios-xcframework.yml`):** `macos-15` üzerinde `aarch64-apple-ios` + `aarch64-apple-ios-sim` release statik derleme (`opt-level = "s"`, `lto = "fat"`, `panic = "abort"`, `strip = true`), `cbindgen` başlık üretimi ve `InkCore.xcframework` paketleme.
+1. **Rust Doğruluk & Sıcak Yol Kapısı (`rust-ci.yml`):** `ubuntu-latest` + `windows-latest` üzerinde `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` ve `cargo test --release -p ink-ffi` (sıfır uyarı, `#[repr(C)]` derleme-zamanı kilitleri, release `catch_unwind` panik bariyeri).
+2. **Apple Cross-Compile, UniFFI & XcodeGen Kapısı (`ios-xcframework.yml`):** `macos-15` üzerinde `aarch64-apple-ios` + `aarch64-apple-ios-sim` release statik derleme (`opt-level = "s"`, `lto = "fat"`, `panic = "unwind"`, `strip = true`, evrensel `aarch64` ISA), `cbindgen` + `uniffi-bindgen` bağlamaları, `InkCore.xcframework` paketleme ve `xcodegen` + `xcodebuild` iPadOS Simulator derlemesi.
 3. **Paket Boyutu Tavanı (`size-gate`):** Çıkarılmış iPadOS `.app` paketi **`< 45 MB`** (Faz 1–3 **`< 25 MB`**); `.swiftmodule` / test artefaktı / `.mlmodelc` sızıntısı = kırmızı CI.
 4. **Performans & Bellek Regresyon Kapısı:** `criterion` sıcak yol eşikleri (`< 60 µs/sample`, `p99 < 250 µs`), `i_overlay` fuzz `proptest` (`0` panik) ve `SIMULATED_AVAILABLE_MEMORY_MB` OOM güvenlik testleri.
 5. **16 KB Android Hazırlık Kapısı:** `.cargo/config.toml` içindeki `max-page-size=16384` ayarı ve `crates/*` sıfır-Apple bağımlılık izolasyonu her PR'da korunur.
@@ -231,9 +231,9 @@ flowchart LR
 
 | Sprint | Odak | Dev A (İmran) | Dev B (Süleyman) | Çıkış Kapısı (Exit Gate) |
 |---|---|---|---|---|
-| **Sprint 1** | Çekirdek Sözleşme & Matematik + `.lnote` Temeli | `T-001`..`T-006` | `T-024`..`T-026` | `ink-math` `< 60 µs/sample` + `.lnote` codec `%40+` tasarruf + Undo `100%` test |
-| **Sprint 2** | Fırçalar, Poligon Silgi, `ink-sandbox` + SQLite/Şablon/Kasa | `T-007`..`T-012` | `T-027`..`T-028` | Windows'ta canlı `ink-sandbox` + `i_overlay` silgi + FTS5/Argon2id kasa |
-| **Sprint 3** | C-ABI, `.xcframework`, Metal 3 + PDF & Çevrimdışı Office | `T-013`..`T-016` | `T-029`..`T-031` | `InkCore.xcframework` + zero-copy Metal 3 + çevrimdışı `.docx`/`.pptx`→PDF |
-| **Sprint 4** | Bellek Zırhı, `UIUpdateLink`, Pencil Pro + Bantlı Export & CRDT | `T-017`..`T-020` | `T-032`..`T-033` | Gerçek iPad `<= 8.33 ms` çizim + `256 KiB` export + CRDT `proptest` yakınsama |
-| **Sprint 5** | 4 Mod, Katmanlar, 4'lü Split + CloudKit/WebDAV & İşbirliği | `T-021`..`T-023` | `T-034`..`T-036` | Multi-Window + `CKSyncEngine`/WebDAV delta sync + canlı işbirliği + LAN HTTP |
-| **Sprint 6** | Entegrasyon & Profilleme + Ses, OCR, AI, CAS & Çalışma Ekosistemi | Metal Trace QA | `T-037`..`T-042` | `< 45 MB` paket, `< 5 ms` FTS5 arama, Feynman + FSRS/Anki + TestFlight RC |
+| **Sprint 1** | `ink-math` Temel Sinyal İşleme + `.lnote` & Undo | `T-001`..`T-004` | `T-024`..`T-026` | 3-kanallı `fit`/`window`, `120 ms` force, 3B RDP + `.lnote` codec `%40+` tasarruf + Undo `100%` test |
+| **Sprint 2** | Şerit/Benchmark, Fırçalar, Masking Tape + SQLite/Şablon/Kasa | `T-005`..`T-008` | `T-027`..`T-028` | `ink-math` `< 60 µs/sample`, 8+ fırça + FTS5/LexoRank/Argon2id kasa |
+| **Sprint 3** | 0-ms Geometri, Poligon Silgi, `ink-sandbox` + PDF/Office/Export | `T-009`..`T-012` | `T-029`..`T-032` | Windows canlı `ink-sandbox` + `i_overlay` silgi + çevrimdışı Office→PDF + `256 KiB` export |
+| **Sprint 4** | C-ABI, `.xcframework`, Metal 3 + CRDT, CloudKit/WebDAV & İşbirliği | `T-013`..`T-016` | `T-033`..`T-036` | `InkCore.xcframework` + zero-copy Metal 3 + CRDT `proptest` + `CKSyncEngine`/WebDAV + canlı işbirliği |
+| **Sprint 5** | Lazy Canvas, Bellek Zırhı, `UIUpdateLink`, Pencil Pro + Ses, STT & OCR | `T-017`..`T-020` | `T-037`..`T-039` | Gerçek iPad `<= 8.33 ms` çizim + 900 s ses/Live Activity + `SpeechTranscriber` + Türkçe `1.08f` OCR |
+| **Sprint 6** | 4 Mod, Katmanlar, Split + Metal Trace QA & AI, CAS, Çalışma + TestFlight RC | `T-021`..`T-023` (+ Metal Trace QA) | `T-040`..`T-042` (+ TestFlight RC) | Multi-Window + `< 45 MB` paket + 4-katmanlı AI + CAS + Feynman/FSRS/Anki + TestFlight RC |

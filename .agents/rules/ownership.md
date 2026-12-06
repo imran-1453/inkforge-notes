@@ -1,50 +1,63 @@
 ---
-description: Strict zero-collision directory and task ownership map for Dev A (İmran / @imran), Dev B (Süleyman / @suleyman), and Shared Contracts.
+description: Strict zero-collision directory and task ownership map for Dev A (İmran / @imran), Dev B (Süleyman / @suleyman), and Shared Contracts/Infrastructure.
 ---
 
 # Sıfır-Çakışmalı Sahiplik Haritası (`ownership.md`)
 
-İki geliştiricinin (ve iki Antigravity oturumunun) birbirinin dosyalarını ezmeden tam paralel çalışması için aşağıdaki dizin ve görev sınırları **bağlayıcıdır**.
+İki geliştiricinin (ve iki Antigravity oturumunun) birbirinin dosyalarını ezmeden tam paralel çalışması için aşağıdaki dizin ve görev sınırları **bağlayıcıdır**. Bu tablo [`.github/CODEOWNERS`](../../.github/CODEOWNERS) ve [`.github/workflows/pr-guard.yml`](../../.github/workflows/pr-guard.yml) ile birebir eşleşir.
 
 ## 1. Dizin Sahiplik Tablosu
 
 | Alan / Dizin | Sahip | Görev Aralığı | Değişiklik Yetkisi |
 |---|---|---|---|
-| `crates/ink-math/` | **Dev A (Imran)** | `T-001`..`T-006` | Dev A (PR incelemesi Dev B) |
-| `crates/ink-brushes/` | **Dev A (Imran)** | `T-007`..`T-010` | Dev A (PR incelemesi Dev B) |
-| `crates/ink-eraser/` | **Dev A (Imran)** | `T-011` | Dev A (PR incelemesi Dev B) |
-| `crates/ink-sandbox/` | **Dev A (Imran)** | `T-012` | Dev A (PR incelemesi Dev B) |
-| `crates/ink-ffi/` | **Dev A (Imran)** | `T-013`..`T-014` | Dev A *(soğuk yol UniFFI eklemeleri Dev B ile koordineli)* |
-| `apple/InkForgeApp/Canvas/` | **Dev A (Imran)** | `T-017`, `T-021`, `T-022`, `T-023` | Dev A |
-| `apple/InkForgeApp/Metal/` | **Dev A (Imran)** | `T-014`..`T-018` | Dev A |
-| `apple/InkForgeApp/Input/` | **Dev A (Imran)** | `T-019`, `T-020` | Dev A |
+| `crates/ink-math/` | **Dev A (İmran)** | `T-001`..`T-006` | Dev A (PR incelemesi Dev B) |
+| `crates/ink-brushes/` | **Dev A (İmran)** | `T-007`..`T-010` | Dev A (PR incelemesi Dev B) |
+| `crates/ink-eraser/` | **Dev A (İmran)** | `T-011` | Dev A (PR incelemesi Dev B) |
+| `crates/ink-sandbox/` | **Dev A (İmran)** | `T-012` | Dev A (PR incelemesi Dev B) |
+| `crates/ink-ffi/src/hot_path.rs`, `crates/ink-ffi/cbindgen.toml` | **Dev A (İmran)** | `T-013`..`T-014` | Dev A (240 Hz `extern "C"` sıcak yol) |
+| `scripts/build_xcframework.sh`, `scripts/build_android_so.sh` | **Dev A (İmran)** | `T-013` | Dev A |
+| `apple/InkForgeApp/Canvas/` | **Dev A (İmran)** | `T-017`, `T-021`, `T-022`, `T-023` | Dev A |
+| `apple/InkForgeApp/Metal/` | **Dev A (İmran)** | `T-014`..`T-018` | Dev A |
+| `apple/InkForgeApp/Input/` | **Dev A (İmran)** | `T-019`, `T-020` | Dev A |
+| `apple/InkForgeApp/HUD/`, `apple/InkForgeApp/Export/` | **Dev A (İmran)** | `T-018`, `T-020`..`T-023` | Dev A |
+| `apple/InkForgeTests/DevA/` | **Dev A (İmran)** | `T-014`..`T-023` | Dev A (Metal/Canvas/Input testleri) |
 | `crates/ink-doc/` | **Dev B (Süleyman)** | `T-024`..`T-026`, `T-032` | Dev B (PR incelemesi Dev A) |
 | `crates/ink-storage/` | **Dev B (Süleyman)** | `T-027`, `T-028` | Dev B (PR incelemesi Dev A) |
 | `crates/ink-crdt/` | **Dev B (Süleyman)** | `T-033` | Dev B (PR incelemesi Dev A) |
 | `crates/ink-sync/` | **Dev B (Süleyman)** | `T-034`..`T-036` | Dev B (PR incelemesi Dev A) |
-| `crates/ink-study/` *(ve opsiyonel `ink-ocr-prep/`, `ink-math-cas/`)* | **Dev B (Süleyman)** | `T-039`, `T-041`, `T-042` | Dev B (PR incelemesi Dev A) |
-| `apple/InkForgeApp/Workspace/` | **Dev B (Süleyman)** | `T-027`, `T-028`, `T-032` | Dev B |
+| `crates/ink-study/` | **Dev B (Süleyman)** | `T-039`, `T-041`, `T-042` | Dev B (PR incelemesi Dev A) |
+| `crates/ink-ffi/src/cold_path.rs` | **Dev B (Süleyman)** | `T-024`..`T-042` | Dev B (`UniFFI` soğuk yol köprüsü) |
+| `apple/InkForgeApp/Workspace/`, `Library/`, `Document/` | **Dev B (Süleyman)** | `T-027`, `T-028`, `T-032` | Dev B |
 | `apple/InkForgeApp/PDF/` | **Dev B (Süleyman)** | `T-029`, `T-031`, `T-032` | Dev B |
-| `apple/InkForgeApp/OfficeConvert/` | **Dev B (Süleyman)** | `T-030` | Dev B |
-| `apple/InkForgeApp/AudioAI/` | **Dev B (Süleyman)** | `T-037`..`T-041` | Dev B |
+| `apple/InkForgeApp/OfficeConvert/`, `Office/` | **Dev B (Süleyman)** | `T-030` | Dev B |
+| `apple/InkForgeApp/Sync/` | **Dev B (Süleyman)** | `T-034`..`T-035` | Dev B |
+| `apple/InkForgeApp/Collab/` | **Dev B (Süleyman)** | `T-036` | Dev B (Canlı işbirliği istemcisi & ses odası) |
+| `apple/InkForgeApp/TransferViaHTTP/` | **Dev B (Süleyman)** | `T-036` | Dev B (LAN Wi-Fi Bonjour HTTP aktarımı) |
+| `apple/InkForgeApp/AudioAI/`, `Audio/` | **Dev B (Süleyman)** | `T-037`..`T-041` | Dev B |
 | `apple/InkForgeApp/Study/` | **Dev B (Süleyman)** | `T-042` | Dev B |
 | `apple/Extensions/` (`ThumbnailExtension/`, `LiveActivityExtension/`) | **Dev B (Süleyman)** | `T-027`, `T-037` | Dev B |
-| **`crates/ink-contracts/`** | **ORTAK (Dev A + Dev B)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
-| **`docs/CONTRACTS.md`** | **ORTAK (Dev A + Dev B)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
-| `docs/TASKBOARD.md`, `docs/HANDOFF_LOG.md` | **ORTAK (Append / Satır Güncelleme)** | Tüm Fazlar | Her PR yalnızca kendi `T-XXX` satırını ve en üste yeni handoff bloğunu ekler |
-| `Cargo.toml`, `.cargo/config.toml`, `.github/workflows/*` | **ORTAK** | Altyapı | Bağımlılık veya CI kapısı ekleyen PR'da karşı taraf onayı |
+| `apple/InkForgeTests/DevB/` | **Dev B (Süleyman)** | `T-027`..`T-042` | Dev B (PDF/Office/Sync/Audio/Study testleri) |
+| **`crates/ink-contracts/`** | **ORTAK (Dev A + Dev B)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU (`contract/*` dalı)** |
+| **`docs/CONTRACTS.md`** | **ORTAK (Dev A + Dev B)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU (`contract/*` dalı)** |
+| `crates/ink-ffi/{Cargo.toml,src/lib.rs,src/bin/}` | **ORTAK (Altyapı — Dondurulmuş)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
+| `apple/project.yml`, `apple/InkForgeApp/{Info.plist,InkForgeApp.entitlements,InkForgeApp.swift}` | **ORTAK (Altyapı)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
+| `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `.github/*`, `.agents/*`, `AGENTS.md` | **ORTAK (Altyapı)** | Altyapı | **ÇİFT ONAY ZORUNLU** |
+| `docs/TASKBOARD.md` | **ORTAK (Satır Bazlı)** | Tüm Fazlar | Her PR yalnızca kendi `T-XXX` satırını `Done` yapar (ortak sayaç yok) |
+| `docs/handoff/` | **ORTAK (Görev Başına Yeni Dosya)** | Tüm Fazlar | Her görev yalnızca kendi yeni `docs/handoff/T-XXX.md` dosyasını oluşturur (0 çakışma) |
 
 ## 2. Çakışma Önleme Kuralları
 
-1. **Karşı Dizine Dokunma Yasağı:** Dev A'nın bir PR'ı `crates/ink-doc/` veya `apple/InkForgeApp/PDF/` altında dosya değiştiremez; Dev B'nin bir PR'ı `crates/ink-math/` veya `apple/InkForgeApp/Metal/` altında dosya değiştiremez.
+1. **Karşı Dizine Dokunma Yasağı:** Dev A'nın bir PR'ı `crates/ink-doc/` veya `apple/InkForgeApp/PDF/` altında dosya değiştiremez; Dev B'nin bir PR'ı `crates/ink-math/` veya `apple/InkForgeApp/Metal/` altında dosya değiştiremez. `.github/workflows/pr-guard.yml` her PR'da bu kuralı otomatik denetler.
 2. **Sözleşme Önce Gelir (Contract-First):** İki taraf arasında yeni bir alan, enum varyantı veya FFI fonksiyonu gerekiyorsa:
    - Önce küçük, izole bir `contract/TXXX-...` PR'ı ile `docs/CONTRACTS.md` + `crates/ink-contracts/` güncellenir.
-   - Hem İmran (`@imran`) hem Süleyman (`@suleyman`) onaylayıp `main`'e merge ettikten sonra her iki taraf kendi dalını `main` üzerine rebase edip paralel geliştirmeye devam eder.
-3. **Mock / Stub İzolasyonu:** Dev B, Dev A henüz `ink-math`/`Metal` katmanını tamamlamadan kendi görevlerini (`T-024`..`T-042`) `crates/ink-contracts/` tipleri ve sentetik stroke fikstürleriyle `%100` bağımsız geliştirir ve test eder.
-4. **Sıcak Yol / Soğuk Yol FFI Ayrımı (`crates/ink-ffi/`):**
-   - `crates/ink-ffi/src/hot_path.rs` (240 Hz `extern "C"`): **Dev A** sahibidir.
-   - `crates/ink-ffi/src/cold_path.rs` (UniFFI belge/sync/study köprüsü): **Dev B** sahibidir; `lib.rs` yalnızca iki modülü dışa aktarır.
-5. **Görev Numaralandırma Sabitliği:**
+   - Hem İmran (`@imran`) hem Süleyman (`@suleyman`) açıkça onaylayıp `main`'e merge ettikten sonra her iki taraf kendi dalını `main` üzerine rebase edip paralel geliştirmeye devam eder.
+3. **Mock / Stub İzolasyonu:** `crates/ink-contracts/` Day-0 itibarıyla kilitli olduğundan Dev A (`T-001`) ve Dev B (`T-024`) ilk dakikadan itibaren `%100` paralel başlar.
+4. **Sıcak Yol / Soğuk Yol Tek Staticlib Ayrımı (`crates/ink-ffi/`):**
+   - `crates/ink-ffi/Cargo.toml` ve `crates/ink-ffi/src/lib.rs` tüm 9 çekirdek crate ve `uniffi` ile önceden kablolanmıştır (ortak/dondurulmuş).
+   - `crates/ink-ffi/src/hot_path.rs` (240 Hz `extern "C"`): **Dev A** münhasıran sahibidir.
+   - `crates/ink-ffi/src/cold_path.rs` (`UniFFI` belge/sync/study köprüsü): **Dev B** münhasıran sahibidir.
+5. **XcodeGen Sıfır `.pbxproj` Çakışması:** `apple/*.xcodeproj/` Git'e commit edilmez (`.gitignore`). Yeni Swift dosyaları `apple/project.yml` klasör taramasıyla otomatik dahil edilir.
+6. **Görev Numaralandırma Sabitliği:**
    - **Dev A (İmran / `@imran`):** `T-001` .. `T-023` (23 görev)
    - **Dev B (Süleyman / `@suleyman`):** `T-024` .. `T-042` (19 görev)
    - Toplam: **42 görev** (`docs/TASKBOARD.md` ile birebir eşleşir).

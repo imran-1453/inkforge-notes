@@ -51,6 +51,9 @@ jobs:
       - name: Run workspace unit & property tests
         run: cargo test --workspace
 
+      - name: Verify release panic=unwind FFI catch_unwind barrier
+        run: cargo test --release -p ink-ffi
+
       - name: Verify C-ABI FFI crate builds cleanly
         run: cargo build -p ink-ffi --release
 

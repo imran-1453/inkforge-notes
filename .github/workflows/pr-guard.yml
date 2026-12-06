@@ -1,0 +1,111 @@
+name: PR Ownership & Contract Guard
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: pr-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  enforce-ownership:
+    name: Enforce File Ownership & Contract Isolation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (full history for base diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate changed files against branch ownership rules
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          CHANGED_FILES=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "PR branch: ${HEAD_REF} -> ${BASE_REF}"
+          echo "Changed files:"
+          echo "${CHANGED_FILES}"
+          echo "---"
+
+          ERRORS=0
+
+          is_contract_file() {
+            case "$1" in
+              crates/ink-contracts/*|docs/CONTRACTS.md) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          is_dev_a_exclusive() {
+            case "$1" in
+              crates/ink-math/*|crates/ink-brushes/*|crates/ink-eraser/*|crates/ink-sandbox/*|\
+              crates/ink-ffi/src/hot_path.rs|crates/ink-ffi/cbindgen.toml|scripts/*|\
+              apple/InkForgeApp/Canvas/*|apple/InkForgeApp/Metal/*|apple/InkForgeApp/Input/*|\
+              apple/InkForgeApp/HUD/*|apple/InkForgeApp/Export/*|apple/InkForgeTests/DevA/*)
+                return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          is_dev_b_exclusive() {
+            case "$1" in
+              crates/ink-doc/*|crates/ink-storage/*|crates/ink-crdt/*|crates/ink-sync/*|crates/ink-study/*|\
+              crates/ink-ffi/src/cold_path.rs|\
+              apple/InkForgeApp/Workspace/*|apple/InkForgeApp/Library/*|apple/InkForgeApp/Document/*|\
+              apple/InkForgeApp/PDF/*|apple/InkForgeApp/OfficeConvert/*|apple/InkForgeApp/Office/*|\
+              apple/InkForgeApp/Sync/*|apple/InkForgeApp/AudioAI/*|apple/InkForgeApp/Audio/*|\
+              apple/InkForgeApp/Study/*|apple/InkForgeApp/Collab/*|apple/InkForgeApp/TransferViaHTTP/*|\
+              apple/Extensions/*|apple/InkForgeTests/DevB/*)
+                return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+
+            case "${HEAD_REF}" in
+              feat/imran-*|fix/imran-*)
+                if is_contract_file "$file"; then
+                  echo "::error::Dev A feature branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_dev_b_exclusive "$file"; then
+                  echo "::error::Ownership violation: Dev A branch '${HEAD_REF}' modified Dev B exclusive file '${file}'."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                ;;
+              feat/suleyman-*|fix/suleyman-*)
+                if is_contract_file "$file"; then
+                  echo "::error::Dev B feature branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_dev_a_exclusive "$file"; then
+                  echo "::error::Ownership violation: Dev B branch '${HEAD_REF}' modified Dev A exclusive file '${file}'."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                ;;
+              contract/*)
+                if is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
+                  echo "::warning::Contract branch '${HEAD_REF}' also touched implementation file '${file}'. Prefer isolating contract changes when possible."
+                fi
+                ;;
+              *)
+                if is_contract_file "$file"; then
+                  echo "::error::Contract file '${file}' can only be modified on a 'contract/*' branch (got '${HEAD_REF}')."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                ;;
+            esac
+          done <<< "${CHANGED_FILES}"
+
+          if [ "$ERRORS" -gt 0 ]; then
+            echo "::error::Found ${ERRORS} ownership/contract policy violation(s)."
+            exit 1
+          fi
+          echo "PR ownership & contract guard passed."

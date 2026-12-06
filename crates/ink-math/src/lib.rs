@@ -2,7 +2,12 @@
 //!
 //! Owned by Dev A (Imran). See `docs/specs/01_ink_math_signal_processing.md` (`T-001`..`T-006`).
 
-use ink_contracts::{InkRibbonVertex, InkVertex, RawTouchSample};
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)
+)]
+
+use ink_contracts::{pack_premul_rgba8, InkRibbonVertex, InkVertex, RawTouchSample};
 
 /// Maximum permitted spatial width derivative (`|dw/ds| <= 0.3 pt/pt`).
 pub const MAX_WIDTH_DERIVATIVE: f32 = 0.3;
@@ -43,7 +48,7 @@ pub fn passthrough_tessellate_ribbon(
     for (sample, vertex) in samples.iter().zip(out.iter_mut()).take(count) {
         *vertex = InkRibbonVertex {
             pos: [sample.x, sample.y],
-            rgba_packed: 0xFF00_0000,
+            rgba_packed: pack_premul_rgba8(0, 0, 0, 255),
             edge_dist: 0.0,
             arc_length: 0.0,
             flags: 0,

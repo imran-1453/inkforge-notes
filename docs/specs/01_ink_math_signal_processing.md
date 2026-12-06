@@ -33,7 +33,7 @@ flowchart LR
 - **Hangi Mimari Dersten Doğdu:**
   - *Freenotes dersi:* `libclipper2.so` içindeki `FDMetalStrokeVertex` (`56 B`, 14 float) + `SimpleVertex` (`20–24 B`) ikili vertex yerleşimi, sıkı `20–24 B` vuruş noktası hizalaması ve `libforecast.so` içindeki her karede heap tahsis eden `std::vector<std::vector<double>>` darboğazından kaçınma gereksinimi.
   - *CollaNote DK2 dersi:* `DK2Sample` (19 UIKit özelliği, `rollAngle`, `estimationUpdateIndex`) giriş verisinin sıcak yolda kompakt bir `InSample` yapısına indirgenmesi ve `PBStrokePoint` kalıcı şemasında genişlik hesaplandıktan sonra isteğe bağlı kuvvet/eğim alanlarından tasarruf edilmesi.
-  - *iPadOS + Rust Güvenlik Kuralı:* `panic = "abort"` derlemesi altında FFI sınırında tek bir dizi taşması (`slice[i]`) tüm iPad uygulamasını anında çökerteceği için, sıcak yol crate'lerinde `#[deny(clippy::indexing_slicing)]` ve `#[deny(clippy::unwrap_used)]` derleme zamanı zorunluluğu getirilir.
+  - *iPadOS + Rust Güvenlik Kuralı:* `[profile.release]` içinde `panic = "unwind"` korunarak FFI `catch_unwind` -> `InkFfiStatus::InternalPanic (-99)` bariyeri üretimde aktif kalır; ek savunma derinliği olarak tüm sıcak yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` derleme zamanı zorunluluğu getirilir.
 
 ### 2. Kesin Dosya & Modül Haritası
 
@@ -352,7 +352,7 @@ pub struct HotPathScratch {
 ### 6. Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** `#[repr(C)]` struct içinde örtük hizalama boşluğu bırakıp `#[derive(Pod)]` kullanmak (derleme hatası verir veya C tarafıyla kayma yaratır). Her zaman büyük alanları başa koy ve gerekirse açık `_pad0: u32` alanı ekle.
 - **YAPMA:** `crates/ink-math` içine `std::sync::Mutex` veya `tokio` eklemek; motor saf tek-iş-parçacıklı deterministik çekirdek olarak kalmalı, eşzamanlılık üst `ink-ffi` / Swift katmanında yönetilmelidir.
-- **YAPMA:** Sıcak yolda `vec[i]` indekslemesi veya `.unwrap()` kullanmak (`panic="abort"` iPad uygulamasını sessizce öldürür).
+- **YAPMA:** Sıcak yolda `vec[i]` indekslemesi veya `.unwrap()` / `.expect()` kullanmak (`#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` derleme zamanında reddeder; ek savunma derinliği olarak `[profile.release]` `panic = "unwind"` + FFI `catch_unwind` bariyeri korunur).
 
 ---
 

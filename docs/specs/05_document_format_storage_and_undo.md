@@ -511,7 +511,7 @@ pub enum BrushKind {
 pub struct StrokeRecord {
     pub id: [u8; 16],           // 128-bit ham ULID/UUID baytları
     pub brush: BrushKind,
-    pub color_rgba8: u32,       // 0xRRGGBBAA
+    pub color_rgba8: u32,       // 0xAABBGGRR (ink_contracts::pack_premul_rgba8 — [r, g, b, a] LE premultiplied)
     pub base_width_pt: f32,
     pub created_at_ms: i64,     // Mutlak UTC zaman damgası (ses senkronu tabanı)
     pub author_replica: u64,    // CRDT / işbirliği yazarı (HlcTimestamp.replica_id ile uyumlu)

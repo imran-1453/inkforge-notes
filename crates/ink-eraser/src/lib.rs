@@ -2,6 +2,11 @@
 //!
 //! Owned by Dev A (Imran). See `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-011`).
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)
+)]
+
 /// Eraser operating modes supported by the geometry engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EraserMode {

@@ -1,0 +1,10 @@
+{
+  "default_swarm_model": "gemini-4-neon-high",
+  "fallback_on_quota": "coordinator-default",
+  "enforced_roles": [
+    "impl-*",
+    "code-verifier",
+    "handoff-releaser",
+    "pr-reviewer"
+  ]
+}
