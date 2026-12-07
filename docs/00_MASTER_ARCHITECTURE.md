@@ -2,7 +2,7 @@
 
 > **Durum:** Onaylı Temiz-Oda (*Clean-Room*) Referans Mimarisi (v1.0)  
 > **Hedef Platform:** Minimum **iPadOS 17.0+** (iPadOS 18+ `UIUpdateLink` 1-kare hızlı yol, iPadOS 26+ `FoundationModels`/`SpeechTranscriber`, iPadOS 27+ `PKStrokeRecognizer` aşamalı zenginleştirme; Apple Silicon M1–M4 / A10–A17+) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
-> **Geliştirici Ekibi:** **Dev A (İmran / `@imran`)** & **Dev B (Süleyman / `@suleyman`)** — Her ikisi de **Windows PC + Antigravity (`/swarm`, model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
+> **Geliştirici Ekibi:** **Dev A (İmran / `@imran-1453`)** & **Dev B (Süleyman / `@Suleyman-k`)** — Her ikisi de **Windows PC + Antigravity (`/swarm`, model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
 > **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`AGENTS.md`](../AGENTS.md)
 
 ---
@@ -153,7 +153,7 @@ sequenceDiagram
 
 ## 4. Çift Windows PC → Gerçek iPad Geliştirme & Derleme Stratejisi
 
-Her iki geliştirici (**İmran / `@imran`** ve **Süleyman / `@suleyman`**) Windows PC kullanmaktadır. Apple'ın teknik gereksinimi gereği `UIKit`, `Metal`, `PDFKit` ve `Xcode` yalnızca macOS üzerinde derlenir. Bu kısıt, mimariyi zayıflatmak yerine **modüler ayrımı zorunlu kılarak avantaja dönüştürülür**:
+Her iki geliştirici (**İmran / `@imran-1453`** ve **Süleyman / `@Suleyman-k`**) Windows PC kullanmaktadır. Apple'ın teknik gereksinimi gereği `UIKit`, `Metal`, `PDFKit` ve `Xcode` yalnızca macOS üzerinde derlenir. Bu kısıt, mimariyi zayıflatmak yerine **modüler ayrımı zorunlu kılarak avantaja dönüştürülür**:
 
 ```mermaid
 flowchart LR

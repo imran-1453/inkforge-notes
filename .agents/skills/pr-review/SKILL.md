@@ -1,15 +1,15 @@
 ---
 name: pr-review
-description: Structured peer PR & internal audit protocol for /swarm code-verifier and pr-reviewer workers (model from .agents/model-policy.json) between Dev A (İmran / @imran) and Dev B (Süleyman / @suleyman) in inkforge-notes. Enforces ownership isolation, architectural invariants, C-ABI/contract safety, CI checks, and human confirmation before merging.
+description: Structured peer PR & internal audit protocol for /swarm code-verifier and pr-reviewer workers (model from .agents/model-policy.json) between Dev A (İmran / @imran-1453) and Dev B (Süleyman / @Suleyman-k) in inkforge-notes. Enforces ownership isolation, architectural invariants, C-ABI/contract safety, CI checks, and human confirmation before merging.
 ---
 
 # Peer PR Review & Code Audit (`inkforge-notes`)
 
 > **`/swarm` Rolleri & Model:** Bu beceri iki kritik rolde (model: [`.agents/model-policy.json`](../../model-policy.json) -> `default_swarm_model`) zorunlu olarak yüklenir:
 > 1. **`code-verifier`** — Her `T-001`..`T-042` `/swarm` görevinin 2. katmanında, PR açılmadan önce `impl-*` ajanlarının yazdığı tüm kodu salt-okunur denetlemek için ([`swarm-task-execution`](../swarm-task-execution/SKILL.md)).
-> 2. **`pr-reviewer`** — İmran (`@imran`) veya Süleyman (`@suleyman`) oturum başında açık GitHub PR'ını denetlerken: yerel test + `gh pr checks --watch` doğrular, yapılandırılmış inceleme özetini raporlar ve **insan (geliştirici) açık onayı olmadan ASLA otomatik merge yapmaz** ([`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md) Bölüm B).
+> 2. **`pr-reviewer`** — İmran (`@imran-1453`) veya Süleyman (`@Suleyman-k`) oturum başında açık GitHub PR'ını denetlerken: yerel test + `gh pr checks --watch` doğrular, yapılandırılmış inceleme özetini raporlar ve **insan (geliştirici) açık onayı olmadan ASLA otomatik merge yapmaz** ([`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md) Bölüm B).
 
-Dev A (**İmran / `@imran`**) ve Dev B (**Süleyman / `@suleyman`**) arasındaki her PR incelemesinde ve her `/swarm` görev içi denetiminde — özellikle `crates/ink-contracts/`, `docs/CONTRACTS.md` ve `crates/ink-ffi/` dokunuşlarında — bu 6 maddelik denetim listesini sırayla uygula.
+Dev A (**İmran / `@imran-1453`**) ve Dev B (**Süleyman / `@Suleyman-k`**) arasındaki her PR incelemesinde ve her `/swarm` görev içi denetiminde — özellikle `crates/ink-contracts/`, `docs/CONTRACTS.md` ve `crates/ink-ffi/` dokunuşlarında — bu 6 maddelik denetim listesini sırayla uygula.
 
 ## 1. Kapsam ve Sahiplik Kontrolü
 - PR tek bir görev (`T-XXX`) ile mi sınırlı?

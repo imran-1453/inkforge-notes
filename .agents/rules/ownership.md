@@ -1,5 +1,5 @@
 ---
-description: Strict zero-collision directory and task ownership map for Dev A (İmran / @imran), Dev B (Süleyman / @suleyman), and Shared Contracts/Infrastructure.
+description: Strict zero-collision directory and task ownership map for Dev A (İmran / @imran-1453), Dev B (Süleyman / @Suleyman-k), and Shared Contracts/Infrastructure.
 ---
 
 # Sıfır-Çakışmalı Sahiplik Haritası (`ownership.md`)
@@ -50,7 +50,7 @@ description: Strict zero-collision directory and task ownership map for Dev A (�
 1. **Karşı Dizine Dokunma Yasağı:** Dev A'nın bir PR'ı `crates/ink-doc/` veya `apple/InkForgeApp/PDF/` altında dosya değiştiremez; Dev B'nin bir PR'ı `crates/ink-math/` veya `apple/InkForgeApp/Metal/` altında dosya değiştiremez. `.github/workflows/pr-guard.yml` her PR'da bu kuralı otomatik denetler.
 2. **Sözleşme Önce Gelir (Contract-First):** İki taraf arasında yeni bir alan, enum varyantı veya FFI fonksiyonu gerekiyorsa:
    - Önce küçük, izole bir `contract/TXXX-...` PR'ı ile `docs/CONTRACTS.md` + `crates/ink-contracts/` güncellenir.
-   - Hem İmran (`@imran`) hem Süleyman (`@suleyman`) açıkça onaylayıp `main`'e merge ettikten sonra her iki taraf kendi dalını `main` üzerine rebase edip paralel geliştirmeye devam eder.
+   - Hem İmran (`@imran-1453`) hem Süleyman (`@Suleyman-k`) açıkça onaylayıp `main`'e merge ettikten sonra her iki taraf kendi dalını `main` üzerine rebase edip paralel geliştirmeye devam eder.
 3. **Mock / Stub İzolasyonu:** `crates/ink-contracts/` Day-0 itibarıyla kilitli olduğundan Dev A (`T-001`) ve Dev B (`T-024`) ilk dakikadan itibaren `%100` paralel başlar.
 4. **Sıcak Yol / Soğuk Yol Tek Staticlib Ayrımı (`crates/ink-ffi/`):**
    - `crates/ink-ffi/Cargo.toml` ve `crates/ink-ffi/src/lib.rs` tüm 9 çekirdek crate ve `uniffi` ile önceden kablolanmıştır (ortak/dondurulmuş).
@@ -58,6 +58,6 @@ description: Strict zero-collision directory and task ownership map for Dev A (�
    - `crates/ink-ffi/src/cold_path.rs` (`UniFFI` belge/sync/study köprüsü): **Dev B** münhasıran sahibidir.
 5. **XcodeGen Sıfır `.pbxproj` Çakışması:** `apple/*.xcodeproj/` Git'e commit edilmez (`.gitignore`). Yeni Swift dosyaları `apple/project.yml` klasör taramasıyla otomatik dahil edilir.
 6. **Görev Numaralandırma Sabitliği:**
-   - **Dev A (İmran / `@imran`):** `T-001` .. `T-023` (23 görev)
-   - **Dev B (Süleyman / `@suleyman`):** `T-024` .. `T-042` (19 görev)
+   - **Dev A (İmran / `@imran-1453`):** `T-001` .. `T-023` (23 görev)
+   - **Dev B (Süleyman / `@Suleyman-k`):** `T-024` .. `T-042` (19 görev)
    - Toplam: **42 görev** (`docs/TASKBOARD.md` ile birebir eşleşir).

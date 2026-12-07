@@ -2,7 +2,7 @@
 
 > **120 Hz ProMotion / 240 Hz Apple Pencil, Sıfır-Kopya Rust Çekirdek + İnce Swift 6 / Metal 3 Kabuk, Android-Hazır, %100 Clean-Room Dijital Not Uygulaması**
 
-`inkforge-notes`, **Dev A (İmran / `@imran-1453`) ve Dev B (Süleyman / `@suleyman` *(yer tutucu — kesin GitHub kullanıcı adı teyit edilince güncellenir)*)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm`, model politikası: [`.agents/model-policy.json`](.agents/model-policy.json))** kullanarak geliştirilen; iPadOS 17.0+ (18+/26+/27+ aşamalı zenginleştirme), sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
+`inkforge-notes`, **Dev A (İmran / `@imran-1453`) ve Dev B (Süleyman / `@Suleyman-k`)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm`, model politikası: [`.agents/model-policy.json`](.agents/model-policy.json))** kullanarak geliştirilen; iPadOS 17.0+ (18+/26+/27+ aşamalı zenginleştirme), sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
 
 ---
 
@@ -39,7 +39,7 @@ Tüm **42 görev (`T-001`..`T-042`)** [docs/TASKBOARD.md](docs/TASKBOARD.md) ve 
 flowchart TB
     subgraph DEV_ENV["Geliştirme Ortamı (2× Windows PC + GitHub + macOS CI / Ortak Mac mini)"]
         DEV_A["Dev A: İmran (@imran-1453 • Windows + Antigravity /swarm)\nT-001..T-023: ink-math, brushes, eraser, ffi, sandbox, Metal 3, iPad UI"]
-        DEV_B["Dev B: Süleyman (@suleyman • Windows + Antigravity /swarm)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
+        DEV_B["Dev B: Süleyman (@Suleyman-k • Windows + Antigravity /swarm)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
         CI["GitHub Actions (windows-latest + ubuntu-latest + macos-15)\nRust CI + InkCore.xcframework + TestFlight"]
         DEV_A --> CI
         DEV_B --> CI
@@ -77,7 +77,7 @@ flowchart TB
 
 ## 3. Windows'ta 5 Dakikada Hızlı Başlangıç (Quickstart)
 
-Hem **İmran (Dev A / `@imran-1453`)** hem **Süleyman (Dev B / `@suleyman` *(yer tutucu)*)** projenin `%75–80`'ini doğrudan kendi Windows PC'lerinde derleyip canlı görerek geliştirir:
+Hem **İmran (Dev A / `@imran-1453`)** hem **Süleyman (Dev B / `@Suleyman-k`)** projenin `%75–80`'ini doğrudan kendi Windows PC'lerinde derleyip canlı görerek geliştirir:
 
 ### Ön Koşullar (Windows 10/11)
 1. **Visual Studio Build Tools** ("Desktop development with C++" iş yükü — MSVC bağlayıcısı için)
@@ -112,14 +112,14 @@ cargo run --locked -p ink-sandbox --features gui
 
 ---
 
-## 4. İmran (`@imran-1453`) ve Süleyman (`@suleyman`) `/swarm` İle Nasıl Sıfır Çakışmayla Çalışır?
+## 4. İmran (`@imran-1453`) ve Süleyman (`@Suleyman-k`) `/swarm` İle Nasıl Sıfır Çakışmayla Çalışır?
 
 Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** oturumlarının **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
 
 1. **Tek Anayasa (`AGENTS.md`):** Her iki geliştiricinin Antigravity oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
 2. **Sıfır Çakışmalı Sahiplik Haritası (`.agents/rules/ownership.md` & `.github/CODEOWNERS`):**
    - **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (`feat/imran-TXXX` — mürekkep fiziği, fırçalar, poligon silgi, `ink-sandbox`, C-ABI, Metal 3, iPad dokunma & çoklu pencere).
-   - **Dev B (Süleyman / `@suleyman` *(yer tutucu)*):** `T-024`..`T-042` (`feat/suleyman-TXXX` — `.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
+   - **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (`feat/suleyman-TXXX` — `.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
    - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca izole `contract/*` dalında ve **hem İmran hem Süleyman'ın PR onayıyla** değiştirilir (`.github/workflows/pr-guard.yml` tarafından her PR'da denetlenir).
 3. **Her Görevde 3 Katmanlı `/swarm` Motoru (Model: `.agents/model-policy.json`):**
    - Tüm görevler (`T-001`..`T-042`) [`.agents/model-policy.json`](.agents/model-policy.json) (`default_swarm_model`) politikasına göre **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
@@ -175,7 +175,7 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** 
 
 ### Turnkey `/swarm` Çalıştırma Kılavuzları, Çevrimdışı Doğrulayıcı & CI (`docs/playbooks/`, `tools/`, `.github/`)
 - [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran-1453`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` promptları
-- [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@suleyman` *(yer tutucu)*) için `T-024`..`T-042` kopyala-yapıştır `/swarm` promptları
+- [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@Suleyman-k`) için `T-024`..`T-042` kopyala-yapıştır `/swarm` promptları
 - [tools/validate_tasks.py](tools/validate_tasks.py) — `TASKBOARD.md`, playbook'lar ve Spec 05–08 arasında 42 görev + bağımlılık/faz tutarlılığı, döngü denetimi ve küresel faz kilitsiz `--next A` / `--next B` önericisi
 - [docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md](docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) — Windows kurulum (Rust `1.88+`, Python `3.11+`), GitHub Actions `macos-15`, XcodeGen (`apple/project.yml`) ve ortak Mac mini rehberi
 - [Cargo.toml](Cargo.toml), [.cargo/config.toml](.cargo/config.toml) & [apple/project.yml](apple/project.yml) — Rust workspace, derleme/hizalama ve XcodeGen iPadOS yapılandırması

@@ -1,6 +1,6 @@
 # `AGENTS.md` — InkForge Notes Ortak AI Anayasası
 
-> **Bu dosya, hem Dev A (İmran / `@imran-1453`) hem Dev B (Süleyman / `@suleyman` *(yer tutucu — kesin GitHub kullanıcı adı teyit edilince güncellenir)*) için Antigravity oturumları tarafından otomatik yüklenen bağlayıcı mühendislik anayasasıdır.**
+> **Bu dosya, hem Dev A (İmran / `@imran-1453`) hem Dev B (Süleyman / `@Suleyman-k`) için Antigravity oturumları tarafından otomatik yüklenen bağlayıcı mühendislik anayasasıdır.**
 > Herhangi bir kod yazmadan, test koşmadan veya PR açmadan önce bu anayasaya ve `.agents/rules/` altındaki kurallara %100 uymak zorunludur.
 
 ---
@@ -9,7 +9,7 @@
 
 - **Proje:** `inkforge-notes` — iPadOS 17.0+ (iPadOS 18+/26+/27+ aşamalı zenginleştirme), Android-hazır, ultra düşük gecikmeli (`<= 8.33 ms`) temiz-oda dijital not alma uygulaması.
 - **Mimari:** **Saf Rust Çekirdek (`crates/*`, ~%75–80 kod)** + **İnce Swift 6 / Metal 3 / SwiftUI iPadOS Kabuğu (`apple/*`, ~%20–25 kod, XcodeGen `apple/project.yml`)**.
-- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran-1453`**, **Dev B: Süleyman / `@suleyman` *(yer tutucu)***), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm`, varsayılan model [`.agents/model-policy.json`](.agents/model-policy.json) üzerinden okunur) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions (`macos-15`) veya ortak Mac mini üzerinden yürütülür.
+- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran-1453`**, **Dev B: Süleyman / `@Suleyman-k`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm`, varsayılan model [`.agents/model-policy.json`](.agents/model-policy.json) üzerinden okunur) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions (`macos-15`) veya ortak Mac mini üzerinden yürütülür.
 - **Tek Doğruluk Kaynakları (Source of Truth):**
   - Mimari: [`docs/00_MASTER_ARCHITECTURE.md`](docs/00_MASTER_ARCHITECTURE.md)
   - Teknik Sözleşmeler: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
@@ -45,14 +45,14 @@ Ayrıntıları [`.agents/rules/architecture.md`](.agents/rules/architecture.md) 
 
 Kesin dizin haritası [`.agents/rules/ownership.md`](.agents/rules/ownership.md) ve [`.github/CODEOWNERS`](.github/CODEOWNERS) dosyalarındadır (ayrıca [`.github/workflows/pr-guard.yml`](.github/workflows/pr-guard.yml) tarafından her PR'da otomatik zorlanır):
 - **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` -> `crates/{ink-math,ink-brushes,ink-eraser,ink-sandbox}/`, `crates/ink-ffi/{src/hot_path.rs,cbindgen.toml}`, `scripts/`, `apple/InkForgeApp/{Canvas,Metal,Input,HUD,Export}/`, `apple/InkForgeTests/DevA/`
-- **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/{Workspace,Library,Document,PDF,OfficeConvert,Office,Sync,AudioAI,Audio,Study,Collab,TransferViaHTTP}/`, `apple/Extensions/`, `apple/InkForgeTests/DevB/`
+- **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` -> `crates/{ink-doc,ink-storage,ink-crdt,ink-sync,ink-study}/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/{Workspace,Library,Document,PDF,OfficeConvert,Office,Sync,AudioAI,Audio,Study,Collab,TransferViaHTTP}/`, `apple/Extensions/`, `apple/InkForgeTests/DevB/`
 - **Ortak Sözleşme & Altyapı Alanı (Çift Onay Zorunlu):** `crates/ink-contracts/`, `docs/CONTRACTS.md`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, `.github/`, `crates/ink-ffi/{Cargo.toml,src/lib.rs,src/bin/}`, `apple/project.yml`, `apple/InkForgeApp/{Info.plist,InkForgeApp.entitlements,InkForgeApp.swift}`
 
 ### Zorunlu Git & PR Kuralları
 1. **`main` dalına doğrudan push YASAKTIR.**
 2. Her görev kendi kısa ömürlü dalında geliştirilir:
    - İmran (`@imran-1453`): `feat/imran-T001-math-arena` (veya `fix/imran-T003-...`)
-   - Süleyman (`@suleyman`): `feat/suleyman-T024-lnote-container` (veya `fix/suleyman-T025-...`)
+   - Süleyman (`@Suleyman-k`): `feat/suleyman-T024-lnote-container` (veya `fix/suleyman-T025-...`)
    - Ortak sözleşme: `contract/TXXX-kisa-aciklama` (normal özellik koduyla karıştırılmaz!)
 3. Her PR yalnızca **tek bir görev (`T-XXX`)** veya atomik bir alt-dilimi kapsar; karşı geliştiricinin dizinlerine dokunmaz.
 4. PR açılmadan önce yerel doğrulama kanıtı (çıktı özeti) üretilir ve `git add` yalnızca göreve ait açık dosya yollarıyla yapılır (`git add -A` yasaktır):
@@ -72,7 +72,7 @@ Bir görevi (`T-XXX`) tamamlayan **her PR** aynı commit/PR içinde şu iki gün
    - Hangi görev (`T-XXX`) ve dal tamamlandı,
    - Oluşturulan/değişen dosyalar ve kamuya açık yeni API/sözleşmeler,
    - Koşulan doğrulama komutları ve ölçüm sonuçları (test sayısı, µs benchmark),
-   - Karşı geliştiricinin (**`@suleyman`** veya **`@imran-1453`**) bir sonraki adımı (yeni kamuya açık API ve çağrı örnekleriyle birlikte).
+   - Karşı geliştiricinin (**`@Suleyman-k`** veya **`@imran-1453`**) bir sonraki adımı (yeni kamuya açık API ve çağrı örnekleriyle birlikte).
 
 > **Kural:** `TASKBOARD.md` ve `docs/handoff/T-XXX.md` güncellenmeden, `code-verifier` onaylamadan ve doğrulama komutları gerçekten çalıştırılmadan PR açılmaz. Her `/swarm` görevinde bu kapanış ve `gh pr create` işlemi adanmış **`handoff-releaser`** ajanı tarafından otomatik yürütülür.
 

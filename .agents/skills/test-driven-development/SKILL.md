@@ -47,4 +47,4 @@ description: Lean Red-Green-Refactor TDD discipline for /swarm impl-* workers (m
 
 ## `/swarm` Devir ve Hızlı Döngü İpucu
 - Tüm workspace'i her küçük adımda yeniden derlemek yerine döngü içinde `cargo test -p <hedef_crate>` çalıştır.
-- Kendi sahip olduğun dosyalarda (İmran `@imran` / Süleyman `@suleyman` görev dilimi) tüm yeni testler yeşil ve `clippy` temiz olduğunda `@code-verifier [ready] <dosyalar + test özeti>` ile salt-okunur denetçiye devret (`swarm-task-execution`). Tam workspace doğrulaması ve PR/handoff kapanışı sırasıyla `code-verifier` ve `handoff-releaser` (`swarm-handoff-sync`) tarafından yürütülür.
+- Kendi sahip olduğun dosyalarda (İmran `@imran-1453` / Süleyman `@Suleyman-k` görev dilimi) tüm yeni testler yeşil ve `clippy` temiz olduğunda `@code-verifier [ready] <dosyalar + test özeti>` ile salt-okunur denetçiye devret (`swarm-task-execution`). Tam workspace doğrulaması ve PR/handoff kapanışı sırasıyla `code-verifier` ve `handoff-releaser` (`swarm-handoff-sync`) tarafından yürütülür.

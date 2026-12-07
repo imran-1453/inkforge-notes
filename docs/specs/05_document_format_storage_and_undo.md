@@ -1,6 +1,6 @@
 # Spec 05: Belge Biçimi (`.lnote`), İkili Vuruş Kodeki, Undo/Redo, SQLite Depolama, Şablonlar ve Şifreli Kasa (`T-024`..`T-028`)
 
-> **Sahip:** Dev B (Süleyman / `@suleyman` — Core Data, Storage, Sync, PDF & Study Lead)
+> **Sahip:** Dev B (Süleyman / `@Suleyman-k` — Core Data, Storage, Sync, PDF & Study Lead)
 > **Kapsam:** `T-024`, `T-025`, `T-026`, `T-027`, `T-028`
 > **Hedef Modüller:** `crates/ink-doc/`, `crates/ink-storage/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/`
 > **Ortak Sözleşmeler:** [CONTRACTS.md](../CONTRACTS.md) *(özellikle Bölüm 8 Soğuk Yol UI/UX Sözleşmeleri)* · [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [TASKBOARD.md](../TASKBOARD.md) · [09_ui_ux_design_system.md](./09_ui_ux_design_system.md)

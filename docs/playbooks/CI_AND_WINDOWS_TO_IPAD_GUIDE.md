@@ -1,6 +1,6 @@
 # InkForge Notes — İki Windows PC'den Gerçek iPad'e CI/CD, Mac Kurulum ve Ekip Koordinasyon Rehberi
 
-> **Hedef Kitle:** **Dev A (İmran — `@imran`)** ve **Dev B (Süleyman — `@suleyman`)** — İkisi de Windows PC ve ayrı Antigravity (Gemini Pro) hesaplarıyla çalışan, iPadOS-öncelikli (gelecekte Android'e hazır) ultra düşük gecikmeli not uygulaması geliştirme ekibi.
+> **Hedef Kitle:** **Dev A (İmran — `@imran-1453`)** ve **Dev B (Süleyman — `@Suleyman-k`)** — İkisi de Windows PC ve ayrı Antigravity (Gemini Pro) hesaplarıyla çalışan, iPadOS-öncelikli (gelecekte Android'e hazır) ultra düşük gecikmeli not uygulaması geliştirme ekibi.
 >
 > **Temel Gerçek:** Projenin **~%78'i saf Rust** (`crates/*`) olarak kendi Windows PC'lerinizde sıfır Apple bağımlılığıyla derlenir, test edilir ve `ink-sandbox` penceresinde canlı çizilir. Kalan **~%22'lik ince Swift 6 / Metal 3 / Apple API kabuğu** (`apple/*`) için GitHub Actions `macos-15`, günlük bulut Mac (Scaleway) veya ortak 1 adet ikinci el Mac mini M1/M2 (16 GB) kullanılır.
 
@@ -98,7 +98,7 @@ Beklenen çıktı: Tüm 11 crate'in birim testleri geçer ve `ink-sandbox` Day-1
 
 ### 1.5 Süleyman'ın Windows PC'sinde `gh` CLI Kurulumu & Otomatik `/swarm` `handoff-releaser` PR İş Akışı
 
-Süleyman'ın (`@suleyman`) Antigravity `/swarm` ajanları görev sonunda PR'ı tamamen otomatik açabilsin ve İmran'ın (`@imran`) PR'larını tek tıkla inceleyip merge edebilsin diye **GitHub CLI (`gh`)** kurulu ve oturum açmış olmalıdır:
+Süleyman'ın (`@Suleyman-k`) Antigravity `/swarm` ajanları görev sonunda PR'ı tamamen otomatik açabilsin ve İmran'ın (`@imran-1453`) PR'larını tek tıkla inceleyip merge edebilsin diye **GitHub CLI (`gh`)** kurulu ve oturum açmış olmalıdır:
 
 ```powershell
 # 1. GitHub CLI kurulumu (PowerShell)
@@ -118,7 +118,7 @@ gh auth status
 
 Süleyman yalnızca `git pull` yapıp [`DEV_B_SULEYMAN_PLAYBOOK.md`](DEV_B_SULEYMAN_PLAYBOOK.md) içindeki **Tek Tık Günlük Başlangıç Komutunu** veya ilgili **`T-XXX` `/swarm` promptunu** Antigravity'ye yapıştırır; alt ajanlar modeli [`.agents/model-policy.json`](../../.agents/model-policy.json) üzerinden okuyarak sırayla yürütür:
 
-1. **Günlük Senkron & Karşı PR İncelemesi (`pr-reviewer` — İnsan Onay Kapılı):** `git checkout main; git pull --ff-only origin main` ve `gh pr list --state open` çalışır. İmran'ın (`@imran`) açık bir PR'ı varsa `pr-reviewer` (`.agents/skills/pr-review/SKILL.md`) diff'i `docs/CONTRACTS.md` ve `.agents/rules/ownership.md` açısından denetler, `gh pr checks <PR_NO> --watch` ile CI kapılarını doğrular ve **kullanıcıya (insana) onay özeti sunar**; yalnızca insan açık onay verdiğinde `gh pr merge --squash --delete-branch` çalışır (`contract/*` ve altyapı PR'larında otomatik merge kesinlikle yasaktır).
+1. **Günlük Senkron & Karşı PR İncelemesi (`pr-reviewer` — İnsan Onay Kapılı):** `git checkout main; git pull --ff-only origin main` ve `gh pr list --state open` çalışır. İmran'ın (`@imran-1453`) açık bir PR'ı varsa `pr-reviewer` (`.agents/skills/pr-review/SKILL.md`) diff'i `docs/CONTRACTS.md` ve `.agents/rules/ownership.md` açısından denetler, `gh pr checks <PR_NO> --watch` ile CI kapılarını doğrular ve **kullanıcıya (insana) onay özeti sunar**; yalnızca insan açık onay verdiğinde `gh pr merge --squash --delete-branch` çalışır (`contract/*` ve altyapı PR'larında otomatik merge kesinlikle yasaktır).
 2. **Sıfır Çakışmalı Paralel Geliştirme (`impl-*`):** Koordinatör (`.agents/skills/swarm-task-execution/SKILL.md`) görevi `feat/suleyman-TXXX` dalında 2–3 münhasır uygulama ajanına böler (her biri `.agents/skills/test-driven-development/SKILL.md` ve hata durumunda `.agents/skills/systematic-debugging/SKILL.md` yükler).
 3. **Bağımsız Kod Doğrulama (`code-verifier`):** Tüm uygulama ajanları bitince `code-verifier` (`.agents/skills/verification-before-completion/SKILL.md` + `.agents/skills/pr-review/SKILL.md`) hata, uç durum, sözleşme uyumu, `cargo clippy -- -D warnings`, `cargo test --workspace` ve `cargo test --release -p ink-ffi` kanıtını denetler.
 4. **Otomatik Kapanış & PR (`handoff-releaser`):** `code-verifier` onay verdiği anda `handoff-releaser` (`.agents/skills/swarm-handoff-sync/SKILL.md` + `.agents/skills/verification-before-completion/SKILL.md`):
@@ -274,7 +274,7 @@ gh pr create --fill --reviewer <imran-veya-suleyman-github-kullanici>
 
 ### 4.3 AI'dan AI'a PR İnceleme (Cross-Review) Kopyala-Yapıştır Promptu
 
-İmran (`@imran`) veya Süleyman (`@suleyman`) bir PR açtığında karşı taraf kendi Antigravity ajanına bunu yapıştırabilir (veya kendi playbook'undaki Tek Tık Günlük Başlangıç `/swarm` komutunu çalıştırarak otomatik inceletebilir — ör. PR #14 için):
+İmran (`@imran-1453`) veya Süleyman (`@Suleyman-k`) bir PR açtığında karşı taraf kendi Antigravity ajanına bunu yapıştırabilir (veya kendi playbook'undaki Tek Tık Günlük Başlangıç `/swarm` komutunu çalıştırarak otomatik inceletebilir — ör. PR #14 için):
 
 ```text
 GitHub PR #14'ü incele (`gh pr diff 14` ile değişiklikleri çek).

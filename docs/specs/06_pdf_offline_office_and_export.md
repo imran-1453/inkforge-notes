@@ -1,6 +1,6 @@
 # Spec 06: Yüksek Performanslı PDF Motoru, %100 Çevrimdışı Office-to-PDF, Zengin Ekler/LaTeX/Tarayıcı ve OOM-Korumalı Bantlı Dışa Aktarım (`T-029`..`T-032`)
 
-> **Sahip:** Dev B (Süleyman / `@suleyman` — Core Data, Storage, Sync, PDF & Study Lead)
+> **Sahip:** Dev B (Süleyman / `@Suleyman-k` — Core Data, Storage, Sync, PDF & Study Lead)
 > **Kapsam:** `T-029`, `T-030`, `T-031`, `T-032`
 > **Hedef Modüller:** `apple/InkForgeApp/PDF/`, `apple/InkForgeApp/OfficeConvert/`, `apple/InkForgeApp/Workspace/Attachments/`, `crates/ink-doc/src/export/`
 > **Ortak Sözleşmeler:** [CONTRACTS.md](../CONTRACTS.md) · [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [TASKBOARD.md](../TASKBOARD.md) · [05_document_format_storage_and_undo.md](./05_document_format_storage_and_undo.md)

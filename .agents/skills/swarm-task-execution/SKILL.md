@@ -42,8 +42,8 @@ flowchart LR
 - **Görev & Dosya İzolasyonu:**
   - Her `impl-*` ajanına **kesin ve örtüşmeyen dosya/modül listesi** verilir (ör. `impl-core` yalnızca `src/filter.rs`, `impl-tests` yalnızca `tests/replay_240hz.rs`). İki ajan **ASLA** aynı dosyayı düzenlemez.
   - Sahiplik sınırları [`.agents/rules/ownership.md`](../../rules/ownership.md) dosyasına %100 uyar:
-    - **Dev A (İmran / `@imran`):** `T-001`..`T-023` (`feat/imran-TXXX-<kisa-ad>`)
-    - **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` (`feat/suleyman-TXXX-<kisa-ad>`)
+    - **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (`feat/imran-TXXX-<kisa-ad>`)
+    - **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (`feat/suleyman-TXXX-<kisa-ad>`)
   - Kendi modülünü TDD ile bitirip hedefli testlerini yeşil gören her `impl-*` ajanı yalnızca `@code-verifier [ready] <değişen dosyalar + test özeti>` mesajı atar (koordinatörü ara adımlarda etiketlemez).
 
 ### Katman 2 — 1 Adanmış `code-verifier` Ajanı (Salt-Okunur Kalite Denetçisi)
@@ -57,7 +57,7 @@ flowchart LR
     1. **`docs/CONTRACTS.md` & `docs/specs/0X_*.md` Uyumu:** `#[repr(C)]` boyut/hizalama, sabitler (`120 ms`, `±30 ms`, `45°`, `minReader`, `900 s`, `256 KiB` vb.), kabul kriterleri.
     2. **Mimari Korkuluklar (`.agents/rules/architecture.md`):** Sıcak yolda `0` heap / `0` `UniFFI` / `0` `unwrap()`, `wgpu`/`Vello` yasağı, `< 45 MB` & `0 B` gömülü ML ağırlığı, `catch_unwind` + `out_cap` kontrolü.
     3. **Hata, Uç Durum & Güvenlik Avı:** `NaN`/`Inf`, `dt == 0`, boş dilim, taşma, bellek sızıntısı, clean-room / gizli anahtar hijyeni.
-    4. **Sahiplik İzolasyonu (`.agents/rules/ownership.md`):** Karşı geliştiricinin (`@suleyman` veya `@imran`) dizinlerine ve izole `contract/*` olmadan `crates/ink-contracts/`'a dokunulmamış olmalı.
+    4. **Sahiplik İzolasyonu (`.agents/rules/ownership.md`):** Karşı geliştiricinin (`@Suleyman-k` veya `@imran-1453`) dizinlerine ve izole `contract/*` olmadan `crates/ink-contracts/`'a dokunulmamış olmalı.
     5. **Taze Derleme & Test Kapısı:** Aşağıdaki komutları **bizzat çalıştırıp exit code = 0** çıktısını görür:
        ```powershell
        cargo fmt --all -- --check
@@ -80,7 +80,7 @@ flowchart LR
     2. `docs/TASKBOARD.md` ilgili `T-XXX` satırının **`Done`** olarak işaretlenmesi (paylaşımlı sayaç yok!),
     3. Göreve özel yeni **`docs/handoff/T-XXX.md`** devir dosyasının oluşturulması (sıfır merge çakışması),
     4. `feat/<imran|suleyman>-TXXX-<kisa-ad>` dalında **açık dosya yollarıyla** (`git add <files>`, `git add -A` yasak!) commit, `git push -u origin <dal>` ve `gh pr create` ile GitHub PR açılışı,
-    5. Son rapor: `@coordinator [done] <T-XXX PR URL, commit hash, test/clippy özeti ve @suleyman/@imran için sonraki adım>`.
+    5. Son rapor: `@coordinator [done] <T-XXX PR URL, commit hash, test/clippy özeti ve @Suleyman-k/@imran-1453 için sonraki adım>`.
 
 ---
 

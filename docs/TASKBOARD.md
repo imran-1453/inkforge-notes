@@ -2,7 +2,7 @@
 
 > **Kanonik Görev Numaralandırması:** `T-001` .. `T-042` (**42 görev**)
 > **3-Fazlı Teslimat Bölümü:** **Faz 1 Çekirdek MVP (Hf 1–8, `< 25 MB`):** `23` görev • **Faz 2 Pro Tablet v1.0 (Hf 9–18, `< 45 MB`):** `12` görev • **Faz 3 Ekosistem v2.0 (Hf 19–30, On-Demand):** `7` görev (**Toplam = `42` görev**)
-> **Sahiplik Bölümü:** **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Dev B (Süleyman / `@suleyman` *(yer tutucu — kesin GitHub kullanıcı adı teyit edilince güncellenir)*):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)
+> **Sahiplik Bölümü:** **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)
 > **Sıfır-Çakışma Durum Modeli (`P-01` & `P-02`):** Bu dosyadaki Git-izli durum yalnızca **2 kesin değere** sahiptir: **`Todo`** ve **`Done`**. `handoff-releaser` (model: `.agents/model-policy.json`) görev PR'ının içinde yalnızca kendi `T-XXX` satırını `Done` yapar (böylece `main`'e yalnızca PR squash-merge edildiğinde `Done` olarak girer) ve yeni [`docs/handoff/T-XXX.md`](./handoff/README.md) dosyasını oluşturur. Canlı `In Progress` (Draft PR) ve `In Review` (Ready PR) durumunun tek kaynağı **`gh pr list --state open`** çıktısıdır.
 
 ---
@@ -25,7 +25,7 @@
 | Geliştirici | Görev Aralığı | Toplam Görev | Playbook & Rehber |
 |---|---|---:|---|
 | **Dev A (İmran / `@imran-1453`)** | `T-001`..`T-023` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
-| **Dev B (Süleyman / `@suleyman` *(yer tutucu)*)** | `T-024`..`T-042` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
+| **Dev B (Süleyman / `@Suleyman-k`)** | `T-024`..`T-042` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
 | **Ortak Altyapı, Tasarım Sistemi & CI/CD** | `T-001`..`T-042` | `42` | [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`CI_AND_WINDOWS_TO_IPAD_GUIDE.md`](./playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) • [`docs/handoff/`](./handoff/README.md) |
 
 ---

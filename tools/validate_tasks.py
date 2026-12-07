@@ -409,7 +409,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
 
     if args.next:
         role = args.next
-        dev_label = "Dev A (Imran / @imran-1453)" if role == "A" else "Dev B (Suleyman / @suleyman)"
+        dev_label = "Dev A (Imran / @imran-1453)" if role == "A" else "Dev B (Suleyman / @Suleyman-k)"
         active_phase, ready, blockers = next_phase_state(tasks, role, exclude=exclude_ids)
         if active_phase is None:
             done_count = sum(1 for t in tasks.values() if t.owner == role and t.status == "Done")

@@ -1,6 +1,6 @@
 # InkForge Notes — Dev B (Süleyman) Antigravity `/swarm` Uygulama Playbook'u (`T-024` – `T-042`)
 
-> **Sahibi:** **Dev B (Süleyman — `@suleyman` *(yer tutucu — kesin GitHub kullanıcı adı teyit edilince güncellenir)*)** — `.lnote` Belge Formatı, Kompakt Kodek, Undo/Redo, SQLite WAL/FTS5/LexoRank, Prosedürel Şablonlar & Şifreli Kasa, PDF/Çevrimdışı Office/Export, HLC+OR-Set CRDT, Çoklu Bulut & İşbirliği, Ses/STT, Hibrit OCR, 4-Katmanlı AI, CAS ve Öğrenci Ekosistemi.
+> **Sahibi:** **Dev B (Süleyman — `@Suleyman-k`)** — `.lnote` Belge Formatı, Kompakt Kodek, Undo/Redo, SQLite WAL/FTS5/LexoRank, Prosedürel Şablonlar & Şifreli Kasa, PDF/Çevrimdışı Office/Export, HLC+OR-Set CRDT, Çoklu Bulut & İşbirliği, Ses/STT, Hibrit OCR, 4-Katmanlı AI, CAS ve Öğrenci Ekosistemi.
 >
 > **Takım Ortağı:** **Dev A (İmran — `@imran-1453`)** — Playbook: [`DEV_A_IMRAN_PLAYBOOK.md`](./DEV_A_IMRAN_PLAYBOOK.md) (`T-001` – `T-023`).
 >
@@ -8,7 +8,7 @@
 >
 > **Münhasır Dizinlerin (`.agents/rules/ownership.md`):**
 > `crates/ink-doc/`, `crates/ink-storage/`, `crates/ink-crdt/`, `crates/ink-sync/`, `crates/ink-study/` *(ayrı `crates/ink-ocr-prep/` veya `crates/ink-math-cas/` crate'i açılacaksa çift onaylı `contract/` ön-PR'ı ile kök `Cargo.toml` + `CODEOWNERS` eklenir; aksi halde doğrudan `crates/ink-study/src/{ocr_prep,math_cas}/` altında kalır)*, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/InkForgeApp/PDF/`, `apple/InkForgeApp/OfficeConvert/`, `apple/InkForgeApp/AudioAI/`, `apple/InkForgeApp/Study/`, `apple/InkForgeApp/Collab/`, `apple/InkForgeApp/TransferViaHTTP/`, `apple/Extensions/`, `apple/InkForgeTests/DevB/`
-> *(Paylaşımlı sözleşme & altyapı: `crates/ink-contracts/`, `docs/CONTRACTS.md`, `Cargo.toml`, `Cargo.lock` — hem **İmran (`@imran-1453`)** hem **Süleyman (`@suleyman`)** onayı gerekir.)*
+> *(Paylaşımlı sözleşme & altyapı: `crates/ink-contracts/`, `docs/CONTRACTS.md`, `Cargo.toml`, `Cargo.lock` — hem **İmran (`@imran-1453`)** hem **Süleyman (`@Suleyman-k`)** onayı gerekir.)*
 
 ---
 
@@ -16,7 +16,7 @@
 
 1. **Dakika 1'de `%100` Paralel Başlangıç (`0%` Bekleme, `0%` Dosya Çakışması):**
    - `crates/ink-contracts/` v1, `apple/project.yml`, `crates/ink-ffi/` ve `Cargo.lock` Day-0 itibarıyla `main` üzerinde kilitlidir.
-   - **Süleyman (`@suleyman` *(yer tutucu)*):** Aynı dakikada **`T-024`** (`feat/suleyman-T024-lnote-container`, yalnızca `crates/ink-doc/`) ile başlar.
+   - **Süleyman (`@Suleyman-k`):** Aynı dakikada **`T-024`** (`feat/suleyman-T024-lnote-container`, yalnızca `crates/ink-doc/`) ile başlar.
    - **İmran (`@imran-1453`):** Aynı dakikada **`T-001`** (`feat/imran-T001-math-arena`, yalnızca `crates/ink-math/`) ile başlar.
 2. **Paralel Süreklilik Kuralı (Küresel Faz Kilidi YOK!):**
    - Süleyman'ın Faz 1 kapsamı **5 görev** (`T-024`..`T-028`), İmran'ın Faz 1 kapsamı **18 görev** (`T-001`..`T-020`)'dir.
@@ -104,7 +104,7 @@ Dev A (İmran) Sprint 1–4 boyunca `ink-math`, `ink-brushes`, `ink-eraser` ve M
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-024` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-024: Temiz-Oda .lnote packageV2 Belge Konteyneri (crates/ink-doc/)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-024: Temiz-Oda .lnote packageV2 Belge Konteyneri (crates/ink-doc/)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (.lnote packageV2 bölümü) ve `docs/specs/05_document_format_storage_and_undo.md` (`T-024`) dosyalarını okusun.
@@ -148,7 +148,7 @@ cargo test --locked -p ink-doc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-025` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (§5.4).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-025: Kompakt İkili Vuruş Kodeki (crates/ink-doc/src/codec/)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-025: Kompakt İkili Vuruş Kodeki (crates/ink-doc/src/codec/)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (§5.4 `INKS` ikili akış sözleşmesi) ve `docs/specs/05_document_format_storage_and_undo.md` (`T-025`) dosyalarını okusun.
@@ -187,7 +187,7 @@ cargo test --locked -p ink-doc codec; if ($LASTEXITCODE -ne 0) { exit $LASTEXITC
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-026` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-026: Rust Arena Tabanlı Komut Undo/Redo Motoru (crates/ink-doc/src/undo/)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-026: Rust Arena Tabanlı Komut Undo/Redo Motoru (crates/ink-doc/src/undo/)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/05_document_format_storage_and_undo.md` (`T-026`) dosyalarını okusun.
@@ -232,7 +232,7 @@ cargo test --locked -p ink-doc undo; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCO
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-027` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 4 & Bölüm 8 Soğuk Yol UI Sözleşmeleri).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-027: SQLite WAL/FTS5/LexoRank Deposu, Cold-Path UI/Kalem Tercihleri (UniFFI), Adaptif Workspace, 5-Kategorili Ayarlar & O(1) QuickLook
+/swarm Dev B (Süleyman / @Suleyman-k) — T-027: SQLite WAL/FTS5/LexoRank Deposu, Cold-Path UI/Kalem Tercihleri (UniFFI), Adaptif Workspace, 5-Kategorili Ayarlar & O(1) QuickLook
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (özellikle Bölüm 8: `ToolbarLayoutConfig`, `CustomPenCaseConfig`, `PenSlotConfig`, `EraserPreferences`, `ToolPaletteLibrary`, `AppearanceEyeCareConfig`, `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` ve `docs/specs/05_document_format_storage_and_undo.md` (`T-027`) dosyalarını okusun.
@@ -277,7 +277,7 @@ cargo test --locked --release -p ink-ffi; if ($LASTEXITCODE -ne 0) { exit $LASTE
 - **Şartname:** [`docs/specs/05_document_format_storage_and_undo.md`](../specs/05_document_format_storage_and_undo.md) (`T-028` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 7–8) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-028: Prosedürel Vektör Kağıt Şablon Motoru (< 20 KB), 50/50 Canlı Önizlemeli Create Note, Dual-CTA Şablon Değiştirici & Argon2id Şifreli Kasa
+/swarm Dev B (Süleyman / @Suleyman-k) — T-028: Prosedürel Vektör Kağıt Şablon Motoru (< 20 KB), 50/50 Canlı Önizlemeli Create Note, Dual-CTA Şablon Değiştirici & Argon2id Şifreli Kasa
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (< 20 KB prosedürel şablon, gerçek AEAD şifreleme, 0 sabit anahtar!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `AppearanceEyeCareConfig` dahil), `docs/specs/09_ui_ux_design_system.md` (Bölüm 7–8) ve `docs/specs/05_document_format_storage_and_undo.md` (`T-028`) dosyalarını okusun.
@@ -322,7 +322,7 @@ cargo test --locked -p ink-storage vault template; if ($LASTEXITCODE -ne 0) { ex
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-029` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-029: Yüksek Performanslı PDF Motoru & PdfImageShrinker OOM Kalkanı
+/swarm Dev B (Süleyman / @Suleyman-k) — T-029: Yüksek Performanslı PDF Motoru & PdfImageShrinker OOM Kalkanı
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (< 350 MB 500-sayfa PDF PSS hedefi!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/06_pdf_offline_office_and_export.md` (`T-029`) dosyalarını okusun.
@@ -364,7 +364,7 @@ gh run watch --exit-status; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-030` bölümü).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-030: %100 Çevrimdışı JS Office -> PDF Dönüştürücü (apple/InkForgeApp/OfficeConvert/)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-030: %100 Çevrimdışı JS Office -> PDF Dönüştürücü (apple/InkForgeApp/OfficeConvert/)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 bulut maliyeti, 0 ağ sızıntısı, Base64 yerine ham ArrayBuffer ile %60 az RAM!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md` ve `docs/specs/06_pdf_offline_office_and_export.md` (`T-030`) dosyalarını okusun.
@@ -405,7 +405,7 @@ gh run watch --exit-status
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-031` bölümü).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-031: Zengin Metin Kutusu, Satır İçi LaTeX Kartları & VisionKit Tarayıcı/Kırpıcı
+/swarm Dev B (Süleyman / @Suleyman-k) — T-031: Zengin Metin Kutusu, Satır İçi LaTeX Kartları & VisionKit Tarayıcı/Kırpıcı
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 MB OS tarayıcı — 19.3 MB OpenCV YASAK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/06_pdf_offline_office_and_export.md` (`T-031`) dosyalarını okusun.
@@ -447,7 +447,7 @@ gh run watch --exit-status; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/06_pdf_offline_office_and_export.md`](../specs/06_pdf_offline_office_and_export.md) (`T-032` bölümü).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-032: OOM-Korumalı Bantlı Akış Export & Çok Formatlı İçe/Dışa Aktarım Merkezi
+/swarm Dev B (Süleyman / @Suleyman-k) — T-032: OOM-Korumalı Bantlı Akış Export & Çok Formatlı İçe/Dışa Aktarım Merkezi
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/06_pdf_offline_office_and_export.md` (`T-032`) dosyalarını okusun.
@@ -492,7 +492,7 @@ cargo test -p ink-doc export; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-033` bölümü) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-033: Rust HLC + OR-Set CRDT Motoru & Nedensel İşbirlikçi Undo/Redo (crates/ink-crdt/)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-033: Rust HLC + OR-Set CRDT Motoru & Nedensel İşbirlikçi Undo/Redo (crates/ink-crdt/)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (`HlcTimestamp`, `OpId`, `StrokeOp`) ve `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-033`) dosyalarını okusun.
@@ -535,7 +535,7 @@ cargo test -p ink-crdt -- --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXIT
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-034` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-034: Birleşik CloudStorageAdapter (CKSyncEngine + WebDAV + Drive + OneDrive + S3)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-034: Birleşik CloudStorageAdapter (CKSyncEngine + WebDAV + Drive + OneDrive + S3)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (%100 TLS 1.3, 0 statik kimlik, iCloud Drive `code 1772` tuzağından kaçınmak için gerçek CloudKit `CKSyncEngine`!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-034`) dosyalarını okusun.
@@ -577,7 +577,7 @@ cargo test -p ink-sync; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-035` bölümü).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-035: Delta Senkronizasyon Durum Makinesi, Sürüm Geçmişi & Çakışma Çözüm UX'i
+/swarm Dev B (Süleyman / @Suleyman-k) — T-035: Delta Senkronizasyon Durum Makinesi, Sürüm Geçmişi & Çakışma Çözüm UX'i
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-035`) dosyalarını okusun.
@@ -619,7 +619,7 @@ cargo test -p ink-sync; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/07_crdt_sync_cloud_and_collab.md`](../specs/07_crdt_sync_cloud_and_collab.md) (`T-036` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-036: Canlı İşbirliği WebSocket, Audio-Only Ses Odaları & 60 KB LAN Wi-Fi HTTP Aktarım
+/swarm Dev B (Süleyman / @Suleyman-k) — T-036: Canlı İşbirliği WebSocket, Audio-Only Ses Odaları & 60 KB LAN Wi-Fi HTTP Aktarım
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (yalnızca Audio-Only WebRTC — 12.4 MB video şişkinliği YASAK; LAN aktarımı için sıfır 3. parti sunucu SDK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` ve `docs/specs/07_crdt_sync_cloud_and_collab.md` (`T-036`) dosyalarını okusun.
@@ -663,7 +663,7 @@ cargo test -p ink-sync collab; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-037` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 & 8) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-037: 15-dk Segmentli Ses Kaydı (timeOffset), Yüzen Ses Kapsülü (SegmentedSeekBar) & WidgetKit Live Activity
+/swarm Dev B (Süleyman / @Suleyman-k) — T-037: 15-dk Segmentli Ses Kaydı (timeOffset), Yüzen Ses Kapsülü (SegmentedSeekBar) & WidgetKit Live Activity
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (`StrokePoint.dt_micros` / `InkPoint.timeOffset`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 6 Yüzen Ses Kapsülü & Bölüm 8 Liquid Glass / HIG token'ları) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-037`) dosyalarını okusun.
@@ -705,7 +705,7 @@ gh run watch --exit-status; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-038` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-038: Cihaz İçi Konuşma-Metin (STT) & Sesli Not Stüdyosu
+/swarm Dev B (Süleyman / @Suleyman-k) — T-038: Cihaz İçi Konuşma-Metin (STT) & Sesli Not Stüdyosu
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 MB gömülü ağırlık; ilk kurulum < 45 MB!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md` ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-038`) dosyalarını okusun.
@@ -748,7 +748,7 @@ gh run watch --exit-status; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-039` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Popup #10 & #11) & [`docs/CONTRACTS.md`](../CONTRACTS.md) (Bölüm 8 `LassoFilterMask`).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-039: Sıfır-Ağırlıklı Hibrit El Yazısı OCR, ~300pt El Yazısı Güzelleştirme Paneli & Arka Plan ocrDirty SQLite FTS5
+/swarm Dev B (Süleyman / @Suleyman-k) — T-039: Sıfır-Ağırlıklı Hibrit El Yazısı OCR, ~300pt El Yazısı Güzelleştirme Paneli & Arka Plan ocrDirty SQLite FTS5
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 4: `~300pt` Birleşik Popover Kart Kabuğu, Kement 5-Birincil Eylem Çubuğu & El Yazısı Güzelleştirme Paneli) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-039`) dosyalarını okusun.
@@ -793,7 +793,7 @@ cargo test --locked -p ink-study -p ink-storage; if ($LASTEXITCODE -ne 0) { exit
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-040` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 4 Kement 5-Birincil Eylem Çubuğu & Bölüm 6 Yan Panel) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-040: Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement AI / Convert to Text Merkezi
+/swarm Dev B (Süleyman / @Suleyman-k) — T-040: Sıfır-Gömülü-Ağırlıklı 4-Katmanlı AI Asistanı & Kement AI / Convert to Text Merkezi
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (0 bayt gömülü sinir ağı ağırlığı, >150 tipli ağır REST SDK YASAK — ince URLSession SSE istemcisi, ikili dosyada sabitlenmiş prompt YASAK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md` (Bölüm 8 `LassoFilterMask`), `docs/specs/09_ui_ux_design_system.md` (Bölüm 4 Apple-native 5-Birincil + `•••` Kement Bağlamsal Çubuğu & Bölüm 6 Sol/Sağ Yan Panel) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-040`) dosyalarını okusun.
@@ -836,7 +836,7 @@ gh run watch --exit-status; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-041` bölümü) & [`.agents/rules/architecture.md`](../../.agents/rules/architecture.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-041: İsteğe Bağlı Çevrimdışı Sembolik Matematik CAS & Bilimsel Hesap Makinesi
+/swarm Dev B (Süleyman / @Suleyman-k) — T-041: İsteğe Bağlı Çevrimdışı Sembolik Matematik CAS & Bilimsel Hesap Makinesi
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/architecture.md` (44.3 MB CPython şişkinliği KESİNLİKLE YASAK!), `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md` ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-041`) dosyalarını okusun.
@@ -879,7 +879,7 @@ cargo test --locked -p ink-study; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE 
 - **Şartname:** [`docs/specs/08_audio_ocr_ai_math_and_study.md`](../specs/08_audio_ocr_ai_math_and_study.md) (`T-042` bölümü), [`docs/specs/09_ui_ux_design_system.md`](../specs/09_ui_ux_design_system.md) (Bölüm 6 Yüzen Sayaç Hapı, `PageIndicator` `LinkBreadcrumb` & Liquid Glass token'ları) & [`docs/CONTRACTS.md`](../CONTRACTS.md).
 - **Kopyala-Yapıştır `/swarm` Başlangıç Promptu:**
 ```text
-/swarm Dev B (Süleyman / @suleyman) — T-042 (SON GÖREV!): Öğrenci Aktif Çalışma Ekosistemi (FSRS-5, Anki .apkg, Feynman, Çakışmasız Yüzen Sayaç Hapı & LinkBreadcrumb)
+/swarm Dev B (Süleyman / @Suleyman-k) — T-042 (SON GÖREV!): Öğrenci Aktif Çalışma Ekosistemi (FSRS-5, Anki .apkg, Feynman, Çakışmasız Yüzen Sayaç Hapı & LinkBreadcrumb)
 
 Genel Kurallar:
 - Koordinatör önce `AGENTS.md`, `.agents/rules/ownership.md`, `.agents/skills/swarm-task-execution/SKILL.md`, `docs/CONTRACTS.md`, `docs/specs/09_ui_ux_design_system.md` (Bölüm 6 Yüzen Pomodoro/Kronometre Hapı, `PageIndicator` Geri Dönüş Breadcrumb'ı & Bölüm 8 `>= 44x44pt` HIG / Liquid Glass kuralları) ve `docs/specs/08_audio_ocr_ai_math_and_study.md` (`T-042`) dosyalarını okusun.

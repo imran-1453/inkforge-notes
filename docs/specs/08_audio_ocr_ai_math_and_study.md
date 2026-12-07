@@ -1,6 +1,6 @@
 # Spesifikasyon 08 — Ses-Mürekkep Senkronu, Cihaz İçi ASR/OCR, Sıfır-Ağırlıklı AI, On-Demand Matematik CAS ve Öğrenci Çalışma Ekosistemi (`T-037`..`T-042`)
 
-> **Sahip:** Dev B (Süleyman / `@suleyman` — Storage, Sync, Collaboration, AI & Study Lead)  
+> **Sahip:** Dev B (Süleyman / `@Suleyman-k` — Storage, Sync, Collaboration, AI & Study Lead)  
 > **Kapsam:** `T-037`, `T-038`, `T-039`, `T-040`, `T-041`, `T-042`  
 > **Hedef Modüller:** `crates/ink-study/`, `crates/ink-ocr-prep/` *(T-039'da eklenir)*, `crates/ink-math-cas/` *(T-041'de eklenir)*, `apple/InkForgeApp/AudioAI/`, `apple/InkForgeApp/Study/`, `apple/Extensions/LiveActivityExtension/`  
 > **Üst Sözleşmeler:** [00_MASTER_ARCHITECTURE.md](../00_MASTER_ARCHITECTURE.md) · [CONTRACTS.md](../CONTRACTS.md) *(Bölüm 8 Soğuk Yol UI Sözleşmeleri dahil)* · [TASKBOARD.md](../TASKBOARD.md) · [05_document_format_storage_and_undo.md](./05_document_format_storage_and_undo.md) · [07_crdt_sync_cloud_and_collab.md](./07_crdt_sync_cloud_and_collab.md) · [09_ui_ux_design_system.md](./09_ui_ux_design_system.md)  

@@ -1,11 +1,11 @@
 ---
 name: swarm-handoff-sync
-description: "End-to-end automated task release (handoff-releaser: final tests, TASKBOARD.md, docs/handoff/T-XXX.md, scoped git add, commit, push, gh pr create) and start-of-session sync (git pull, teammate PR review via pr-reviewer with human merge approval gate, next /swarm task launch) for İmran (@imran) and Süleyman (@suleyman)."
+description: "End-to-end automated task release (handoff-releaser: final tests, TASKBOARD.md, docs/handoff/T-XXX.md, scoped git add, commit, push, gh pr create) and start-of-session sync (git pull, teammate PR review via pr-reviewer with human merge approval gate, next /swarm task launch) for İmran (@imran-1453) and Süleyman (@Suleyman-k)."
 ---
 
 # Swarm Handoff & Session Sync (`inkforge-notes`)
 
-> **Amaç:** Hem **Dev A (İmran / `@imran`)** hem **Dev B (Süleyman / `@suleyman`)** için sıfır manuel angarya ve **sıfır merge çakışması**! Görev bittiğinde `TASKBOARD.md`, göreve özel `docs/handoff/T-XXX.md`, açık dosya eklemeli commit/push ve GitHub PR açılışı otomatik yapılır; oturum başında ise açık PR'lar CI + insan onay kapısıyla güvenle incelenir.
+> **Amaç:** Hem **Dev A (İmran / `@imran-1453`)** hem **Dev B (Süleyman / `@Suleyman-k`)** için sıfır manuel angarya ve **sıfır merge çakışması**! Görev bittiğinde `TASKBOARD.md`, göreve özel `docs/handoff/T-XXX.md`, açık dosya eklemeli commit/push ve GitHub PR açılışı otomatik yapılır; oturum başında ise açık PR'lar CI + insan onay kapısıyla güvenle incelenir.
 
 ---
 
@@ -40,7 +40,7 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
 ```markdown
 # [YYYY-AA-GG] — `T-XXX` — <Dev A (İmran) | Dev B (Süleyman)>
 
-- **Alıcı Takım Arkadaşı:** `@suleyman` *(veya `@imran`)*
+- **Alıcı Takım Arkadaşı:** `@Suleyman-k` *(veya `@imran-1453`)*
 - **Dal & PR:** `feat/<imran|suleyman>-TXXX-<kisa-ad>` (`#<PR_NO veya PR URL>`)
 - **Özet:** <1-2 cümlede ne üretildiği ve hangi spec kriterlerinin karşılandığı>
 - **Değişen / Eklenen Dosyalar:**
@@ -57,7 +57,7 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
   - `cargo test --workspace` -> <N> passed, 0 failed
   - `cargo test --release -p ink-ffi` -> PASS
   - *(Varsa)* `proptest` / `criterion` / `macos-15` CI -> <gerçek ölçüm>
-- **Sonraki Adım (`@suleyman` / `@imran` İçin):**
+- **Sonraki Adım (`@Suleyman-k` / `@imran-1453` İçin):**
   - <Hangi görevin kilidinin açıldığı ve karşı tarafın dikkat etmesi gereken kesin noktalar>
 ```
 
@@ -79,7 +79,7 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
    ```
 4. `gh` CLI ile GitHub PR'ını aç:
    ```powershell
-   gh pr create --base main --head feat/<imran|suleyman>-TXXX-<kisa-ad> --title "feat(T-XXX): <görev başlığı>" --body "<değişiklik özeti, yeni API'ler, taze fmt/clippy/test çıktıları ve @suleyman/@imran için sonraki adım>"
+   gh pr create --base main --head feat/<imran|suleyman>-TXXX-<kisa-ad> --title "feat(T-XXX): <görev başlığı>" --body "<değişiklik özeti, yeni API'ler, taze fmt/clippy/test çıktıları ve @Suleyman-k/@imran-1453 için sonraki adım>"
    ```
 5. Koordinatöre tek net kapanış mesajı gönder:
    `@coordinator [done] T-XXX tamamlandı — PR: <URL>, commit: <hash>, cargo fmt/clippy/test PASS (<N> test), TASKBOARD.md ve docs/handoff/T-XXX.md güncellendi.`
@@ -88,7 +88,7 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
 
 ## Bölüm B — Oturum Başı Senkronizasyon & İnsan Onaylı PR İncelemesi
 
-- **Ne Zaman Çalışır:** İmran (`@imran`) veya Süleyman (`@suleyman`) günün başında `git pull` yapıp kendi playbook'unun en üstündeki **Tek Tık Günlük Başlangıç Komutunu** çalıştırdığında.
+- **Ne Zaman Çalışır:** İmran (`@imran-1453`) veya Süleyman (`@Suleyman-k`) günün başında `git pull` yapıp kendi playbook'unun en üstündeki **Tek Tık Günlük Başlangıç Komutunu** çalıştırdığında.
 
 ### 4 Adımlı Güvenli Oturum Başlatma Protokolü
 

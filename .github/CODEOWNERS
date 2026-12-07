@@ -1,31 +1,31 @@
 # ==============================================================================
 # InkForge Notes — Code Ownership (Mirrors `.agents/rules/ownership.md`)
 # ==============================================================================
-# NOTE: `@suleyman` is a placeholder — swap to Süleyman's exact GitHub handle
-# (with verified repository write access) before enabling strict CODEOWNERS
+# Verified GitHub handles: Dev A (İmran) = @imran-1453, Dev B (Süleyman) = @Suleyman-k.
+# Ensure @Suleyman-k has Write collaborator access before enabling strict CODEOWNERS
 # review enforcement in GitHub branch protection.
 # NOTE: On GitHub Free private repositories, server-side CODEOWNERS enforcement
 # requires GitHub Pro / GitHub Education / Team. Ownership boundaries are ALSO
 # enforced on every PR by `.github/workflows/pr-guard.yml`.
 
 # --- Shared Contracts & Infrastructure (Dual-Approval Required) ---
-/crates/ink-contracts/                       @imran-1453 @suleyman
-/docs/CONTRACTS.md                           @imran-1453 @suleyman
-/Cargo.toml                                  @imran-1453 @suleyman
-/Cargo.lock                                  @imran-1453 @suleyman
-/.cargo/                                     @imran-1453 @suleyman
-/.github/                                    @imran-1453 @suleyman
-/.agents/                                    @imran-1453 @suleyman
-/AGENTS.md                                   @imran-1453 @suleyman
-/tools/validate_tasks.py                     @imran-1453 @suleyman
-/crates/ink-ffi/Cargo.toml                   @imran-1453 @suleyman
-/crates/ink-ffi/src/lib.rs                   @imran-1453 @suleyman
-/crates/ink-ffi/src/bin/                     @imran-1453 @suleyman
-/apple/project.yml                           @imran-1453 @suleyman
-/apple/InkForgeApp/Info.plist                @imran-1453 @suleyman
-/apple/InkForgeApp/InkForgeApp.entitlements  @imran-1453 @suleyman
-/apple/InkForgeApp/InkForgeApp.swift         @imran-1453 @suleyman
-/apple/InkForgeTests/InkForgeSmokeTests.swift @imran-1453 @suleyman
+/crates/ink-contracts/                       @imran-1453 @Suleyman-k
+/docs/CONTRACTS.md                           @imran-1453 @Suleyman-k
+/Cargo.toml                                  @imran-1453 @Suleyman-k
+/Cargo.lock                                  @imran-1453 @Suleyman-k
+/.cargo/                                     @imran-1453 @Suleyman-k
+/.github/                                    @imran-1453 @Suleyman-k
+/.agents/                                    @imran-1453 @Suleyman-k
+/AGENTS.md                                   @imran-1453 @Suleyman-k
+/tools/validate_tasks.py                     @imran-1453 @Suleyman-k
+/crates/ink-ffi/Cargo.toml                   @imran-1453 @Suleyman-k
+/crates/ink-ffi/src/lib.rs                   @imran-1453 @Suleyman-k
+/crates/ink-ffi/src/bin/                     @imran-1453 @Suleyman-k
+/apple/project.yml                           @imran-1453 @Suleyman-k
+/apple/InkForgeApp/Info.plist                @imran-1453 @Suleyman-k
+/apple/InkForgeApp/InkForgeApp.entitlements  @imran-1453 @Suleyman-k
+/apple/InkForgeApp/InkForgeApp.swift         @imran-1453 @Suleyman-k
+/apple/InkForgeTests/InkForgeSmokeTests.swift @imran-1453 @Suleyman-k
 
 # --- Dev A (İmran): 240 Hz Ink Engine, Metal 3 Renderer, Touch/HUD/Export ---
 /crates/ink-math/                            @imran-1453
@@ -50,24 +50,24 @@
 /docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md    @imran-1453
 
 # --- Dev B (Süleyman): .lnote Storage, SQLite, CRDT/Sync, PDF/Audio/AI/Study ---
-/crates/ink-doc/                           @suleyman
-/crates/ink-storage/                       @suleyman
-/crates/ink-crdt/                          @suleyman
-/crates/ink-sync/                          @suleyman
-/crates/ink-study/                         @suleyman
-/crates/ink-ffi/src/cold_path.rs           @suleyman
-/apple/InkForgeApp/Workspace/              @suleyman
-/apple/InkForgeApp/Library/                @suleyman
-/apple/InkForgeApp/Document/               @suleyman
-/apple/InkForgeApp/PDF/                    @suleyman
-/apple/InkForgeApp/OfficeConvert/          @suleyman
-/apple/InkForgeApp/Office/                 @suleyman
-/apple/InkForgeApp/Sync/                   @suleyman
-/apple/InkForgeApp/AudioAI/                @suleyman
-/apple/InkForgeApp/Audio/                  @suleyman
-/apple/InkForgeApp/Study/                  @suleyman
-/apple/InkForgeApp/Collab/                 @suleyman
-/apple/InkForgeApp/TransferViaHTTP/        @suleyman
-/apple/Extensions/                         @suleyman
-/apple/InkForgeTests/DevB/                 @suleyman
-/docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md @suleyman
+/crates/ink-doc/                           @Suleyman-k
+/crates/ink-storage/                       @Suleyman-k
+/crates/ink-crdt/                          @Suleyman-k
+/crates/ink-sync/                          @Suleyman-k
+/crates/ink-study/                         @Suleyman-k
+/crates/ink-ffi/src/cold_path.rs           @Suleyman-k
+/apple/InkForgeApp/Workspace/              @Suleyman-k
+/apple/InkForgeApp/Library/                @Suleyman-k
+/apple/InkForgeApp/Document/               @Suleyman-k
+/apple/InkForgeApp/PDF/                    @Suleyman-k
+/apple/InkForgeApp/OfficeConvert/          @Suleyman-k
+/apple/InkForgeApp/Office/                 @Suleyman-k
+/apple/InkForgeApp/Sync/                   @Suleyman-k
+/apple/InkForgeApp/AudioAI/                @Suleyman-k
+/apple/InkForgeApp/Audio/                  @Suleyman-k
+/apple/InkForgeApp/Study/                  @Suleyman-k
+/apple/InkForgeApp/Collab/                 @Suleyman-k
+/apple/InkForgeApp/TransferViaHTTP/        @Suleyman-k
+/apple/Extensions/                         @Suleyman-k
+/apple/InkForgeTests/DevB/                 @Suleyman-k
+/docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md @Suleyman-k
