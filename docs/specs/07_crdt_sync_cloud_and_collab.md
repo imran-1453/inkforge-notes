@@ -13,7 +13,7 @@
 Mevcut üretim not uygulamalarında senkronizasyon ve işbirliği katmanında dört büyük yapısal kusur gözlemlenmiştir:
 1. **İşbirliğinde Geri Alma/Yineleme Devre Dışı Bırakma:** Olay yayınına dayalı (CRDT'siz) sistemler, eşzamanlı düzenleme sırasında dağıtık geri alma (*collaborative undo*) tutarlılığını koruyamadığı için `Undo/Redo` işlevini tamamen kapatmak zorunda kalır. **`T-033`**, Hibrit Mantıksal Saat (**HLC**) + **OR-Set** + **Nedensel Kullanıcı-Bazlı Geri Alma/Yineleme** ile bu kısıtı kesin olarak ortadan kaldırır.
 2. **iCloud Drive `com.apple.package` Kısmi Sayfa Tahliyesi (`code 1772`) ve `UIDocument` Presenter Sızıntısı:** Dosya tabanlı `com.apple.package` iCloud Drive senkronizasyonu, iOS'in paket içindeki tekil sayfa dosyalarını habersizce tahliye (*evict*) etmesine ve çoklu `NSFilePresenter` sızıntıları nedeniyle sessiz veri kaybına yol açar. **`T-034`**, iCloud kullanıcıları için gerçek **`CKSyncEngine` (CloudKit)** + içerik-adresli Zstd parça (*content-addressed chunk*) protokolü kullanarak bu sorunu kökünden çözer; aynı protokolü **WebDAV/Nextcloud, Google Drive, OneDrive ve S3/MinIO** BYOC adaptörleriyle paylaşır.
-3. **Kaba Taneli Tam Dosya Yeniden Yükleme & Bloklayıcı Senkronizasyon:** 100 MB'lık PDF ekli bir nota tek bir kalem çizgisi eklendiğinde tüm arşivi yeniden yüklemek hem pil/kota israfıdır hem de eşzamanlı çoklu cihaz kullanımında gereksiz çakışmalar üretir. **`T-035`**, SHA-256 içerik-adresli Zstd delta senkronizasyonu, otomatik CRDT birleştirme, `5 auto + 3 pinned` sürüm geçmişi ve yalnızca indirgenemez çakışmalarda açılan güvenli Çakışma Kartı (*Conflict Card*) UX'i sağlar.
+3. **Kaba Taneli Tam Dosya Yeniden Yükleme & Bloklayıcı Senkronizasyon:** 100 MB'lık PDF ekli bir nota tek bir kalem çizgisi eklendiğinde tüm arşivi yeniden yüklemek hem pil/kota israfıdır hem de eşzamanlı çoklu cihaz kullanımında gereksiz çakışmalar üretir. **`T-035` (Faz 2)**, `ink-crdt` bağımlılığı olmadan SHA-256 içerik-adresli Zstd delta senkronizasyonu, SHA-256 sapma/çakışma tespiti, çift kopya koruma (*dual-copy preservation*), `5 auto + 3 pinned` sürüm geçmişi ve Çakışma Kartı (*Conflict Card*) UX'i sağlar; **Faz 3 (`T-033`)** eklendiğinde otomatik CRDT birleştirme devreye girer.
 4. **Ağır Video WebRTC Şişmesi (12,4 MB) ve 5 Dakikalık Arka Plan Tam Yeniden İndirme:** Yalnızca sesli çalışma odaları için tam video WebRTC SDK'sı bağlamak paketi >12 MB şişirir; arka plandan dönüşte tam paket indirmek gecikme yaratır. **`T-036`**, kompakt ikili WebSocket delta çerçeveleri, `VersionVector` tabanlı delta yakalama (*catch-up*), opsiyonel **audio-only** LiveKit ses odaları ve **`<= 60 KB`** tarayıcı tabanlı LAN Wi-Fi HTTP/WS aktarım sunucusu tanımlar.
 
 ```mermaid
@@ -31,7 +31,7 @@ flowchart TB
         LAN["LANTransferServer (NWListener)\nBonjour _http._tcp + <=60 KB WebUI"]
     end
 
-    CRDT --> SYNC
+    CRDT -.->|"Faz 3 T-033 CRDT Merge"| SYNC
     CRDT --> COLLAB
     SYNC <-->|"UniFFI Soğuk Yol"| CK
     SYNC <-->|"UniFFI Soğuk Yol"| BG
@@ -46,7 +46,7 @@ flowchart TB
 ### (1) Görev Özeti & Kapsam
 - **Amaç:** `inkforge-notes` belgelerinin (vuruşlar, katmanlar, sayfalar, ekler, yer imleri ve çalışma kartları) çevrimdışı çoklu cihaz senkronizasyonu (`T-035`) ve gerçek zamanlı çok kullanıcılı işbirliği (`T-036`) altında **Güçlü Nihai Tutarlılık (*Strong Eventual Consistency — SEC*)** garantisiyle çatışmasız birleşmesini sağlayan saf Rust CRDT çekirdeğini (`crates/ink-crdt/`) geliştirmek.
 - **Kritik Fark Yaratan Özellik:** Mevcut rakiplerde işbirliği odasında tamamen kapatılan `Undo/Redo` işlevini, **Nedensel Kullanıcı-Bazlı Geri Alma/Yineleme (*Causal Per-User Collaborative Undo/Redo*)** ile canlı işbirliğinde tam çalışır kılmak: Kullanıcı A `Undo` yaptığında yalnızca Kullanıcı A'nın son atomik işlem grubu telafi edici (*compensating*) yeni CRDT operasyonlarıyla geri alınır; Kullanıcı B'nin aynı sayfadaki eşzamanlı vuruşlarına veya düzenlemelerine asla dokunulmaz.
-- **Bağımlılıklar:** `T-001` (`crates/ink-contracts/` temel kimlik ve `HlcTimestamp` / `OpId` tipleri), `T-024` (`.lnote` belge modeli), `T-026` (yerel arena `UndoCommand` ile uyumlu işlem grubu kimlikleri).
+- **Bağımlılıklar:** `T-024`, `T-026`. (`crates/ink-contracts/` Day-0'da kilitlidir; `.lnote` belge modeli ve yerel arena `UndoCommand` işlem grubu kimlikleri üzerine kurulur.)
 - **Kapsam Dışı:** Ağ taşıma katmanı (`T-034`, `T-036`), Metal 3 çizim/GPU tamponları (Dev A).
 
 ### (2) Kesin Dosya & Modül Haritası
@@ -340,6 +340,7 @@ stateDiagram-v2
      - Kullanıcı A'nın `Undo` dizisi Kullanıcı B'nin hiç silinmemiş vuruşlarının %100'ünü korur.
   4. `lexorank_1000_insertions_at_same_boundary`: Aynı iki sayfa arasına 1.000 kez art arda sayfa eklendiğinde sıralamanın kesin artan kaldığını ve rebalance eşiğinin paniklemediğini doğrula.
   5. `compaction_preserves_live_entries`: 10.000 silinmiş + 100 canlı vuruşta `compact_below` sonrası tüm 100 canlı vuruşun korunduğunu ve bellek kullanımının >%90 düştüğünü doğrula.
+  6. `t033_sync_crdt_auto_merge_zero_conflict` *(Faz 3 CRDT + `T-035` Entegrasyonu)*: Cihaz A Sayfa 1'e 50 vuruş, Cihaz B Sayfa 2'ye 50 vuruş çizip aynı anda senkronize ettiğinde `412` CAS yeniden denemesi + `ink-crdt` otomatik birleştirme sonrasında her iki cihazın da `100` vuruşa ve `0` manuel çakışma kartına yakınsadığını doğrula.
 - **Kabul Kriteri:** `1.000` `proptest` vakasında `0` yakınsama hatası; `10.000` operasyonluk birleştirme süresi `< 25 ms` (release, tek çekirdek); sıfır `unsafe` kod.
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
@@ -358,7 +359,7 @@ stateDiagram-v2
   - CollaNote'un `com.apple.package` + `UIDocument` iCloud Drive mimarisinde yaşanan **`code 1772` kısmi sayfa tahliyesi** ve **kayıtlı `NSFilePresenter` sızıntısı** tamamen ortadan kaldırılır: iCloud senkronizasyonu dosya sistemi paketleri yerine **CloudKit `CKSyncEngine` (`CKRecord` + `CKAsset`)** üzerinden yürütülür!
   - Freenotes'un eksik bıraktığı **WebDAV/Nextcloud/Synology NAS** desteği birinci sınıf adaptör olarak eklenir.
   - 100 MB'lık PDF içeren bir nota 1 çizgi eklendiğinde tüm arşivin yeniden yüklenmesi yerine yalnızca değişen `~2–4 KB`'lık Zstd delta parçası yüklenir (**> %90 bant genişliği tasarrufu**).
-- **Bağımlılıklar:** `T-024` (`.lnote` parça ve SHA-256 düzeni), `T-028` (şifreli not kasası varsa parçalar istemcide ChaCha20-Poly1305 ile şifrelenmiş olarak yüklenir — *zero-knowledge cloud*), `T-033` (`ink-crdt` oplog ve `VersionVector`).
+- **Bağımlılıklar:** `T-024`, `T-027`. Faz 2 içerik-adresli delta sync bağımsız çalışır; şifreli not kasası `T-028` ile uyumludur (*zero-knowledge cloud*) ve otomatik CRDT birleştirme Faz 3'te `T-033` ile eklenir.
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -414,13 +415,19 @@ pub struct RemoteManifest {
     pub schema_version: u32,               // 1
     pub min_reader: u32,                   // İleriye dönük uyumluluk kapısı
     pub doc_id: DocId,
-    pub revision_clock: ink_crdt::VersionVector,
-    pub base_snapshot_chunk: Sha256Hex,    // Zstd sıkıştırılmış tam CRDT anlık görüntüsü
-    pub delta_oplog_chunks: Vec<Sha256Hex>,// Anlık görüntü sonrası artımlı oplog parçaları
+    /// Faz 2 monotonik belge revizyon sayacı (ink-crdt bağımlılığı YOK!).
+    pub revision_seq: u64,
+    /// Önceki üst manifest SHA-256 özeti (Faz 2 eşzamanlı sapma / çakışma tespiti için).
+    pub parent_manifest_hash: Option<Sha256Hex>,
+    pub base_snapshot_chunk: Sha256Hex,    // Zstd sıkıştırılmış içerik-adresli temel belge anlık görüntüsü
+    pub delta_chunks: Vec<Sha256Hex>,      // Anlık görüntü sonrası artımlı içerik-adresli parça deltaları
     pub asset_chunks: Vec<AssetChunkRef>,  // Deduplicated PDF, ses, görsel parçaları
     pub encrypted_vault: bool,             // true ise tüm parçalar ChaCha20-Poly1305 şifreli
     pub updated_by_device: String,
     pub updated_at_ms: i64,
+    /// Opsiyonel Faz 3 (`T-033`) CRDT VersionVector genişletme alanı (Faz 2'de daima `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crdt_version_vector_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,8 +523,8 @@ public actor CloudKitSyncAdapter: CKSyncEngineDelegate {
     public static let zoneID = CKRecordZone.ID(zoneName: "InkForgeWorkspaceV1", ownerName: CKCurrentUserDefaultName)
 
     public enum RecordType {
-        static let docManifest = "IFDocManifest"   // JSON manifest + revisionClock + ETag
-        static let crdtDelta   = "IFCrdtDelta"     // < 64 KB inline Data veya > 64 KB CKAsset
+        static let docManifest = "IFDocManifest"   // JSON manifest + revisionSeq + parentManifestHash + ETag
+        static let deltaChunk  = "IFDeltaChunk"    // < 64 KB inline Data veya > 64 KB CKAsset (Faz 2 delta; Faz 3 CRDT oplog)
         static let chunkBlob   = "IFChunkBlob"     // Değişmez SHA-256 Zstd CKAsset (PDF, ses, görsel)
     }
 
@@ -528,8 +535,8 @@ public actor CloudKitSyncAdapter: CKSyncEngineDelegate {
     public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
         // .stateUpdate -> stateSerialization'ı atomik diske yaz
         // .accountChange -> hesap değişiminde yerel senkron önbelleğini güvenli sıfırla
-        // .fetchedRecordZoneChanges -> gelen IFDocManifest / IFCrdtDelta / IFChunkBlob kayıtlarını Rust CRDT'ye ilet
-        // .sentRecordZoneChanges -> .serverRecordChanged (conflict) yakala -> Rust CRDT merge + tekrar kuyruğa al
+        // .fetchedRecordZoneChanges -> gelen IFDocManifest / IFDeltaChunk / IFChunkBlob kayıtlarını Rust SyncStateMachine'e (T-035) ilet
+        // .sentRecordZoneChanges -> .serverRecordChanged (conflict) yakala -> Faz 2'de SHA-256 sapma tespiti + çift kopya yedek & Çakışma Kartı (Faz 3 T-033 ile otomatik CRDT merge)
     }
 
     public func nextRecordZoneChangeBatch(
@@ -547,13 +554,13 @@ public actor CloudKitSyncAdapter: CKSyncEngineDelegate {
    - Manifest yolu: `inkforge/v1/docs/<doc_ulid>/manifest.json`.
    - Sürüm geçmişi yolu: `inkforge/v1/docs/<doc_ulid>/history/<snapshot_id>.json`.
 2. **Alttan Üste (Bottom-Up) Referans Bütünlüğü Kuralı:**
-   - Bir belge manifesti ASLA referans verdiği tüm yeni `chunk` ve `delta_oplog_chunks` nesneleri buluta başarıyla yüklenmeden (`put_chunk_if_absent` OK) güncellenmez! Böylece ağ yarıda kopsa bile başka bir cihaz asla "eksik parçaya işaret eden bozuk manifest" görmez.
+   - Bir belge manifesti ASLA referans verdiği tüm yeni `chunk` ve `delta_chunks` nesneleri buluta başarıyla yüklenmeden (`put_chunk_if_absent` OK) güncellenmez! Böylece ağ yarıda kopsa bile başka bir cihaz asla "eksik parçaya işaret eden bozuk manifest" görmez.
 3. **Adaptör Bazlı Protokol Ayrıntıları ve Sabitler:**
    - **WebDAV (`webdav.rs`):** Eksik ara dizinler (`chunks/ab/cd/`) için `MKCOL` (405/301 başarı sayılır), `put_chunk_if_absent` için önce `HEAD` (veya destekleyen sunucularda `PUT` + `If-None-Match: *`), `put_manifest_if_match` için standart HTTP `If-Match: <etag>` (412 -> `SyncError::PreconditionFailed`). Nextcloud/OwnCloud/Synology NAS uyumu için XML `PROPFIND` (`Depth: 1`) ayrıştırıcısı `quick-xml` ile sıfır-panik çalışır.
    - **Google Drive (`gdrive.rs`):** `If-Match` desteği olmayan dosya güncellemeleri için `headRevisionId` kontrolü + atomik metadata/media `PATCH`; `> 5 MiB` PDF parçaları için resumable upload (`uploadType=resumable`, `2 MiB` dilim boyutu).
    - **OneDrive (`onedrive.rs`):** `<= 4 MiB` parçalar tek `PUT`, `> 4 MiB` parçalar `createUploadSession` (`3.276.800 B` — 320 KiB katı — dilimler); manifest CAS için `@odata.etag` + `If-Match`.
    - **S3 / MinIO / R2 (`s3.rs`):** Harici ağır AWS SDK'sı (~4,7 MB) bağlanmaz! Saf Rust **AWS Signature Version 4 (`HMAC-SHA256`)** (~350 satır) + `reqwest` (`rustls`). `put_chunk_if_absent` için `If-None-Match: *` (S3/MinIO/R2'de native conditional put destekli, desteklemeyen eski uçlarda `HEAD` yedekli), `> 16 MiB` PDF'ler için S3 Multipart Upload (`8 MiB` parçalar).
-   - **CloudKit (`CloudKitSyncAdapter.swift`):** `CKAsset` yalnızca `> 64 KiB` ikili veriler için kullanılır; küçük CRDT oplog'ları (`<= 64 KiB`) doğrudan `CKRecord["payload"]` alanında taşınarak ekstra dosya I/O'su sıfırlanır. `CKError.limitExceeded` durumunda gönderim kümesi otomatik yarıya bölünür (*split-half batching*).
+   - **CloudKit (`CloudKitSyncAdapter.swift`):** `CKAsset` yalnızca `> 64 KiB` ikili veriler için kullanılır; küçük delta parçaları (`<= 64 KiB`) doğrudan `CKRecord["payload"]` alanında taşınarak ekstra dosya I/O'su sıfırlanır. `CKError.limitExceeded` durumunda gönderim kümesi otomatik yarıya bölünür (*split-half batching*).
 4. **Sıkıştırma & Bütünlük Sabitleri:**
    - `ZSTD_SYNC_LEVEL = 3` (yüksek hız/oran dengesi; zaten sıkıştırılmış JPEG/PDF parçaları için `ZSTD_SKIP_IF_INCOMPRESSIBLE` veya level 1 hızlı geçiş).
    - `MAX_SINGLE_CHUNK_BYTES = 16 * 1024 * 1024` (16 MiB; daha büyük PDF'ler 4 MiB içerik-adresli dilimlere bölünür).
@@ -584,12 +591,12 @@ public actor CloudKitSyncAdapter: CKSyncEngineDelegate {
 ## `T-035` — Delta Senkronizasyon Durum Makinesi, Sürüm Geçmişi ve Çakışma Çözüm UX
 
 ### (1) Görev Özeti & Kapsam
-- **Amaç:** `T-033` (CRDT motoru) ve `T-034` (`CloudStorageAdapter`) üzerine kurulu deterministik **Delta Senkronizasyon Durum Makinesi**, arka plan zamanlayıcısı (`BGProcessingTask` / gelecek Android `WorkManager`), **`5 auto + 3 pinned` Sürüm Geçmişi** yöneticisi ve yalnızca indirgenemez çakışmalarda devreye giren güvenli **Çakışma Kartı UX**'ini geliştirmek.
-- **Çözülen Kritik Sorunlar:**
-  - Farklı sayfalarda veya farklı vuruşlarda yapılan eşzamanlı çoklu cihaz düzenlemeleri **sıfır çakışma uyarısıyla** otomatik CRDT birleştirmesinden geçer (Freenotes'un `multiDeviceSyncTip` kısıtını aşar).
-  - İndirgenemez çakışma (örn. aynı belgede şifreli kasa anahtarı değişimi veya temel PDF ikilisinin eşzamanlı değiştirilmesi) doğduğunda dahi yerel sürüm otomatik olarak Sürüm Geçmişine yedeklenir — **geri alınamaz veri kaybı imkânsızdır**.
+- **Amaç:** Yalnızca **`T-034`** (`CloudStorageAdapter`, sıfır `ink-crdt` bağımlılığı!) üzerine kurulu deterministik **İçerik-Adresli SHA-256 Delta Senkronizasyon Durum Makinesi**, arka plan zamanlayıcısı (`BGProcessingTask` / gelecek Android `WorkManager`), **`5 auto + 3 pinned` Sürüm Geçmişi** yöneticisi, **çift kopya korumalı SHA-256 Çakışma Algılayıcısı** ve güvenli **Çakışma Kartı UX**'ini geliştirmek.
+- **Faz 2 vs. Faz 3 Net Sınırı:**
+  - **Faz 2 (`T-035`):** İçerik-adresli delta sync (yalnızca değişen SHA-256 parçalar taşınır, `> %90` bant genişliği tasarrufu), tek yönlü hızlı-ileri (*fast-forward*) güncelleme, eşzamanlı düzenlemelerde `412 PreconditionFailed` / `parent_manifest_hash` SHA-256 çakışma tespiti, **her iki kopyayı da kaybetmeden koruyan otomatik yedek (`ConflictSafetyBackup` / `KeepBothDuplicate`)** ve **Çakışma Kartı UX (`ConflictResolutionSheet`)**.
+  - **Faz 3 (`T-033`):** `ink-crdt` eklendiğinde `ReconcilingDelta` kancası üzerinden farklı sayfa/vuruşlardaki eşzamanlı düzenlemelerin otomatik CRDT birleştirilmesi (ve ilgili CRDT merge testleri) devreye girer.
   - `BGProcessingTask` ve ağ politikaları (Wi-Fi-only, Low Data Mode) sayesinde pil tüketimi en aza indirilir; senkronizasyon sürerken ana tuval asla kilitlenmez.
-- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite` `sync_state` tablosu), `T-033`, `T-034`.
+- **Bağımlılıklar:** `T-034`. Faz 2'de içerik-adresli delta sync, SHA-256 çakışma tespiti ve her iki kopyayı koruyan Çakışma Kartı bağımsız çalışır; otomatik CRDT birleştirme Faz 3'te `T-033` ile devreye girer.
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -617,7 +624,7 @@ pub enum SyncPhase {
     Idle,
     CheckingRemote,
     PullingMissingChunks,
-    MergingCrdt,
+    ReconcilingDelta,       // Faz 2: SHA-256 fast-forward veya sapma/çakışma tespiti (Faz 3 T-033: CRDT merge kancası)
     PushingLocalChunks,
     CommittingManifest,
     ConflictDetected,
@@ -632,7 +639,7 @@ pub struct SyncPolicy {
     pub respect_low_data_mode: bool,
     pub auto_sync_debounce_ms: u64,        // varsayılan: 3_000 ms (son vuruştan 3 sn sonra delta it)
     pub background_interval_secs: u64,     // varsayılan: 900 s (15 dk)
-    pub compact_oplog_after_deltas: usize, // varsayılan: 64 delta chunk -> yeni base snapshot oluştur
+    pub compact_deltas_after_count: usize, // varsayılan: 64 delta chunk -> yeni base snapshot oluştur
     pub max_concurrent_chunk_transfers: usize, // varsayılan: 4
 }
 
@@ -644,8 +651,8 @@ pub struct SyncRunReport {
     pub chunks_downloaded: u32,
     pub bytes_uploaded: u64,
     pub bytes_downloaded: u64,
-    pub auto_merged_ops: u32,
-    pub irreducible_conflict: Option<IrreducibleConflict>,
+    pub applied_delta_chunks: u32,
+    pub detected_conflict: Option<SyncConflictInfo>,
     pub elapsed_ms: u64,
 }
 ```
@@ -712,6 +719,12 @@ impl SnapshotManager {
 // crates/ink-sync/src/conflict.rs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictReason {
+    /// Faz 2: İki cihaz aynı `parent_manifest_hash` üzerinden eşzamanlı sapma üretti (ETag 412 / SHA-256 uyuşmazlığı).
+    ConcurrentManifestDivergence {
+        base_hash: Option<Sha256Hex>,
+        local_hash: Sha256Hex,
+        remote_hash: Sha256Hex,
+    },
     PdfBinaryReplacedConcurrently,
     VaultKeyEpochDiverged,
     UnsupportedMinReaderVersion { required: u32, supported: u32 },
@@ -719,11 +732,13 @@ pub enum ConflictReason {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IrreducibleConflict {
+pub struct SyncConflictInfo {
     pub doc_id: DocId,
     pub reason: ConflictReason,
     pub local_summary: VersionCardMeta,
     pub remote_summary: VersionCardMeta,
+    /// Çakışma anında otomatik olarak alınan yerel koruma yedeği kimliği (sıfır veri kaybı garantisi!).
+    pub safety_backup_snapshot_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -755,40 +770,39 @@ stateDiagram-v2
     CheckingRemote --> PullingMissingChunks: "remote_etag değişmiş"
     CheckingRemote --> PushingLocalChunks: "remote değişmemiş & local_dirty == true"
 
-    PullingMissingChunks --> MergingCrdt: "Tüm eksik Zstd parçaları SHA-256 doğrulandı"
-    MergingCrdt --> ConflictDetected: "İndirgenemez çakışma (PDF / VaultKey / minReader)"
-    MergingCrdt --> PushingLocalChunks: "CRDT otomatik birleştirme başarılı & yerel delta var"
-    MergingCrdt --> Synced: "CRDT otomatik birleştirme başarılı & yerel delta yok"
+    PullingMissingChunks --> ReconcilingDelta: "Tüm eksik Zstd parçaları SHA-256 doğrulandı"
+    ReconcilingDelta --> ConflictDetected: "Faz 2 SHA-256 sapması (412 / diverged parent) -> Çift Kopya Yedek!"
+    ReconcilingDelta --> Synced: "Fast-forward uzak güncelleme temiz uygulandı (local_dirty == false)"
 
     PushingLocalChunks --> CommittingManifest: "Bottom-up tüm yeni parçalar yüklendi"
     CommittingManifest --> Synced: "If-Match 200 OK (yeni ETag kaydedildi)"
-    CommittingManifest --> PullingMissingChunks: "412 PreconditionFailed (maks. 3 CAS retry)"
+    CommittingManifest --> PullingMissingChunks: "412 PreconditionFailed -> uzak manifesti çek & sapmayı doğrula"
     CommittingManifest --> BackoffWait: "429 / 5xx / Ağ Kopması"
 
-    ConflictDetected --> Synced: "Kullanıcı KeepLocal / KeepCloud / KeepBoth seçti"
+    ConflictDetected --> Synced: "Kullanıcı KeepLocal / KeepCloud / KeepBothDuplicate seçti"
     BackoffWait --> CheckingRemote: "Üstel geri çekilme zamanlayıcısı doldu"
 ```
 
-1. **CAS Yeniden Deneme Döngüsü (`412 PreconditionFailed`):** `CommittingManifest` aşamasında başka bir cihaz 1 saniye önce manifesti güncellediyse sunucu `412` döner. Durum makinesi bunu hata/çakışma olarak kullanıcıya yansıtmaz! Otomatik olarak `PullingMissingChunks -> MergingCrdt -> PushingLocalChunks -> CommittingManifest` döngüsünü en fazla **`3`** kez çalıştırır ve CRDT sayesinde sessizce yakınsar.
-2. **Oplog Sıkıştırma (Rollup Compaction):** `remote_manifest.delta_oplog_chunks.len() >= 64` olduğunda istemci birleşmiş CRDT durumundan tek bir yeni `base_snapshot_chunk` üretip `delta_oplog_chunks = []` olarak kaydeder; böylece yeni açılan bir cihaz yüzlerce küçük delta dosyası indirmek zorunda kalmaz.
-3. **Eşzamanlılık Koruması (Sync vs. Manual Backup):** Belge bazlı okuma/yazma kilidi (`DocSyncLease`) kullanılır. Aktif senkronizasyon sürerken kullanıcı açık belgeye **çizim yapmaya kesintisiz devam edebilir** (yeni vuruşlar yerel oplog kuyruğuna eklenir ve bir sonraki 3 s debounce turunda itilir); yalnızca tam yerel yedek dışa/içe aktarma (`Manual Backup/Restore`) ile bulut senkronizasyonu karşılıklı dışlanır.
+1. **Faz 2 SHA-256 Sapma Tespiti & Çift Kopya Koruma (`412 PreconditionFailed`):** `CommittingManifest` aşamasında başka bir cihaz manifesti güncellediyse sunucu `412` döner. Durum makinesi uzak manifesti ve eksik parçaları çeker (`PullingMissingChunks -> ReconcilingDelta`), her iki cihazın da farklı yerel değişiklikler yaptığını SHA-256 `parent_manifest_hash` üzerinden deterministik olarak tespit eder, **hiçbir veriyi ezmeden** yerel kopyayı derhal `ConflictSafetyBackup` olarak Sürüm Geçmişine kilitler ve kullanıcıya 3 güvenli seçenekli **Çakışma Kartı UX** (`KeepLocal` / `KeepCloud` / `KeepBothDuplicate`) sunar. *(Otomatik CRDT birleştirme kancası Faz 3 `T-033` ile bu aşamaya takılır.)*
+2. **Delta Sıkıştırma (Rollup Compaction):** `remote_manifest.delta_chunks.len() >= 64` olduğunda istemci güncel belge durumundan tek bir yeni `base_snapshot_chunk` üretip `delta_chunks = []` olarak kaydeder; böylece yeni açılan bir cihaz yüzlerce küçük delta dosyası indirmek zorunda kalmaz.
+3. **Eşzamanlılık Koruması (Sync vs. Manual Backup):** Belge bazlı okuma/yazma kilidi (`DocSyncLease`) kullanılır. Aktif senkronizasyon sürerken kullanıcı açık belgeye **çizim yapmaya kesintisiz devam edebilir** (yeni değişiklikler yerel kuyruğa eklenir ve bir sonraki 3 s debounce turunda itilir); yalnızca tam yerel yedek dışa/içe aktarma (`Manual Backup/Restore`) ile bulut senkronizasyonu karşılıklı dışlanır.
 4. **Arka Plan Zamanlayıcısı (`BackgroundSyncScheduler.swift`):**
    - `BGTaskScheduler.shared.register(forTaskWithIdentifier: "app.inkforge.sync.processing", ...)` kaydedilir.
    - `expirationHandler` tetiklendiğinde mevcut HTTP parça yüklemesi temizce iptal edilir; içerik-adresli parçalar atomik olduğundan yarım kalan yükleme bir sonraki uyanışta kaldığı parçadan devam eder (*resumable by design*).
    - `NWPathMonitor` üzerinden `path.isExpensive` (hücresel) ve `path.isConstrained` (Low Data Mode) bayrakları `SyncPolicy` ile denetlenir.
 5. **Sürüm Geçmişi & Geri Yükleme Güvenliği:**
-   - Geri yükleme işlemi mevcut belge durumunu yok etmez: önce güncel `HEAD` manifesti `ConflictSafetyBackup` olarak anlık görüntüye alınır, ardından seçilen geçmiş anlık görüntüsündeki `base_snapshot_chunk + delta_oplog_chunks` yüklenerek yeni bir HLC dönemine (*epoch*) yazılır; böylece geri yükleme diğer cihazlara da tutarlı olarak senkronize olur!
+   - Geri yükleme işlemi mevcut belge durumunu yok etmez: önce güncel `HEAD` manifesti `ConflictSafetyBackup` olarak anlık görüntüye alınır, ardından seçilen geçmiş anlık görüntüsündeki `base_snapshot_chunk + delta_chunks` yüklenerek bir sonraki `revision_seq` ile yazılır; böylece geri yükleme diğer cihazlara da tutarlı olarak senkronize olur!
 
 ### (5) TDD Test Planı & Kabul Kriterleri
 - **Test Komutları:**
-  - `cargo test -p ink-sync --test state_machine_tests`
-  - `cargo test -p ink-sync --test history_and_conflict_tests`
-- **Zorunlu Test Senaryoları:**
-  1. `concurrent_two_devices_different_pages_auto_merge_zero_conflict`: Cihaz A Sayfa 1'e 50 vuruş, Cihaz B Sayfa 2'ye 50 vuruş çizip aynı anda senkronize ettiğinde 412 CAS retry sonrası her iki cihazın da `100` vuruşa ve `irreducible_conflict == None` durumuna ulaştığını doğrula.
+  - `cargo test --locked -p ink-sync --test state_machine_tests`
+  - `cargo test --locked -p ink-sync --test history_and_conflict_tests`
+- **Zorunlu Test Senaryoları (Faz 2 — Sıfır `ink-crdt` Bağımlılığı!):**
+  1. `concurrent_two_devices_divergence_preserves_both_and_opens_conflict_card`: Cihaz A ve Cihaz B aynı `manifest_v1` üzerinden çevrimdışı farklı düzenlemeler yapıp eşzamanlı senkronize ettiğinde `412 PreconditionFailed` → SHA-256 sapma tespiti → otomatik `ConflictSafetyBackup` kaydı → `SyncPhase::ConflictDetected` (`ConflictReason::ConcurrentManifestDivergence`) üretildiğini ve `KeepBothDuplicate` seçildiğinde **her iki cihazın verisinin %100 eksiksiz korunduğunu** doğrula. *(Otomatik CRDT birleştirme testi Faz 3 `T-033` içindedir.)*
   2. `offline_to_online_mid_upload_crash_recovery`: `InMemoryCloudAdapter` 3. parçada ağ kesintisi enjekte eder; yeniden başlatmada önceki 2 parçanın `AlreadyExisted` ile yeniden yüklenmediğini ve belge bütünlüğünün korunduğunu doğrula.
   3. `history_fifo_5_auto_3_pinned_invariant`: 8 otomatik + 3 sabitlenmiş anlık görüntü üretildiğinde tam olarak son 5 otomatik + 3 sabitlenmişin kaldığını, 4. sabitlenmişin reddedildiğini ve `stroke_delta < 20` iken yeni otomatik anlık görüntü alınmadığını doğrula.
-  4. `keep_cloud_conflict_always_saves_local_backup`: İndirgenemez PDF çakışmasında `KeepCloud` seçildiğinde yerel sürümün önce `VersionSnapshot` olarak kaydedildiğini ve geri yüklenebilir olduğunu doğrula.
-- **Kabul Kriteri:** Eşzamanlı vuruş/sayfa düzenlemelerinde `%0` manuel çakışma diyaloğu; kesintide `%0` veri kaybı; 5 auto + 3 pinned tarihçe kuralı tam uyumlu.
+  4. `keep_cloud_conflict_always_saves_local_backup`: Çakışmada `KeepCloud` seçildiğinde yerel sürümün önce `ConflictSafetyBackup` `VersionSnapshot` olarak kaydedildiğini ve tek dokunuşla geri yüklenebilir olduğunu doğrula.
+- **Kabul Kriteri:** Faz 2 `ink-sync` derlemesinde `0` `ink-crdt` bağımlılığı; içerik-adresli delta sync'te `> %90` bant genişliği tasarrufu; eşzamanlı sapma ve kesintide `%0` veri kaybı (çift kopya garantisi + Çakışma Kartı); 5 auto + 3 pinned tarihçe kuralı tam uyumlu.
 
 ### (6) Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** Senkronizasyon çalışırken kullanıcının not açmasını veya çizim yapmasını kilitleme (Freenotes'un `cannotClickHint` anti-pattern'i).
@@ -804,7 +818,7 @@ stateDiagram-v2
 - **Amaç:** İki kritik ağ özelliğini yalın, düşük gecikmeli ve sıfır şişkinlikle teslim etmek:
   1. **Gerçek Zamanlı İşbirliği Protokolü (`crates/ink-sync/src/collab/`):** Kompakt ikili WebSocket delta çerçeveleri (`StrokeAdd`, `StrokeTombstone`, `LaserCursor`, `PageOp`), nesne deposu anlık görüntü önyüklemesi (*object-store snapshot bootstrap*), `VersionVector` delta yakalama (*catch-up* — CollaNote'un 5 dakikalık tam yeniden indirmesinin yerine!), rol ve anti-spam moderasyon modeli ve opsiyonel **audio-only LiveKit WebRTC** sesli çalışma odaları.
   2. **60 KB Yerel Wi-Fi HTTP Tarayıcı Aktarımı (`apple/InkForgeApp/TransferViaHTTP/`):** Aynı Wi-Fi / Hotspot üzerindeki herhangi bir bilgisayar tarayıcısından bulutsuz, kablosuz `.lnote` / PDF / DOCX / PPTX yükleme ve dışa aktarım indirme sunucusu (`Bonjour _http._tcp` + QR kod + tek-cihaz kilidi + sıfır-kopya tarayıcı içi STORED ZIP32).
-- **Bağımlılıklar:** `T-024`, `T-025`, `T-032` (dışa aktarım motoru), `T-033` (`ink-crdt`), `T-034` (nesne deposu snapshot önyüklemesi).
+- **Bağımlılıklar:** `T-025`, `T-032`, `T-033`, `T-034`, `T-035`. (Kompakt vuruş kodeki, dışa aktarım motoru, `ink-crdt` oplog, bulut nesne deposu snapshot önyüklemesi ve delta sync durum makinesi üzerine kurulur.)
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text

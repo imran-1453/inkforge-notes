@@ -53,6 +53,7 @@
     <string>InkForge Notes records lecture audio synchronized with your handwritten notes.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>InkForge Notes transcribes recorded lectures locally on device.</string>
+    <!-- Canonical InkForge .lnote UTI: com.inkforge.lnote (shared across T-024, T-027 QuickLook, and T-032) -->
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

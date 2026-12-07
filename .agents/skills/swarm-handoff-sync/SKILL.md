@@ -113,14 +113,17 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
        ```
      - **Merge Kapısı (KRİTİK KURAL):**
        - **`contract/*`, `Cargo.toml`, `.github/*`, `apple/project.yml`, `Info.plist`, `entitlements` içeren PR'larda otomatik merge KESİNLİKLE YASAKTIR** — `pr-reviewer` yalnızca inceleme özetini ve CI sonucunu raporlar, insan (İmran & Süleyman) açık onayını bekler!
-       - **Rutin `feat/*` / `fix/*` PR'larında dahi** `pr-reviewer` önce inceleme hükmünü (`APPROVE — MERGE READY` veya `REQUEST CHANGES`) + `gh pr checks` sonucunu kullanıcıya sunar; **yalnızca kullanıcının (İmran/Süleyman) açık onayı geldikten sonra** `gh pr merge <PR_NO> --squash --delete-branch` çalıştırır (ardından `git checkout main && git pull --ff-only origin main`).
+       - **Rutin `feat/*` / `fix/*` PR'larında dahi** `pr-reviewer` önce inceleme hükmünü (`APPROVE — MERGE READY` veya `REQUEST CHANGES`) + `gh pr checks` sonucunu kullanıcıya sunar; **yalnızca kullanıcının (İmran/Süleyman) açık onayı geldikten sonra** `gh pr merge <PR_NO> --squash --delete-branch` çalıştırır (ardından PowerShell'de `git checkout main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git pull --ff-only origin main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`).
        - `[BLOCKER]` veya `[MAJOR]` varsa:
          ```powershell
          gh pr review <PR_NO> --request-changes --body "<[BLOCKER]/[MAJOR] bulgular, dosya:satır ve kesin düzeltme>"
          ```
 
-3. **Sıradaki Görevi Belirle:**
-   - Güncel `docs/TASKBOARD.md`, `docs/handoff/` ve `gh pr list --state open` çıktılarından ilgili geliştiricinin (İmran: `T-001`..`T-023` -> `docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md`, Süleyman: `T-024`..`T-042` -> `docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md`) bağımlılıkları `Done` olmuş ve açık PR'ı bulunmayan **ilk `Todo` görevini** seç.
+3. **Sıradaki Görevi Belirle (Kişi Bazlı Faz Sıralaması — Küresel Faz Kilidi Yok):**
+   - `gh pr list --state open` çıktısındaki açık PR'lara ait `T-XXX` görev kimliklerini çıkar ve ilgili geliştirici için çevrimdışı doğrulayıcıyı çalıştır (naif "ilk açık `Todo`" taraması YAPMA; böylece Faz 1 bitmeden Faz 3'e atlama hatası oluşmaz ve Dev B kendi Faz 1'ini bitirince Dev A'yı beklemeden Faz 2'ye geçer!):
+     - **Dev A (İmran):** `python tools/validate_tasks.py --next A` *(açık PR'daki görevler varsa `--exclude T-XXX,...` ile ele)*
+     - **Dev B (Süleyman):** `python tools/validate_tasks.py --next B` *(açık PR'daki görevler varsa `--exclude T-XXX,...` ile ele)*
+   - Komut **`WAIT (...)`** dönerse sonraki faza atlama — bekleyen çapraz geliştirici bağımlılığını kullanıcıya raporla ve bekle. Önerilen `T-XXX` görevi varsa ilgili playbook'taki (`docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md` veya `docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md`) o `T-XXX` reçetesini seç.
 
 4. **Doğrudan `/swarm` İle Başlat:**
    - Seçilen `T-XXX` görevi için hemen [`.agents/skills/swarm-task-execution/SKILL.md`](../swarm-task-execution/SKILL.md) protokolünü devreye al (`default_swarm_model` -> `.agents/model-policy.json`).

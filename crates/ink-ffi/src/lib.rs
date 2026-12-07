@@ -7,6 +7,11 @@
 //! Both paths compile into a single `libink_ffi.a` (`InkCore.xcframework`) to avoid duplicate
 //! Rust standard library/allocator symbols on `iPadOS`.
 
+#[cfg(panic = "abort")]
+compile_error!(
+    "ink-ffi requires panic = \"unwind\" so extern \"C\" catch_unwind barriers work in release builds"
+);
+
 pub mod cold_path;
 pub mod hot_path;
 

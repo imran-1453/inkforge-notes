@@ -23,24 +23,29 @@ winget install --id GitHub.cli -e --source winget
 # Kurulum arayüzünde "Desktop development with C++" (C++ ile masaüstü geliştirme) iş yükünü işaretleyin!
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget
 
-# 3. Rustup (Rust derleyicisi, Cargo, Clippy, Rustfmt)
+# 3. Rustup (Rust 1.88+ MSRV derleyicisi, Cargo, Clippy, Rustfmt)
 winget install --id Rustlang.Rustup -e --source winget
+
+# 4. Python 3.11+ (çevrimdışı görev/bağımlılık doğrulayıcı `tools/validate_tasks.py` için ZORUNLU)
+winget install --id Python.Python.3.12 -e --source winget
 ```
 
 Kurulumdan sonra **yeni bir PowerShell penceresi açın** ve araç zincirini sabitleyin:
 
 ```powershell
-# Rust 1.82+ kararlı sürüm + zorunlu bileşenler
+# Rust 1.88+ MSRV kararlı sürüm + zorunlu bileşenler (Cargo.toml rust-version = "1.88")
 rustup default stable
+rustup update stable
 rustup component add rustfmt clippy
 
 # C başlık üreticisi (cbindgen) ve hızlı test koşucusu (opsiyonel ama önerilir)
 cargo install cbindgen --locked
 
-# Sürüm doğrulaması
+# Sürüm doğrulaması (rustc >= 1.88.0 ve python >= 3.11 olmalı!)
 rustc --version
 cargo --version
 clippy-driver --version
+python --version
 git --version
 gh --version
 ```
@@ -66,14 +71,15 @@ cd C:\dev\inkforge-notes
 
 ### 1.3 İlk Gün (Day-1) Duman Testi (Smoke Test)
 
-Klonladıktan hemen sonra aşağıdaki 4 komutun **sıfır hata ve sıfır uyarıyla** geçtiğini doğrulayın:
+Klonladıktan hemen sonra aşağıdaki komutların **sıfır hata ve sıfır uyarıyla** geçtiğini doğrulayın (her adımdan sonra `$LASTEXITCODE` kontrolüyle):
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo test --release -p ink-ffi
-cargo run -p ink-sandbox
+cargo fmt --all -- --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo clippy --locked --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo test --locked --workspace; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo test --locked --release -p ink-ffi; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+python tools/validate_tasks.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo run --locked -p ink-sandbox; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
 Beklenen çıktı: Tüm 11 crate'in birim testleri geçer ve `ink-sandbox` Day-1 duman testi `tessellated 2 vertices` mesajını basar.

@@ -32,7 +32,7 @@
   - Oynatma sırasında `CADisplayLink` (60/120 Hz) `SegmentedSeekBar`'ı ve `InkPoint.timeOffset` tabanlı vuruş ilerleme imlecini sürer; kullanıcı dalga formundan, yer imi işaretçisinden veya doğrudan herhangi bir el yazısı vuruşuna dokunarak ilgili saniyeye atlayabilir.
   - Opsiyonel hafif ses seviyelendirme (**WebRTC `GainController2` / AGC2**, yalnızca dijital kazanç + yumuşak sınırlayıcı; gereksiz AEC3/NS yığını bağlanmaz!).
   - `LiveActivityExtension`: `StopRecordingIntent` (`openAppWhenRun = false`), **`43200 s` (12 saat)** zaman aralığı kıskacı ve Pomodoro/Zamanlayıcı için donanım-zamanlı sıfır-CPU `SystemClock` (`Text(timerInterval:...)`).
-- **Bağımlılıklar:** `T-024` (`.lnote` `audio/<track_ulid>_000.opus` parça deposu), `T-025` (`StrokePoint.dt_micros: u32` kümülatif toplamı = `timeOffset` + `StrokeOpKind::Add.audio_offset_ms`), `T-036` (`AudioSessionArbiter` sesli oda dışlaması).
+- **Bağımlılıklar:** `T-024`, `T-025`, `T-027`. Temel 15-dk parça kayıt ve `StrokePoint.dt_micros` / `timeOffset` senkronu bağımsızdır; sesli oda karşılıklı dışlaması (`AudioSessionArbiter`) `T-036` entegrasyonunda sınanır.
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -248,7 +248,7 @@ sequenceDiagram
   1. **iPadOS Varsayılan Motor (`0 MB` gömülü ağırlık):** Apple `Speech.framework` — iOS 26+ uzun ders kayıtları için birincil **`SpeechAnalyzer` + `SpeechTranscriber`** + `AssetInventory` (`DictationTranscriber` yalnızca kısa dikte/arama için opsiyonel) ve iOS 17–25 cihazlar için klasik `SFSpeechRecognizer` **60 saniye sınırı aşan kesintisiz segment devir (*rollover*) motoru** (`16.000 Hz` mono yeniden örnekleme + `segmentConfirmedBase`). Tüm iOS 26+ sembolleri `if #available(iOS 26.0, *)` + SDK derleme korumasıyla sarılır (`macos-15` / Xcode 16 SDK'sında sıfır hata ile derlenir!).
   2. **Temiz `AsrBackend` Arayüzü (Gelecek Android `:asr` Süreci ve İsteğe Bağlı Çevrimdışı Pro Mod):** İndirilebilir/izole **Sherpa-ONNX** (VAD + konuşmacı ayrımı + noktalama + opsiyonel OpenFST ITN) arka ucunu tek sözleşmeyle tak-çıkar hale getirmek.
   3. **Birleşik Belge Modelli Sesli Not Stüdyosu:** Canlı dalga formu, konuşmacı etiketli senkronize transkript, **zaman damgalı Hızlı Not / Karalama Defteri (`Scratchpad`)**, yerel SwiftUI Markdown AI Özeti (sıfır `WebView`!) ve Ses / Markdown / PDF / `.lnote` dışa aktarımı.
-- **Bağımlılıklar:** `T-024`, `T-037` (15 dk segmentli ses yakalama), `T-040` (AI Akıllı Özet & İki Dilli Çeviri).
+- **Bağımlılıklar:** `T-037`. AI Akıllı Özet ve İki Dilli Çeviri kancaları `T-040` ile bağlanır.
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -401,19 +401,17 @@ public protocol AsrBackend: Sendable {
   3. **Saf Rust Geometrik Satır/Blok Segmenter & Hizalama Motoru (`crates/ink-ocr-prep/`):** %100 özgün temiz-oda geometrik düzen çözümleyici; `[-30°, +30°]` projeksiyon histogramı vadi kesimi, `created_at_ms` zamansal yazım sırası koruması, üst üste CJK/Hangul tek karakter birleştirme ve **dil-duyarlı diyakritik baş boşluğu** profilleri (**Türkçe `1.08f`**, Portekizce `1.07f`, Almanca/İspanyolca `1.05f`, İtalyanca `1.03f`, İngilizce `1.00f` — hem çapraz platform OCR hem de El Yazısı Güzelleştirme satır hizalama/düzenlilik motoru tarafından doğrudan kullanılır!).
   4. **Birleşik `~300pt` El Yazısı Güzelleştirme Paneli (`HandwritingBeautificationPopover.swift`):** [09_ui_ux_design_system.md](./09_ui_ux_design_system.md) Bölüm 4'teki ortak `~300pt` Liquid Glass popover kart kabuğunu (`Reset | El Yazısı Güzelleştirme | Bitti`, üst üste modal pencere yığmadan yerinde geçiş, tüm kontrollerde **`≥ 44×44pt`** dokunma alanı) kullanır; kartın üstünde **canlı etkileşimli önizleme (`BeautificationPreviewCanvas`)**, satır içi aktif/pasif anahtar (`isEnabled`), **düzenlilik / satır hizalama kuvveti kaydırıcısı (`neatnessStrength: 0.0..1.0` + 5 kademeli `Zayıf ↔ Standart ↔ Güçlü` çentik + `±` ince adım butonları)** ve `Dynamic Bold` (orijinal kalem kalınlık dinamiklerini koruma) anahtarı sunar. Uygulanan düzeltme yıkıcı değildir; `T-026` `UndoEngine` üzerinde tek adımda geri alınabilir vektör dönüşümü olarak kaydedilir.
   5. **Arka Plan `ocrDirty` Kuyruğu & SQLite `FTS5` İndeksleyici:** Değişen sayfalar (`drawing_revision` arttığında `ocr_dirty = 1`) düşük öncelikli arka plan iş parçacığında tanınıp `T-027` `meta.sqlite` içindeki `ocr_fts5` sanal tablosuna ve vuruş/kutu koordinat tablosuna yazılır.
-- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite` `ocr_fts5` tablosu & `LassoFilterMask`), `T-011` (`rstar` vuruş sınır kutuları).
+- **Bağımlılıklar:** `T-011`, `T-027`. (`rstar` vuruş sınır kutuları ile `meta.sqlite` `ocr_fts5` tablosu & `LassoFilterMask` üzerine kurulur.)
 
 ### (2) Kesin Dosya & Modül Haritası
-> **Workspace Notu:** `crates/ink-ocr-prep/` bağımsız bir crate olarak `Cargo.toml` workspace üyelerine eklenir ve `crates/ink-study/` tarafından `pub use ink_ocr_prep as ocr_prep;` şeklinde yeniden ihraç edilir (`TASKBOARD.md` `T-039` modül haritasıyla %100 uyumlu).
+> **Workspace & Sahiplik Notu (Çift Onay Sınırı):** Kök `Cargo.toml`, `Cargo.lock` ve `.github/CODEOWNERS` ortak altyapı dosyalarıdır (`feat/suleyman-T039` dalında doğrudan değiştirilmez!). Bu nedenle `T-039` için iki temiz yoldan biri seçilir: **(A — Tercih Edilen Sıfır-Bloker Yol)** saf Rust segmentasyon modülü doğrudan Dev B'ye münhasır **`crates/ink-study/src/ocr_prep/`** altında geliştirilir (`pub mod ocr_prep;`), veya **(B — Ayrı Crate Yolu)** önce izole çift onaylı **`contract/T039-ocr-prep-crate`** ön-PR'ı ile `crates/ink-ocr-prep/` kök `Cargo.toml` + `Cargo.lock` + `.github/CODEOWNERS` içine eklenir ve `crates/ink-study/` tarafından `pub use ink_ocr_prep as ocr_prep;` ile yeniden ihraç edilir.
 ```text
-crates/ink-ocr-prep/              # T-039 başlangıcında root Cargo.toml workspace'ine eklenir (saf Rust, 0 harici ağırlık)
-├── Cargo.toml                    # serde, smallvec
-└── src/
-    ├── lib.rs                    # segment_handwriting_lines(strokes, lang_code) & compute_beautification_offsets(...)
-    ├── profiles.rs               # 12+ dil profili JSON/statik tablo (tr-TR: 1.08f, en-US: 1.00f, CJK, RTL/Arabic)
-    ├── histogram.rs              # Yatay/dikey projeksiyon histogramı, near-zero vadi kesimi, bant atama
-    ├── skew.rs                   # [-30°, +30°] açı taraması, %78 nokta dağılım doğrulaması, temporal guard
-    └── merge.rs                  # DFS komşu satır birleştirme, küçük noktalama/aksan absorbe, stacked CJK merge
+crates/ink-study/src/ocr_prep/    # (veya çift onaylı contract/T039-ocr-prep-crate ön-PR'ı sonrası crates/ink-ocr-prep/)
+├── mod.rs (veya lib.rs)          # segment_handwriting_lines(strokes, lang_code) & compute_beautification_offsets(...)
+├── profiles.rs                   # 12+ dil profili JSON/statik tablo (tr-TR: 1.08f, en-US: 1.00f, CJK, RTL/Arabic)
+├── histogram.rs                  # Yatay/dikey projeksiyon histogramı, near-zero vadi kesimi, bant atama
+├── skew.rs                       # [-30°, +30°] açı taraması, %78 nokta dağılım doğrulaması, temporal guard
+└── merge.rs                      # DFS komşu satır birleştirme, küçük noktalama/aksan absorbe, stacked CJK merge
 
 crates/ink-storage/src/
 └── ocr_index.rs                  # ocr_dirty kuyruk sorguları, ocr_fts5 upsert, FTS5 MATCH + snippet + bounds arama
@@ -561,7 +559,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts5 USING fts5(
   - İkili dosya içine sabit kodlanan kırılgan gizli istem dizeleri yerine **sürümlemeli konfigürasyon istem kayıt defteri (`ai_prompt_registry.json`)** kullanılır.
   - Kement seçiminde 12 öğeli kalabalık yatay kaydırma şeridi yerine Apple-native **5 Birincil Aksiyon (`Color`, `Duplicate`, `Delete`, `Cut/Copy`, `AI / Convert to Text`) + `•••`** düzeni kullanılır; **`AI / Convert to Text`** seçildiğinde `AIPenCoordinator` seçili `LassoFilterMask` nesnelerini (`Handwriting`, `Images`, `TextBoxes` + alt PDF bölgesi) değerlendirip `Explain`, `Summarize`, `Quiz`, `Convert to Text`, `Solve Math`, `Generate Sticker` ve `Beautify Handwriting` eylemlerini `≥ 44×44pt` dokunma hedefleriyle sunar.
   - Canlı satır içi ve blok LaTeX/KaTeX formül oluşturma doğrudan yerel Liquid Glass sohbet balonlarına eklenir; ~400 satırlık yalın `URLSession` SSE istemcisiyle sıfır ağır 3. parti SDK şişmesi korunur.
-- **Bağımlılıklar:** `T-031` (inline KaTeX/LaTeX oluşturucu), `T-039` (`Convert to Text` OCR & Güzelleştirme köprüsü), `T-041` (`Solve Math` CAS köprüsü).
+- **Bağımlılıklar:** `T-031`, `T-039`, `T-041`. (Satır içi KaTeX/LaTeX oluşturucu, `Convert to Text` OCR & Güzelleştirme köprüsü ve `Solve Math` CAS çekirdeği üzerine kurulur.)
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text
@@ -739,23 +737,21 @@ public enum AiPenCommand: String, CaseIterable, Sendable {
   2. **İsteğe Bağlı İndirilebilir İleri CAS Paketi (On-Demand SymPy/WASM Pack — Temel Pakette `0 B`!):**
      - İleri sembolik integraller, diferansiyel denklemler, matris özdeğerleri ve 52 kurallı adım-adım sadeleştirme ağacı isteyen STEM kullanıcıları Ayarlar'dan tek tıkla **WASM tabanlı SymPy/Pyodide** (veya izole arka plan) paketini indirir.
      - **Önleyici Zaman Aşımı Koruması (*Preemptive Timeout Watchdog*):** İleri CAS çağrıları sıkı izin listeli (*allowlist*) 6 fonksiyonla sınırlandırılır ve **`5.0 s`** (`DEFAULT_CAS_TIMEOUT_MS = 5_000`) dolduğunda WASM epoch kesmesi (veya CPython `BaseException` `CalculationTimeout` enjeksiyonu) ile kilitlenen integraller anında kesilir.
-- **Bağımlılıklar:** `T-031` (KaTeX blok bileşeni), `T-039` (el yazısı formül OCR), `T-040` (`AI Pen -> Solve Math`).
+- **Bağımlılıklar:** `T-031`. Metin/LaTeX tabanlı CAS çekirdeği OCR veya AI gerektirmez; `AI Pen -> Solve Math` bağlantısı `T-040` kapsamındadır (`T-040` ↔ `T-041` döngüsü yoktur).
 
 ### (2) Kesin Dosya & Modül Haritası
-> **Workspace Notu:** `crates/ink-math-cas/` bağımsız bir crate olarak `Cargo.toml` workspace üyelerine eklenir ve `crates/ink-study/` tarafından `pub use ink_math_cas as math_cas;` şeklinde yeniden ihraç edilir (`TASKBOARD.md` `T-041` modül haritasıyla %100 uyumlu).
+> **Workspace & Sahiplik Notu (Çift Onay Sınırı):** Kök `Cargo.toml`, `Cargo.lock` ve `.github/CODEOWNERS` ortak altyapı dosyalarıdır (`feat/suleyman-T041` dalında doğrudan değiştirilmez!). Bu nedenle `T-041` için iki temiz yoldan biri seçilir: **(A — Tercih Edilen Sıfır-Bloker Yol)** saf Rust CAS modülü doğrudan Dev B'ye münhasır **`crates/ink-study/src/math_cas/`** altında geliştirilir (`pub mod math_cas;`), veya **(B — Ayrı Crate Yolu)** önce izole çift onaylı **`contract/T041-math-cas-crate`** ön-PR'ı ile `crates/ink-math-cas/` kök `Cargo.toml` + `Cargo.lock` + `.github/CODEOWNERS` içine eklenir ve `crates/ink-study/` tarafından `pub use ink_math_cas as math_cas;` ile yeniden ihraç edilir.
 ```text
-crates/ink-math-cas/              # T-041 başlangıcında root Cargo.toml workspace'ine eklenir
-├── Cargo.toml                    # num-rational, num-bigint, serde
-└── src/
-    ├── lib.rs                    # CasEngine::evaluate_latex(latex, opts) -> CasResponse (UniFFI export)
-    ├── latex_norm.rs             # Katı süslü parantez normalleştirici (\frac12, \sqrt5x, \mleft/\mright)
-    ├── parser.rs                 # Recursive-descent Pratt parser -> Expr AST
-    ├── ast.rs                    # Expr (Rational, Float, Var, Const, Add, Mul, Pow, Func, Eq)
-    ├── simplify.rs               # Deterministik cebirsel sadeleştirme + adım-adım iz (StepTrace)
-    ├── differentiate.rs          # Sembolik türev (çarpım, bölüm, zincir, trig, exp/ln kuralları)
-    ├── solver.rs                 # Doğrusal, Karesel (Δ), Kübik çözücü + real-domain extraneous root filter
-    ├── recurring.rs              # Rasyonel -> devirli ondalık biçimlendirici (MAX_RECURRING_DIGITS = 9)
-    └── units.rs                  # Fizik/mühendislik birim dönüşümü & sabit kataloğu
+crates/ink-study/src/math_cas/    # (veya çift onaylı contract/T041-math-cas-crate ön-PR'ı sonrası crates/ink-math-cas/)
+├── mod.rs (veya lib.rs)          # CasEngine::evaluate_latex(latex, opts) -> CasResponse (UniFFI export)
+├── latex_norm.rs                 # Katı süslü parantez normalleştirici (\frac12, \sqrt5x, \mleft/\mright)
+├── parser.rs                     # Recursive-descent Pratt parser -> Expr AST
+├── ast.rs                        # Expr (Rational, Float, Var, Const, Add, Mul, Pow, Func, Eq)
+├── simplify.rs                   # Deterministik cebirsel sadeleştirme + adım-adım iz (StepTrace)
+├── differentiate.rs              # Sembolik türev (çarpım, bölüm, zincir, trig, exp/ln kuralları)
+├── solver.rs                     # Doğrusal, Karesel (Δ), Kübik çözücü + real-domain extraneous root filter
+├── recurring.rs                  # Rasyonel -> devirli ondalık biçimlendirici (MAX_RECURRING_DIGITS = 9)
+└── units.rs                      # Fizik/mühendislik birim dönüşümü & sabit kataloğu
 
 apple/InkForgeApp/Study/MathCAS/
 ├── MathCasCoordinator.swift      # Tier A: Rust ink-math-cas (<1ms) -> yetmezse Tier B: On-Demand WASM CAS
@@ -867,7 +863,7 @@ pub struct CasResponse {
   4. **Yüzen Pomodoro / Kronometre Hapı (`StudyClockPillView`) & Oturum Günlüğü ([09_ui_ux_design_system.md](./09_ui_ux_design_system.md) §6):** Yarı saydam Liquid Glass sürüklenebilir kompakt hap (`~48–52pt`, `tabular-nums`, tüm dokunma hedefleri **`≥ 44×44pt`**); tuval kenarlarına yapışırken Yüzer/Sabit Kalem Kutusu (`CustomPenCase`) veya `T-037` Yüzen Ses Kapsülü ile **çakışmayacak** şekilde güvenli kenar yuvasına yerleşir, dokunulduğunda tam ekran modal açmadan **yerinde genişleyerek (`expand-on-tap`)** `25/5/15` ön ayarlarını ve `Timer`/`Stopwatch` kontrollerini sunar; monotonik `ContinuousClock`/`SystemClock` (sıfır sapma), `T-037` `ClockLiveActivity` ve `meta.sqlite` haftalık çalışma istatistikleriyle tam entegredir.
   5. **Çapraz Belge & Bölge Köprüleri (`pageID + relativeRect`) + `LinkBreadcrumb` Geri Dönüş Yığını + Backlinks:** Sayfa sırası değişse bile asla kırılmayan UUID tabanlı iç köprüler, Dev A (`İmran`)'ın `PageIndicator` HUD bileşeni tarafından doğrudan tüketilen 20 derinlikli **`LinkBreadcrumb`** geri dönüş durumu (`↩ Geri Dön`), otomatik `Backlinks` (*Bu sayfaya bağlantı veren notlar*) ve dış URL güvenlik onayı.
   6. **Dijital Planlayıcı Şablonları & Semantik `#Etiket` / Filtreleme Sistemi:** Pazartesi/Pazar varyantlı hiper-bağlantılı planlayıcı desteği + klasörden bağımsız çoklu `#etiket` (`#vize`, `#anatomi`, `#tekrar`) sistemi.
-- **Bağımlılıklar:** `T-024`, `T-027` (`meta.sqlite`), `T-028` (prosedürel şablonlar), `T-032` (köprü korumalı PDF dışa aktarım), `T-037` (`ClockLiveActivity` & yüzen katman koordinasyonu), `T-038` (ses/STT), `T-040` (Feynman AI değerlendirici).
+- **Bağımlılıklar:** `T-008`, `T-027`, `T-028`, `T-032`, `T-037`, `T-038`, `T-040`. (Maskeleme Bandı çalışma anahtarı, `meta.sqlite`, prosedürel şablonlar, köprü korumalı PDF dışa aktarım, `ClockLiveActivity` & yüzen katman koordinasyonu, ses/STT ve Feynman AI değerlendirici üzerine kurulur.)
 
 ### (2) Kesin Dosya & Modül Haritası
 ```text

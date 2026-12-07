@@ -64,7 +64,7 @@ crates/ink-ffi/
     ├── lib.rs                  # Modül dışa aktarımları (hot_path + cold_path)
     ├── hot_path.rs             # Opaque InkEngine + 240 Hz extern "C" giriş noktaları
     ├── cold_path.rs            # Arka plan UniFFI belge/sync sözleşmeleri (hot path yasak!)
-    ├── guard.rs                # catch_unwind, null/-1 sentinel & magic doğrulama
+    ├── guard.rs                # catch_unwind, null/-1 sentinel, hizalama & kapasite doğrulama
     ├── packing.rs              # Bit-paketli (offset << 32) | count yardımcıları
     └── android_jni.rs          # #[cfg(target_os = "android")] @CriticalNative JNI köprüsü
 scripts/
@@ -219,7 +219,7 @@ const _: () = assert!(core::mem::align_of::<EraserSplitDescriptorC>() == 8);
 #### B. Kesin `extern "C"` Fonksiyon İmzaları (`crates/ink-ffi/src/hot_path.rs` — [`docs/CONTRACTS.md`](../CONTRACTS.md) §3 ile Birebir Eşli)
 
 ```rust
-/// Opaque motor tutamacı (Magic header 0x494E4B46 "INKF" ile sarılı; Swift'te OpaquePointer).
+/// Opaque motor tutamacı (Swift tarafında tekil RAII sahiplikli OpaquePointer; deinit içinde bir kez yok edilip nil yapılır).
 pub struct InkEngine;
 
 #[no_mangle]
@@ -420,16 +420,16 @@ include = [
 
 ### 4. Adım Adım Algoritma, Sabitler & Uç Durumlar
 
-1. **Sihirli Sayı + Sentinel Koruması (`guard.rs`):**
-   - `InkEngineBox` dahili sarmalayıcı yapısı ilk 8 baytında `MAGIC: u64 = 0x494E_4B46_5631_0001` (`"INKFV1\0\1"`) taşır.
-   - Her FFI girişinde `ptr.is_null() || (ptr as usize) == usize::MAX` kontrolü yapılır (`Freenotes` `ptr == 0 || ptr == -1` dersi).
-   - `ink_engine_destroy` bellek serbest bırakmadan hemen önce `magic = 0xDEAD_DEAD_DEAD_DEAD` yazar; olası *double-free* veya *use-after-free* çağrısı `InkFfiStatus::InvalidHandle (-3)` ile yakalanır.
+1. **Tekil Sahiplik (RAII) + İşaretçi/Hizalama/Kapasite Koruması (`guard.rs`):**
+   - `InkEngine` ham C-ABI tutamacı **tekil sahiplik (unique ownership)** sözleşmesine tabidir: Swift tarafındaki `InkEngineHandle` sarmalayıcısı `OpaquePointer?` tutar, `deinit` veya `close()` içinde `ink_engine_destroy(ptr)` çağrısını **tam bir kez** yapıp tutamacı anında `nil` yapar (serbest bırakılmış bellek üzerinde *magic* okumak C/Rust'ta tanımsız davranış — UAF — olduğu için asla yapılmaz).
+   - Her FFI girişinde `ptr.is_null()`, sentinel `(ptr as usize) == usize::MAX` (*Freenotes `ptr == 0 || ptr == -1` dersi*), `ptr.is_aligned()` ve `cap * size_of::<T>() <= isize::MAX` doğrulaması yapılır; `NULL` çağrıları paniksiz `InkFfiStatus::NullPointer (-1)` (hizasız/sentinel tutamaçlar `InkFfiStatus::InvalidHandle (-3)`) döner.
+   - `ink_engine_destroy(NULL)` güvenli no-op'tur; Swift sarmalayıcısı `nil` sıfırlaması sonrası ikinci çağrıyı UAF üretmeden güvenle reddeder.
 2. **Bit-Paketleme Sözleşmesi (`packing.rs`):**
    - `#[inline(always)] pub fn pack_delta(offset: u32, count: u32) -> u64 { ((offset as u64) << 32) | (count as u64) }`
    - Swift tarafında: `let offset = Int(packed >> 32)`, `let count = Int(packed & 0xFFFF_FFFF)`.
-   - `packed == u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) hata veya tampon yetersizliği (`BufferTooSmall`) işaretidir; bu durumda Swift `MTLBuffer` kapasitesini `2×` büyütüp çağrıyı tekrarlar.
+   - `packed == u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) genel hata göstergesidir (kesin neden her zaman `ink_get_last_error(eng)` içine kaydedilir). Swift **yalnızca** `ink_get_last_error(eng) == InkFfiStatus.BufferTooSmall` olduğunda `MTLBuffer` kapasitesini `2×` büyütüp çağrıyı tekrarlar; `StrokeNotActive`, `NullPointer`, `InvalidArgument`, `InvalidHandle` veya `InternalPanic` durumlarında tampon büyütme/yeniden deneme **ASLA** yapılmaz.
 3. **Panik Bariyeri & Release `panic = "unwind"` Güvenliği:**
-   - Hem Debug/Test hem de Release profillerinde (`[profile.release]` `panic = "unwind"`) her `extern "C"` fonksiyonu `std::panic::catch_unwind(AssertUnwindSafe(|| ...))` ile sarılarak Rust paniğinin C/Swift yığınına sıçraması (Undefined Behavior) ve öğrencinin kaydedilmemiş notunu `SIGABRT` ile kaybetmesi önlenir (`InkFfiStatus::InternalPanic = -99` / `u64::MAX`, ayrıca `UniFFI` soğuk-yol panik çevirisi de release'de aktif kalır; `cargo test --release -p ink-ffi` ile CI'da kilitlenir).
+   - Hem Debug/Test hem de Release profillerinde (`[profile.release]` `panic = "unwind"` + `crates/ink-ffi/src/lib.rs` içinde `#[cfg(panic = "abort")] compile_error!(...)` derleme koruması) her `extern "C"` fonksiyonu `std::panic::catch_unwind(AssertUnwindSafe(|| ...))` ile sarılarak Rust paniğinin C/Swift yığınına sıçraması (Undefined Behavior) ve öğrencinin kaydedilmemiş notunu `SIGABRT` ile kaybetmesi önlenir (`InkFfiStatus::InternalPanic = -99` / `u64::MAX` + `last_error = InternalPanic`; ayrıca `UniFFI` soğuk-yol panik çevirisi de release'de aktif kalır; `cargo test --release -p ink-ffi` ile CI'da kilitlenir).
    - Ek savunma derinliği olarak tüm sıcak-yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` zorunludur.
 4. **`.xcframework` Paketleme Betiği (`scripts/build_xcframework.sh`):**
    - Adım 1: `cargo build --release --target aarch64-apple-ios -p ink-ffi`
@@ -445,7 +445,7 @@ include = [
 
 - **Windows Birim Testleri (`cargo test -p ink-ffi`):**
   1. `test_struct_abi_sizes_and_alignments`: `RawTouchSample == 48 B (align 8)`, `InkVertex == 56 B`, `InkRibbonVertex == 24 B`, `StampInstance == 32 B`, `StrokePatchHeader == 48 B (align 8)`, `BrushConfigC == 48 B`, tüm alan ofsetleri `offset_of!` ile kilitlenir.
-  2. `test_null_and_sentinel_pointers_never_crash`: `null()`, `-1isize as *mut _`, çift `destroy` çağrılarının hepsi panik olmadan negatif `InkFfiStatus` döner.
+  2. `test_null_and_sentinel_pointers_never_crash`: `null()`, `-1isize as *mut _`, hizasız işaretçiler ve `ink_engine_destroy(null())` çağrılarının hepsi UAF/panik olmadan beklenen `NullPointer` / `InvalidHandle` hata kodunu döner (çift serbest bırakma güvenliği, serbest bırakılmış ham işaretçiyi okumadan Swift tekil RAII sarmalayıcısının `destroy` sonrası `nil` sıfırlamasıyla doğrulanır).
   3. `test_buffer_too_small_returns_sentinel_and_recovers`: `out_cap = 2` verildiğinde `u64::MAX` ve `ink_get_last_error(eng) == InkFfiStatus::BufferTooSmall` döner; dahili motor durumu bozulmadan büyük tamponla tekrar çağrıldığında tüm köşeler eksiksiz yazılır.
   4. `test_bit_packing_roundtrip`: `pack_delta(offset, count)` uç değerlerde (`0`, `u32::MAX - 1`) kayıpsız çözülür.
   5. `test_ffi_latency_benchmark` (`criterion`): 100.000 boş + 4-örnekli `ink_push_samples` + `ink_tessellate_ribbon_into` çağrısında FFI sınır ek yükü `< 5 ns`, 4-örnek işleme + tampon yazımı medyan `< 60 µs`.
@@ -563,9 +563,10 @@ public final class FrameSynchronizer {
    3. `let dstPtr = vertexRing.activeRawPointer()` (`UnsafeMutablePointer<InkRibbonVertex>` veya `UnsafeMutablePointer<InkVertex>`).
    4. `let pushStatus = ink_push_samples(engine, samplesPtr, count)`
    5. `var packed = ink_tessellate_ribbon_into(engine, dstPtr, vertexRing.capacityPerSlot, &patch)` *(veya tam 56 B yol için `ink_tessellate_into`)*
-   6. Eğer `packed == UInt64.max && ink_get_last_error(engine) == InkFfiStatus.BufferTooSmall`:
-      - `try vertexRing.growActiveSlot(minimumCapacity: vertexRing.capacityPerSlot * 2)`
-      - Çağrıyı yeni `activeRawPointer()` ile 1 kez tekrarla (en fazla `maxCapacity = 524_288` köşe = 12 MiB tavan).
+   6. Eğer `packed == UInt64.max`:
+      - `let err = ink_get_last_error(engine)` ile kesin nedeni oku.
+      - **Yalnızca** `err == InkFfiStatus.BufferTooSmall` ise `try vertexRing.growActiveSlot(minimumCapacity: vertexRing.capacityPerSlot * 2)` yap ve çağrıyı yeni `activeRawPointer()` ile 1 kez tekrarla (en fazla `maxCapacity = 524_288` köşe = 12 MiB tavan).
+      - Diğer tüm hata kodlarında (`StrokeNotActive`, `NullPointer`, `InvalidArgument`, `InvalidHandle`, `InternalPanic`) tampon büyütme/tekrar deneme yapma; hatayı loglayıp kareyi güvenle düşür.
    7. `let startIdx = Int(packed >> 32); let vCount = Int(packed & 0xFFFF_FFFF)`
    8. `encoder.setVertexBuffer(vertexRing.activeBuffer, offset: startIdx * MemoryLayout<InkRibbonVertex>.stride, index: 0)`
    9. `encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: vCount)`
@@ -665,34 +666,43 @@ struct StrokeStyleUniforms {
 
 // crates/ink-contracts::InkRibbonVertex ile bit-birebir (24 B, align 4)
 struct InkRibbonVertex {
-    float2 pos;
-    uint   rgbaPacked;
-    float  edgeDist;
-    float  arcLength;
-    uint   flags;
+    packed_float2 pos;        // +0x00 (8 B)
+    uint          rgbaPacked; // +0x08 (4 B)
+    float         edgeDist;   // +0x0C (4 B)
+    float         arcLength;  // +0x10 (4 B)
+    uint          flags;      // +0x14 (4 B)
 };
 
 // crates/ink-contracts::InkVertex ile bit-birebir (56 B, align 4 — tam özellikli yol)
+// KRİTİK: Metal'de normal `float4` 16-bayt hizalıdır (offsetof(color) == 32, sizeof == 64 -> Rust 56 B ile kayar!).
+// `packed_float2` ve `packed_float4` 4-bayt hizalama zorlayarak offsetof(color) == 24 ve sizeof == 56 sabitler.
 struct InkVertex {
-    float2 pos;
-    float2 normal;
-    float2 uv;
-    float4 color;
-    float  width;
-    float  arcLength;
-    float  edgeAA;
-    uint   brushFlags;
+    packed_float2 pos;        // +0x00 (8 B)
+    packed_float2 normal;     // +0x08 (8 B)
+    packed_float2 uv;         // +0x10 (8 B)
+    packed_float4 color;      // +0x18 (16 B) — ofset 24!
+    float         width;      // +0x28 (4 B)
+    float         arcLength;  // +0x2C (4 B)
+    float         edgeAA;     // +0x30 (4 B)
+    uint          brushFlags; // +0x34 (4 B)
 };
 
 // crates/ink-contracts::StampInstance ile bit-birebir (32 B, align 4)
 struct StampInstance {
-    float2 center;
-    float2 size;              // (yarıçap_x, yarıçap_y)
-    float  rotationRad;
-    float  opacity;
-    uint   rgbaPacked;
-    uint   textureSlotAndSeed; // alt 16 bit: slot ID (bit15=multicolor FP16), üst 16 bit: LCG seed
+    packed_float2 center;             // +0x00 (8 B)
+    packed_float2 size;               // +0x08 (8 B — yarıçap_x, yarıçap_y)
+    float         rotationRad;        // +0x10 (4 B)
+    float         opacity;            // +0x14 (4 B)
+    uint          rgbaPacked;         // +0x18 (4 B)
+    uint          textureSlotAndSeed; // +0x1C (4 B — alt 16 bit: slot ID, bit15=multicolor FP16; üst 16 bit: LCG seed)
 };
+
+// Derleme zamanı Metal 3 ABI yerleşim kilitleri (Rust crates/ink-contracts ile bit-birebir)
+static_assert(sizeof(InkRibbonVertex) == 24, "InkRibbonVertex must be 24 bytes");
+static_assert(sizeof(InkVertex) == 56, "InkVertex must be 56 bytes");
+static_assert(offsetof(InkVertex, color) == 24, "InkVertex::color must be at byte offset 24");
+static_assert(offsetof(InkVertex, brushFlags) == 52, "InkVertex::brushFlags must be at byte offset 52");
+static_assert(sizeof(StampInstance) == 32, "StampInstance must be 32 bytes");
 
 static inline half4 unpackPremulRGBA8(uint packed) {
     return half4(
@@ -720,7 +730,7 @@ vertex RibbonOut vertex_stroke_ribbon(
 {
     InkRibbonVertex v = verts[vid];
     RibbonOut out;
-    out.position  = uniforms.viewProjection * float4(v.pos, 0.0, 1.0);
+    out.position  = uniforms.viewProjection * float4(float2(v.pos), 0.0, 1.0);
     out.color     = unpackPremulRGBA8(v.rgbaPacked);
     out.edgeDist  = v.edgeDist;
     out.arcLength = v.arcLength;
@@ -734,8 +744,8 @@ vertex RibbonOut vertex_stroke_full(
 {
     InkVertex v = verts[vid];
     RibbonOut out;
-    out.position  = uniforms.viewProjection * float4(v.pos, 0.0, 1.0);
-    out.color     = half4(v.color);
+    out.position  = uniforms.viewProjection * float4(float2(v.pos), 0.0, 1.0);
+    out.color     = half4(float4(v.color));
     out.edgeDist  = v.edgeAA;
     out.arcLength = v.arcLength;
     return out;
@@ -782,8 +792,9 @@ vertex PointStampOut vertex_point_stamp(
 {
     StampInstance s = stamps[vid];
     PointStampOut out;
-    out.position    = uniforms.viewProjection * float4(s.center, 0.0, 1.0);
-    float diameter  = 2.0 * max(s.size.x, s.size.y);
+    out.position    = uniforms.viewProjection * float4(float2(s.center), 0.0, 1.0);
+    float2 stampSize = float2(s.size);
+    float diameter  = 2.0 * max(stampSize.x, stampSize.y);
     out.pointSize   = clamp(diameter * uniforms.zoomScale, 1.0, 511.0);
     out.color       = unpackPremulRGBA8(s.rgbaPacked);
     out.rotationRad = s.rotationRad;
@@ -850,14 +861,14 @@ vertex InstancedStampOut vertex_instanced_stamp(
         float2(-1.0,  1.0), float2( 1.0,  1.0)
     };
     StampInstance s = stamps[iid];
-    float2 local = kUnitQuad[vid] * s.size; // size = (yarıçap_x, yarıçap_y)
+    float2 local = kUnitQuad[vid] * float2(s.size); // size = (yarıçap_x, yarıçap_y)
     float sn = fast::sin(s.rotationRad);
     float cs = fast::cos(s.rotationRad);
     float2 rotated = float2(local.x * cs - local.y * sn,
                             local.x * sn + local.y * cs);
 
     InstancedStampOut out;
-    out.position    = uniforms.viewProjection * float4(s.center + rotated, 0.0, 1.0);
+    out.position    = uniforms.viewProjection * float4(float2(s.center) + rotated, 0.0, 1.0);
     out.uv          = kUnitQuad[vid] * 0.5 + float2(0.5);
     out.color       = unpackPremulRGBA8(s.rgbaPacked);
     out.opacity     = half(s.opacity);
@@ -979,6 +990,7 @@ fragment half4 fragment_ephemeral_overlay(
   2. `testDualCompositorNullActiveFastPath`: `texActiveStroke = nil` bağlandığında `fragment_dual_compositor` bit-birebir `texBase` döner.
   3. `testLargeStampExceeding511PxUsesInstancedQuad`: `sizePt = 120, zoomScale = 6.0` (`720 px > 511 px`) durumunda tam `720×720 px` kesilmemiş damga üretilir.
   4. `testRibbonFwidthAAZeroJaggies`: 45° eğik ince (`1.5 pt`) şeritte kenar pikselleri pürüzsüz alfa gradyanı içerir (`0 < a < 1`).
+  5. `testInkVertexConsecutiveTwoVertexStrideParity`: Rust tarafından 56 baytlık adımla `.storageModeShared` `MTLBuffer`'a yazılan art arda iki `InkVertex` (`verts[0]` ve `verts[1]`, farklı `pos`/`color`/`edgeAA`/`brushFlags` ile) Metal shader'da `packed_float2`/`packed_float4` üzerinden okunduğunda her iki köşenin `color` (ofset `24`) ve `brushFlags` (ofset `52`) değerlerinin bit-birebir eşleştiğini ve MSL `static_assert(sizeof(InkVertex) == 56 && offsetof(InkVertex, color) == 24)` derlemesinin geçtiğini doğrular.
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** `fragment_dual_compositor` içinde `is_null_texture` kontrolünü atlayıp boş bir 2732×2048 şeffaf doku bağlama — gereksiz bellek bant genişliği ve 20 MB VRAM israfıdır.

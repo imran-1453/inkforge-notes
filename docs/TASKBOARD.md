@@ -1,8 +1,8 @@
 # InkForge Notes — Ana Görev Tahtası (`TASKBOARD.md`)
 
-> **Kanonik Görev Numaralandırması:** `T-001` .. `T-042` (**42 görev**)  
-> **3-Fazlı Teslimat Bölümü:** **Faz 1 Çekirdek MVP (Hf 1–8, `< 25 MB`):** `23` görev • **Faz 2 Pro Tablet v1.0 (Hf 9–18, `< 45 MB`):** `12` görev • **Faz 3 Ekosistem v2.0 (Hf 19–30, On-Demand):** `7` görev (**Toplam = `42` görev**)  
-> **Sahiplik Bölümü:** **Dev A (İmran / `@imran`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Dev B (Süleyman / `@suleyman`):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)  
+> **Kanonik Görev Numaralandırması:** `T-001` .. `T-042` (**42 görev**)
+> **3-Fazlı Teslimat Bölümü:** **Faz 1 Çekirdek MVP (Hf 1–8, `< 25 MB`):** `23` görev • **Faz 2 Pro Tablet v1.0 (Hf 9–18, `< 45 MB`):** `12` görev • **Faz 3 Ekosistem v2.0 (Hf 19–30, On-Demand):** `7` görev (**Toplam = `42` görev**)
+> **Sahiplik Bölümü:** **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Dev B (Süleyman / `@suleyman` *(yer tutucu — kesin GitHub kullanıcı adı teyit edilince güncellenir)*):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)
 > **Sıfır-Çakışma Durum Modeli (`P-01` & `P-02`):** Bu dosyadaki Git-izli durum yalnızca **2 kesin değere** sahiptir: **`Todo`** ve **`Done`**. `handoff-releaser` (model: `.agents/model-policy.json`) görev PR'ının içinde yalnızca kendi `T-XXX` satırını `Done` yapar (böylece `main`'e yalnızca PR squash-merge edildiğinde `Done` olarak girer) ve yeni [`docs/handoff/T-XXX.md`](./handoff/README.md) dosyasını oluşturur. Canlı `In Progress` (Draft PR) ve `In Review` (Ready PR) durumunun tek kaynağı **`gh pr list --state open`** çıktısıdır.
 
 ---
@@ -24,8 +24,8 @@
 
 | Geliştirici | Görev Aralığı | Toplam Görev | Playbook & Rehber |
 |---|---|---:|---|
-| **Dev A (İmran / `@imran`)** | `T-001`..`T-023` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
-| **Dev B (Süleyman / `@suleyman`)** | `T-024`..`T-042` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
+| **Dev A (İmran / `@imran-1453`)** | `T-001`..`T-023` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
+| **Dev B (Süleyman / `@suleyman` *(yer tutucu)*)** | `T-024`..`T-042` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
 | **Ortak Altyapı, Tasarım Sistemi & CI/CD** | `T-001`..`T-042` | `42` | [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`CI_AND_WINDOWS_TO_IPAD_GUIDE.md`](./playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) • [`docs/handoff/`](./handoff/README.md) |
 
 ---
@@ -58,7 +58,7 @@
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-013` | **Faz 1** | Sıfır-Kopya `extern "C"` C-ABI Tam Uygulama, `cbindgen` & `InkCore.xcframework` Paketleme | S4 | `T-006`, `T-011` | `crates/ink-ffi/src/hot_path.rs`, `scripts/` | Tüm sıcak-yol C-ABI (`catch_unwind`), R*-Tree hidrasyon & split drain, `macos-15` `.xcframework`, 16 KB Android hazırlığı | `Todo` | — |
+| `T-013` | **Faz 1** | Sıfır-Kopya `extern "C"` C-ABI Tam Uygulama, `cbindgen` & `InkCore.xcframework` Paketleme | S4 | `T-006`, `T-007`, `T-011` | `crates/ink-ffi/src/hot_path.rs`, `scripts/` | Tüm sıcak-yol C-ABI (`ink_stroke_begin`/`end` + `StrokeNotActive` + `catch_unwind`), R*-Tree hidrasyon & split drain, `macos-15` `.xcframework`, 16 KB Android hazırlığı | `Todo` | — |
 | `T-014` | **Faz 1** | Apple Silicon Üçlü Tamponlu `.storageModeShared` `MTLBuffer` Halkası | S4 | `T-013` | `apple/InkForgeApp/Metal/` | `DispatchSemaphore(value: 3)`, sıfır `memcpy` Rust doğrudan yazımı, `< 5 ns` FFI profili | `Todo` | — |
 | `T-015` | **Faz 1** | Metal 3 Shader Paketi (Şerit AA, Instanced Damga `half4`, Çift-Doku Porter-Duff, Lazer) | S4 | `T-014` | `apple/InkForgeApp/Metal/` | `fwidth` AA şerit, `[[instance_id]]` `half4`, `texBase+texActiveStroke` (0 alfa yığılması + `is_null_texture`) | `Todo` | — |
 | `T-016` | **Faz 2** | 0-CPU OKLab / HSV Akıllı Gece Modu Shader'ı & Prosedürel Kağıt Shader'ı | S4 | `T-015` | `apple/InkForgeApp/Metal/` | Ton-koruyucu OKLab ters çevirme (`isBitmapAllBlack` koruması) + keskin GPU prosedürel ızgara/çizgi/porte | `Todo` | — |
@@ -69,11 +69,11 @@
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-019` | **Faz 1** | Doğrudan `UIResponder` `InkTouchView` & `UIUpdateLink` 1-Kare Düşük Gecikme Hattı | S5 | `T-014` | `apple/InkForgeApp/Input/` | 240 Hz `coalesced` + geçici `predicted` + `estimationUpdateIndex`, iOS 17 `CADisplayLink` yedeği, `<= 8.33 ms` | `Todo` | — |
+| `T-019` | **Faz 1** | Doğrudan `UIResponder` `InkTouchView` & `UIUpdateLink` 1-Kare Düşük Gecikme Hattı | S5 | `T-014`, `T-017` | `apple/InkForgeApp/Input/` | 240 Hz `coalesced` + geçici `predicted` + `estimationUpdateIndex`, iOS 17 `CADisplayLink` yedeği, `<= 8.33 ms` | `Todo` | — |
 | `T-020` | **Faz 1** | `PalmRejectionEngine` (`62/72/82 pt`) & Apple Pencil Pro Tam Entegrasyonu | S5 | `T-019` | `apple/InkForgeApp/Input/` | Avuç reddi, 2/3 parmak Undo/Redo, çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, 10 yerinde `~300pt` popover + `BrushPreviewCanvas`, izole paletler + `PixelEyedropperOverlay`, Squeeze `ArcMenuView`, `Hover`, `rollAngle`, `DevicePpi` cetvel | `Todo` | — |
-| `T-021` | **Faz 2** | 4 Görünüm/Kaydırma Modu, Sonsuz Tuval, Extend Page, Pull-to-Add & Zoom Kilidi | S6 | `T-017`, `T-019` | `apple/InkForgeApp/Canvas/` | Dikey/Yatay/Tek Sayfa (3B sayfa çevirme)/Sonsuz Tuval + `SketchRegionLocator` minimap, PDF kenar genişletme, `ZoomLockPill`, `PageIndicatorPill`, Okuma Modu (`Exit Reading Mode`) & 1-tık `AppearanceEyeCarePopover` | `Todo` | — |
+| `T-021` | **Faz 2** | 4 Görünüm/Kaydırma Modu, Sonsuz Tuval, Extend Page, Pull-to-Add & Zoom Kilidi | S6 | `T-017`, `T-019`, `T-024` | `apple/InkForgeApp/Canvas/` | Dikey/Yatay/Tek Sayfa (3B sayfa çevirme)/Sonsuz Tuval + `SketchRegionLocator` minimap, PDF kenar genişletme, `ZoomLockPill`, `PageIndicatorPill`, Okuma Modu (`Exit Reading Mode`) & 1-tık `AppearanceEyeCarePopover` | `Todo` | — |
 | `T-022` | **Faz 2** | Çoklu Katman Kompozitörü & Katman Yönetim Arayüzü | S6 | `T-017`, `T-026` | `apple/InkForgeApp/Canvas/` | Ekle/sırala/adlandır/gizle/opaklık/kilitle/birleştir/çoğalt, tüm katman işlemleri geri alınabilir | `Todo` | — |
-| `T-023` | **Faz 2** | 4-Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Multi-Window & Yüzen Çalışma Tarayıcısı/Video PiP | S6 | `T-021`, `T-027` | `apple/InkForgeApp/Canvas/` | Çoklu belge sekme şeridi, 4 sekmeli Sol/Sağ yeniden boyutlandırılabilir yan panel, `Reading in Duplicate`, Stage Manager multi-scene, `~20×80pt` kenara katlanan Video/YouTube PiP (+ 1-tık Frame Capture), yüzen tarayıcı & Apple-native `5+•••` Kement Aksiyon Çubuğu | `Todo` | — |
+| `T-023` | **Faz 2** | 4-Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Multi-Window & Yüzen Çalışma Tarayıcısı/Video PiP | S6 | `T-021`, `T-022`, `T-027` | `apple/InkForgeApp/Canvas/` | Çoklu belge sekme şeridi, 4 sekmeli Sol/Sağ yeniden boyutlandırılabilir yan panel, `Reading in Duplicate`, Stage Manager multi-scene, `~20×80pt` kenara katlanan Video/YouTube PiP (+ 1-tık Frame Capture), yüzen tarayıcı & Apple-native `5+•••` Kement Aksiyon Çubuğu | `Todo` | — |
 
 ---
 
@@ -85,7 +85,7 @@
 |---|---|---|---|---|---|---|---|---|
 | `T-024` | **Faz 1** | Temiz-Oda `.lnote` `packageV2` Belge Konteyneri (`manifest.lnm`, `basenote.json`, Zstd, `PdfPagePointer`) | S1 | — | `crates/ink-doc/` | `minReader` kapısı, `strokeCountBeforeSaving` bütünlük denetimi, atomik `fsync`+rename, otomatik kurtarma | `Todo` | — |
 | `T-025` | **Faz 1** | Kompakt Binary Stroke Codec (`%40–50` Depolama Tasarrufu) | S1 | `T-024` | `crates/ink-doc/` | Vektör kalemlerde opsiyonel kuvvet/eğim atlama, 2. derece delta + ZigZag + Zstd, `proptest` round-trip | `Todo` | — |
-| `T-026` | **Faz 1** | Rust Arena Tabanlı Komut Undo/Redo Motoru (11+ Atomik Komut) | S1 | `T-024` | `crates/ink-doc/` | 12+ geri alınabilir komut, işlem gruplama (1 silgi süpürmesi = 1 Undo), bellek tavanlı halka, CRDT-hazır ID | `Todo` | — |
+| `T-026` | **Faz 1** | Rust Arena Tabanlı Komut Undo/Redo Motoru (11+ Atomik Komut) | S1 | `T-024`, `T-025` | `crates/ink-doc/` | 12+ geri alınabilir komut, işlem gruplama (1 silgi süpürmesi = 1 Undo), bellek tavanlı halka, CRDT-hazır ID | `Todo` | — |
 | `T-027` | **Faz 1** | Yerel Üstveri Deposu (`meta.sqlite`: WAL + FTS5 + R-Tree + LexoRank) & $O(1)$ QuickLook Uzantısı | S2 | `T-024` | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/` | `order_key` $O(1)$ sıralama, Türkçe FTS5 (`unicode61 remove_diacritics 2`), `ui_preferences` + `UiPreferencesApi` kalıcılığı, adaptif `LazyVGrid(.adaptive(minimum: 150))` çalışma alanı, temiz 5-kategorili `NavigationSplitView` Ayarlar + `8–10` `setAlternateIconName`, `< 15 ms` QuickLook | `Todo` | — |
 | `T-028` | **Faz 1** | Prosedürel Vektör Kağıt Şablon Motoru (`< 20 KB`) & Argon2id Şifreli Kasa | S2 | `T-027` | `crates/ink-storage/`, `apple/InkForgeApp/Workspace/` | Sıfır ISO-216 sapma, 50/50 iPad not oluşturma + canlı önizleme, çift-CTA şablon değiştirici (`Current Page`/`All Pages`), Argon2id/ChaCha20-Poly1305 kasa | `Todo` | — |
 
@@ -93,10 +93,10 @@
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-029` | **Faz 2** | Yüksek Performanslı PDF Motoru (`PDFKit` + `PdfImageShrinker` OOM Kalkanı + Anahat/Yer İmi/Köprü) | S3 | `T-024` | `apple/InkForgeApp/PDF/` | 300 MB PDF `< 600 MB` RAM, `> 24 MP` XObject küçültme, şifreli PDF, TOC/link/metin seçimi, Android `PdfEngineAdapter` | `Todo` | — |
+| `T-029` | **Faz 2** | Yüksek Performanslı PDF Motoru (`PDFKit` + `PdfImageShrinker` OOM Kalkanı + Anahat/Yer İmi/Köprü) | S3 | `T-024`, `T-027` | `apple/InkForgeApp/PDF/` | 300 MB PDF `< 600 MB` RAM, `> 24 MP` XObject küçültme, şifreli PDF, TOC/link/metin seçimi, Android `PdfEngineAdapter` | `Todo` | — |
 | `T-030` | **Faz 2** | **%100 Çevrimdışı JS Office→PDF Dönüştürücü (`WKWebView` + `UIPrintPageRenderer`)** | S3 | `T-029` | `apple/InkForgeApp/OfficeConvert/` | `~2 MB` çevrimdışı `.docx`/`.pptx` JS + sıfır-ağ CSP + `WKURLSchemeHandler` ham `ArrayBuffer` (sıfır Base64 şişmesi) | `Todo` | — |
-| `T-031` | **Faz 2** | Zengin Metin Kutusu, Satır İçi KaTeX/LaTeX Kartı & `VisionKit` Tarayıcı / Görsel Kırpıcı | S3 | `T-027` | `apple/InkForgeApp/PDF/` | TextKit 2 / CommonMark, satır içi LaTeX, `VNDocumentCameraViewController` (0 MB), konu kesme + serbest kırpma | `Todo` | — |
-| `T-032` | **Faz 2** | Bantlı Akışkan JPEG İhracı (`256 KiB` Tampon), Vektör PDF, OpenXML `.pptx` & İçe Aktarım Merkezi | S3 | `T-025`, `T-029` | `crates/ink-doc/`, `apple/InkForgeApp/PDF/` | 10 m sonsuz tuvalde OOM-suz `256 KiB` akış JPEG, vektör PDF (vuruş+köprü+TOC), `.pptx` ve `.lnote` paylaşım | `Todo` | — |
+| `T-031` | **Faz 2** | Zengin Metin Kutusu, Satır İçi KaTeX/LaTeX Kartı & `VisionKit` Tarayıcı / Görsel Kırpıcı | S3 | `T-024`, `T-026`, `T-027` | `apple/InkForgeApp/Workspace/Attachments/`, `crates/ink-doc/` | TextKit 2 / CommonMark, satır içi LaTeX, `VNDocumentCameraViewController` (0 MB), konu kesme + serbest kırpma | `Todo` | — |
+| `T-032` | **Faz 2** | Bantlı Akışkan JPEG İhracı (`256 KiB` Tampon), Vektör PDF, OpenXML `.pptx` & İçe Aktarım Merkezi | S3 | `T-024`, `T-025`, `T-028`, `T-029`, `T-030`, `T-031` | `crates/ink-doc/`, `apple/InkForgeApp/PDF/` | 10 m sonsuz tuvalde OOM-suz `256 KiB` akış JPEG, vektör PDF (vuruş+köprü+TOC), `.pptx` ve `.lnote` paylaşım | `Todo` | — |
 
 ### Spec 07 — CRDT Senkronizasyonu, Çoklu Bulut & Canlı İşbirliği ([`07_crdt_sync_cloud_and_collab.md`](./specs/07_crdt_sync_cloud_and_collab.md))
 
@@ -105,18 +105,18 @@
 | `T-033` | **Faz 3** | Rust HLC + OR-Set CRDT Motoru (Canlı İşbirlikçi Undo/Redo Dahil!) | S4 | `T-024`, `T-026` | `crates/ink-crdt/` | `HlcTimestamp`, `OR-Set`, LexoRank LWW-Map, `ScopedUndoManager`, `proptest` rastgele ayrılma/sıralamada `%100` yakınsama | `Todo` | — |
 | `T-034` | **Faz 2** | Birleşik `CloudStorageAdapter` (`CKSyncEngine` CloudKit + **WebDAV** + Google Drive + OneDrive + S3) | S4 | `T-024`, `T-027` | `crates/ink-sync/` | `code 1772` bağışık `CKSyncEngine`, içerik-adresli Zstd parça protokolü, `> %90` bant genişliği tasarrufu *(Faz 2'de delta sync bağımsız çalışır; Faz 3 `T-033` ile CRDT birleştirme eklenir)* | `Todo` | — |
 | `T-035` | **Faz 2** | SHA-256 Delta Sync Durum Makinesi, Sürüm Geçmişi & Çakışma UX | S4 | `T-034` | `crates/ink-sync/` | `BGProcessingTask`/`WorkManager`, `5 oto + 3 sabitli` anlık görüntü geçmişi, Faz 2 içerik-adresli delta sync + temiz Çakışma Kartı *(Faz 3 `T-033` ile otomatik CRDT birleştirme)* | `Todo` | — |
-| `T-036` | **Faz 3** | Canlı İşbirliği WebSocket/Snapshot Protokolü, Opsiyonel Sesli Oda & `60 KB` LAN Wi-Fi HTTP Aktarım | S4 | `T-033`, `T-035` | `crates/ink-sync/`, `apple/InkForgeApp/{Collab,TransferViaHTTP}/` | `0x01` 30 Hz geçici + `0x02` CRDT ikili WS, Audio-Only LiveKit ses odası, `Bonjour _http._tcp` tarayıcı dosya transferi | `Todo` | — |
+| `T-036` | **Faz 3** | Canlı İşbirliği WebSocket/Snapshot Protokolü, Opsiyonel Sesli Oda & `60 KB` LAN Wi-Fi HTTP Aktarım | S4 | `T-025`, `T-032`, `T-033`, `T-034`, `T-035` | `crates/ink-sync/`, `apple/InkForgeApp/{Collab,TransferViaHTTP}/` | `0x01` 30 Hz geçici + `0x02` CRDT ikili WS, Audio-Only LiveKit ses odası, `Bonjour _http._tcp` tarayıcı dosya transferi | `Todo` | — |
 
 ### Spec 08 — Ses Senkronu, STT, OCR, 0-Ağırlıklı AI, CAS & Çalışma Ekosistemi ([`08_audio_ocr_ai_math_and_study.md`](./specs/08_audio_ocr_ai_math_and_study.md))
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-037` | **Faz 3** | 15 Dakikalık (`900 s`) Parçalı Ses Kaydı, `timeOffset` Vuruş Senkronu, AGC2 & WidgetKit Live Activity | S5 | `T-024` | `apple/InkForgeApp/AudioAI/`, `apple/Extensions/LiveActivityExtension/` | Kesinti/çökme kurtarma, $O(\log N)$ oynatma vurgusu, yüzen ses kapsülü + `SegmentedSeekBar` (`0.5x..3.0x`), `StopRecordingIntent(openAppWhenRun=false)` + 12 saat tavan | `Todo` | — |
+| `T-037` | **Faz 3** | 15 Dakikalık (`900 s`) Parçalı Ses Kaydı, `timeOffset` Vuruş Senkronu, AGC2 & WidgetKit Live Activity | S5 | `T-024`, `T-025`, `T-027` | `apple/InkForgeApp/AudioAI/`, `apple/Extensions/LiveActivityExtension/` | Kesinti/çökme kurtarma, $O(\log N)$ oynatma vurgusu, yüzen ses kapsülü + `SegmentedSeekBar` (`0.5x..3.0x`), `StopRecordingIntent(openAppWhenRun=false)` + 12 saat tavan | `Todo` | — |
 | `T-038` | **Faz 3** | Cihaz İçi Konuşmadan Metne (STT) & Sesli Not Stüdyosu | S5 | `T-037` | `apple/InkForgeApp/AudioAI/` | 0 MB iOS 26+ `SpeechAnalyzer`/`SpeechTranscriber` (uzun ders) + iOS 17–25 `SFSpeechRecognizer` yedeği, `#available` + SDK koruması | `Todo` | — |
-| `T-039` | **Faz 2** | Sıfır-Ağırlıklı Hibrit El Yazısı OCR & Arka Plan `ocrDirty` FTS5 İndeksleyici (TR `1.08f` Dahil) | S5 | `T-027` | `crates/ink-study/`, `apple/InkForgeApp/AudioAI/` | `PKStrokeRecognizer` (iOS 27+) / `Vision` (iOS 17+) + saf Rust `±30°` Türkçe `1.08f` satır kesici, 500 sayfada `< 5 ms` soğuk FTS5 arama | `Todo` | — |
-| `T-040` | **Faz 3** | Sıfır-Ağırlıklı 4-Katmanlı AI Asistanı & `AI Pen` Merkezi (`FoundationModels` + BYOK SSE + LaTeX) | S6 | `T-031`, `T-039` | `apple/InkForgeApp/AudioAI/` | `0` gömülü ağırlık, `FoundationModels` (iOS 26+) + `SearchMyNotesTool` RAG + ~100 satır SSE + `AI Pen` / El Yazısı Güzelleştirme popover'ı + canlı KaTeX/LaTeX + sürüm kontrollü prompt | `Todo` | — |
+| `T-039` | **Faz 2** | Sıfır-Ağırlıklı Hibrit El Yazısı OCR & Arka Plan `ocrDirty` FTS5 İndeksleyici (TR `1.08f` Dahil) | S5 | `T-011`, `T-027` | `crates/ink-study/`, `apple/InkForgeApp/AudioAI/` | `PKStrokeRecognizer` (iOS 27+) / `Vision` (iOS 17+) + saf Rust `±30°` Türkçe `1.08f` satır kesici, 500 sayfada `< 5 ms` soğuk FTS5 arama | `Todo` | — |
+| `T-040` | **Faz 3** | Sıfır-Ağırlıklı 4-Katmanlı AI Asistanı & `AI Pen` Merkezi (`FoundationModels` + BYOK SSE + LaTeX) | S6 | `T-031`, `T-039`, `T-041` | `apple/InkForgeApp/AudioAI/` | `0` gömülü ağırlık, `FoundationModels` (iOS 26+) + `SearchMyNotesTool` RAG + ~100 satır SSE + `AI Pen` / El Yazısı Güzelleştirme popover'ı + canlı KaTeX/LaTeX + sürüm kontrollü prompt | `Todo` | — |
 | `T-041` | **Faz 2** | İsteğe Bağlı Çevrimdışı Sembolik Matematik CAS & Bilimsel Hesap Makinesi (MathLive/KaTeX + Rust CAS) | S6 | `T-031` | `crates/ink-study/`, `apple/InkForgeApp/AudioAI/` | `< 2.5 MB` çekirdek + Rust cebir/türev + isteğe bağlı indirilebilir tam CAS (`CalculationTimeout` korumalı) | `Todo` | — |
-| `T-042` | **Faz 3** | Öğrenci Çalışma Ekosistemi (6-Aşamalı Ses+Metin Feynman, FSRS-5, **Anki `.apkg`**, Pomodoro & Köprüler) | S6 | `T-027`, `T-040` | `crates/ink-study/`, `apple/InkForgeApp/Study/` | Ses + klavye Feynman, FSRS-5 bilgi kartları, çift yönlü Anki `.apkg`, yüzen `FloatingTimerPill` (Pomodoro/Kronometre), belgeler arası bölge köprüsü + bağlantı geri dönüş ekmek kırıntısı | `Todo` | — |
+| `T-042` | **Faz 3** | Öğrenci Çalışma Ekosistemi (6-Aşamalı Ses+Metin Feynman, FSRS-5, **Anki `.apkg`**, Pomodoro & Köprüler) | S6 | `T-008`, `T-027`, `T-028`, `T-032`, `T-037`, `T-038`, `T-040` | `crates/ink-study/`, `apple/InkForgeApp/Study/` | Ses + klavye Feynman, FSRS-5 bilgi kartları, çift yönlü Anki `.apkg`, yüzen `FloatingTimerPill` (Pomodoro/Kronometre), belgeler arası bölge köprüsü + bağlantı geri dönüş ekmek kırıntısı | `Todo` | — |
 
 ---
 
@@ -168,4 +168,4 @@ flowchart LR
     F2G --> F3B2
 ```
 
-> **İlk Gün Kuralı (`P-03`):** `crates/ink-contracts/` v1, `apple/project.yml` ve birleşik `crates/ink-ffi/` Day-0 itibarıyla `main`'de kilitlenmiştir. **Dev A (`T-001`)** ve **Dev B (`T-024`)** 1. günün 1. dakikasından itibaren birbirini beklemeden `%100` paralel başlar!
+> **İlk Gün Kuralı (`P-03`) & Paralel Süreklilik (Küresel Faz Kilidi YOK!):** `crates/ink-contracts/` v1, `apple/project.yml` ve birleşik `crates/ink-ffi/` Day-0 itibarıyla `main`'de kilitlenmiştir. **Dev A (`T-001`)** ve **Dev B (`T-024`)** 1. günün 1. dakikasından itibaren birbirini beklemeden `%100` paralel başlar! Dev B (Süleyman) 5 Faz 1 görevini (`T-024`..`T-028`) Dev A'nın 18 Faz 1 görevinden önce bitirdiğinde küresel bir faz kilidine takılmaz; bağımlılıkları `Done` olan Faz 2 görevlerine (`T-029`..`T-032`, `T-034`, `T-035`, `T-041`) anında devam eder. Çevrimdışı doğrulama ve kilitsiz sıradaki görev önerisi için `python tools/validate_tasks.py` (`--next A` / `--next B`) kullanılır.

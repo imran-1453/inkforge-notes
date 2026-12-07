@@ -61,11 +61,11 @@ flowchart TD
 
 | Görev ID | Başlık | Crate / Modül | Ön Koşul | Bağlı Sonraki Görevler |
 | :--- | :--- | :--- | :--- | :--- |
-| **`T-024`** | Clean-Room `.lnote` `packageV2` Belge Kapsayıcısı | `crates/ink-doc/` | `T-001` (`ink-contracts`) | `T-025`, `T-026`, `T-027`, `T-032`, `T-034` |
-| **`T-025`** | Kompakt İkili Vuruş Kodeki (Delta + Zstd) | `crates/ink-doc/src/codec/` | `T-001`, `T-024` | `T-026`, `T-033`, `T-034` |
-| **`T-026`** | Rust Arena Tabanlı Komut Undo/Redo Motoru | `crates/ink-doc/src/undo/` | `T-024`, `T-025` | `T-033` (CRDT Collab Undo) |
-| **`T-027`** | Yerel SQLite (WAL/FTS5/R-Tree/LexoRank), UI/Kalem Ergonomisi Kalıcılığı, Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook | `crates/ink-storage/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/` | `T-024` | `T-019`..`T-023`, `T-028`, `T-035`, `T-039`, `T-042` |
-| **`T-028`** | Prosedürel Vektör Kağıt Şablon Motoru, 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Şifreli Kasa | `crates/ink-storage/src/{template,vault}/`, `apple/InkForgeApp/Workspace/{Templates,Vault}/` | `T-024`, `T-027` | `T-016`, `T-029`, `T-032`, `T-034` |
+| **`T-024`** | Clean-Room `.lnote` `packageV2` Belge Kapsayıcısı | `crates/ink-doc/` | — *(Day-0 `ink-contracts` kilitli)* | `T-021`, `T-025`, `T-026`, `T-027`, `T-029`, `T-031`, `T-032`, `T-033`, `T-034`, `T-037` |
+| **`T-025`** | Kompakt İkili Vuruş Kodeki (Delta + Zstd) | `crates/ink-doc/src/codec/` | `T-024` | `T-026`, `T-032`, `T-036`, `T-037` |
+| **`T-026`** | Rust Arena Tabanlı Komut Undo/Redo Motoru | `crates/ink-doc/src/undo/` | `T-024`, `T-025` | `T-022`, `T-031`, `T-033` |
+| **`T-027`** | Yerel SQLite (WAL/FTS5/R-Tree/LexoRank), UI/Kalem Ergonomisi Kalıcılığı, Adaptif Workspace, 5-Kategorili Ayarlar & $O(1)$ QuickLook | `crates/ink-storage/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/`, `apple/Extensions/ThumbnailExtension/` | `T-024` | `T-023`, `T-028`, `T-029`, `T-031`, `T-034`, `T-037`, `T-039`, `T-042` |
+| **`T-028`** | Prosedürel Vektör Kağıt Şablon Motoru, 50/50 Canlı Önizlemeli Not Oluşturma, Dual-CTA Şablon Değiştirici & Şifreli Kasa | `crates/ink-storage/src/{template,vault}/`, `apple/InkForgeApp/Workspace/{Templates,Vault}/` | `T-027` | `T-032`, `T-042` |
 
 ---
 
@@ -73,7 +73,7 @@ flowchart TD
 
 ### 1. Görev Özeti & Kapsam
 
-Tek dosyalı dev ZIP arşivleri her küçük kalem darbesinde yüzlerce megabaytlık gömülü PDF'leri yeniden sıkıştırmak zorunda bırakır, iCloud/bulut eşitlemesini hantallaştırır ve yazım sırasında elektrik/çökme anında tüm notu bozma riski taşır. **`T-024`**, Apple ekosisteminde tek belge gibi görünen (`com.apple.package`) ve paylaşım/Android için tek dosyalı ZIP zarfına (`com.inkforge.notes.lnote-zip`) sarılabilen temiz oda **`.lnote` `packageV2`** kapsayıcısını inşa eder.
+Tek dosyalı dev ZIP arşivleri her küçük kalem darbesinde yüzlerce megabaytlık gömülü PDF'leri yeniden sıkıştırmak zorunda bırakır, iCloud/bulut eşitlemesini hantallaştırır ve yazım sırasında elektrik/çökme anında tüm notu bozma riski taşır. **`T-024`**, Apple ekosisteminde tek belge gibi görünen (`com.apple.package`, tek kanonik UTI: **`com.inkforge.lnote`**) ve paylaşım/Android aktarımı için tek dosyalı `.lnotezip` ZIP zarfına sarılabilen temiz oda **`.lnote` `packageV2`** kapsayıcısını inşa eder.
 
 **Kapsam:**
 - **Dizin Paketi (`packageV2`) + Paylaşım Zarfı (`ZipEnvelope`):** Diskte klasör olarak duran atomik paket; paylaşım/AirDrop/Android aktarımı için ZIP zarfına tek çağrıda paketleme ve geri açma.
@@ -104,24 +104,25 @@ crates/ink-doc/tests/
 └── packager_tests.rs       # Atomik yazım, çökme simülasyonu, minReader, PDF dedup, zip-slip testleri
 ```
 
-**Disk Üzerindeki `.lnote` `packageV2` Dizin Düzeni:**
+**Disk Üzerindeki `.lnote` `packageV2` Dizin Düzeni (Nesil-Damgalı Atomik Çok-Dosyalı Kayıt):**
 
 ```text
-DersNotlari.lnote/                      # UTI: com.inkforge.notes.lnote (LSTypeIsPackage = true)
-├── manifest.lnm                        # JSON: formatVersion, minReader, writerVersion, counts
-├── basenote.json                       # JSON: hafif üstveri (pages/pdfs/audio içermez!)
-├── thumb.webp                          # O(1) QuickLook önizleme görseli (<= 512x512 px, < 40 KB)
+DersNotlari.lnote/                                  # Kanonik UTI: com.inkforge.lnote (com.apple.package)
+├── manifest.lnm                                    # JSON (camelCase): formatVersion, minReader, activeGeneration (ATOMİK COMMIT NOKTASI!)
+├── basenote.v{gen}.json                            # Nesil-damgalı hafif üstveri (eski/legacy paketlerde basenote.json okuma uyumlu)
+├── thumb.webp                                      # O(1) QuickLook önizleme görseli (<= 512x512 px, < 40 KB)
 ├── pages/
-│   ├── 01J9X7K2M4P5Q6R7S8T9V0W1X2.lpage  # Sayfa üstverisi + katmanlar + chunk SHA-256 referansları
-│   └── 01J9X7K8A1B2C3D4E5F6G7H8J9.lpage
+│   ├── p<ulid>.v{gen}.lpage                        # Nesil-damgalı sayfa üstverisi + katmanlar + chunk SHA-256 referansları
+│   └── ...                                         # (eski/legacy paketlerde <ulid>.lpage geri-okuma uyumlu)
 ├── chunks/
-│   ├── 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.zst  # T-025 ikili vuruş/medya
+│   ├── 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.zst  # T-025 değişmez ikili vuruş/medya
 │   └── ...
 ├── pdfs/
 │   └── e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.pdf  # Değiştirilmez kaynak PDF
 └── audio/
-    └── 01J9X7M0...laudio               # T-037 ses kaydı üstverisi + segment manifesti
+    └── 01J9X7M0...laudio                           # T-037 ses kaydı üstverisi + segment manifesti
 ```
+*(Not: `crates/ink-doc/Cargo.toml` içinde `[dev-dependencies]` altında `tempfile` kilidi hazırdır. `zip_envelope.rs` ek harici crate gerektirmemek için saf Rust stored-ZIP + CRC-32 zarfı kullanır veya ek `zip` bağımlılığı gerekirse ayrı çift onaylı paylaşımlı `Cargo.toml`/`Cargo.lock` ön-PR'ıyla eklenir.)*
 
 ### 3. Tam Rust / JSON / Swift Veri Yapıları & API Sözleşmeleri
 
@@ -149,9 +150,11 @@ pub enum OnDiskFormat {
     MissingOrInvalid,
 }
 
+/// Kanonik `manifest.lnm` yapısı — `crates/ink-doc/src/lib.rs` ve `CONTRACTS.md` §5.2 ile %100 hizalı!
+/// JSON anahtarları kesin `camelCase`'tir; `schemaChecksum` ve `activeGeneration` geriye dönük opsiyoneldir.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct LnoteManifest {
+pub struct PackageManifest {
     pub format: String,              // Sabit: "lnote-packageV2" (CONTRACTS.md §5.2)
     pub format_version: u32,         // 2
     pub min_reader: u32,             // İleri uyumluluk kapısı (2)
@@ -162,10 +165,15 @@ pub struct LnoteManifest {
     pub pdf_count: u32,
     pub audio_count: u32,
     pub encrypted_vault: bool,       // true ise chunks/* T-028 Vault AEAD zarflıdır
-    pub schema_checksum: Sha256Hex,  // basenote.json + sıralı page ID listesi SHA-256 özeti
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_checksum: Option<Sha256Hex>, // Opsiyonel: basenote + sıralı page ID listesi SHA-256 özeti
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_generation: Option<u64>,     // Some(g) -> basenote.v{g}.json + pages/p{id}.v{g}.lpage (None -> legacy basenote.json)
 }
 
-/// Hafif üstveri kaydı — basenote.json (CONTRACTS.md §5.3 BaseNoteMeta ile birebir uyumlu)
+pub type LnoteManifest = PackageManifest;
+
+/// Hafif üstveri kaydı — `basenote.v{gen}.json` (CONTRACTS.md §5.3 BaseNoteMeta ile uyumlu)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseNoteMeta {
@@ -179,6 +187,9 @@ pub struct BaseNoteMeta {
     /// Yazım öncesi belge düzeyinde bütünlük bekçisi (CONTRACTS.md §5.3)
     pub stroke_count_before_saving: u64,
     pub page_order: Vec<PageId>,         // ULID listesi (LexoRank ile tutarlı)
+    /// Her sayfanın etkin nesil numarası (yalnızca kirli sayfalar yeni v{gen} yazar; dokunulmayan sayfalar eski v{old} kalır!)
+    #[serde(default)]
+    pub page_generations: std::collections::BTreeMap<PageId, u64>,
     pub default_template: serde_json::Value, // T-028 PaperTemplateSpec
     pub thumb_file: Option<String>,      // Varsayılan: Some("thumb.webp")
     pub is_locked: bool,
@@ -214,13 +225,18 @@ pub struct ScrollState {
     pub zoom_scale: f32,
 }
 
-/// PDF baytlarını çoğaltmadan sayfa bazlı kaynak PDF işaretçisi (CONTRACTS.md ile birebir)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfPagePointer {
-    pub pdf_hash: Sha256Hex, // pdfs/<pdf_hash>.pdf dosyasına işaret eder
-    pub page_index: u32,     // 0 tabanlı PDF sayfa indeksi
-}
+/// PDF baytlarını çoğaltmadan sayfa bazlı kaynak PDF işaretçisi.
+/// KRİTİK SÖZLEŞME KİLİDİ: Yeniden tanımlanmaz — doğrudan `crates/ink-contracts/src/lib.rs` içinden
+/// yeniden ihraç edilir! JSON serileştirmesi kesin **`snake_case`** (`pdf_hash`, `page_index`) biçimindedir
+/// (CONTRACTS.md §5.3 ve `crates/ink-contracts/src/lib.rs:355-359` ile %100 bit-birebir!).
+pub use ink_contracts::PdfPagePointer;
+// Kanonik JSON örneği (`manifest.lnm` camelCase vs. `PdfPagePointer` snake_case):
+// manifest.lnm:
+//   {"format":"lnote-packageV2","formatVersion":2,"minReader":2,"writerVersion":"inkforge-0.1.0",
+//    "documentId":"01JFX9Q8A2K7M4P3R6V8W0Y2Z4","writtenAt":"2026-12-05T13:00:00Z",
+//    "pageCount":1,"pdfCount":1,"audioCount":0,"encryptedVault":false,"activeGeneration":3}
+// pdfPointer alanı (PageRecord içinde):
+//   {"pdf_hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","page_index":0}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -342,26 +358,20 @@ impl LnotePackager {
 }
 ```
 
-#### 3.3 Apple `Info.plist` UTI Beyanı (Swift Kabuğu)
+#### 3.3 Apple `Info.plist` UTI Beyanı (Swift Kabuğu — `apple/InkForgeApp/Info.plist` İle Birebir!)
+
+> **Tek Kanonik UTI Kuralı:** Uygulama ve QuickLook uzantısı boyunca yalnızca **`com.inkforge.lnote`** kullanılır (`apple/InkForgeApp/Info.plist:56-88` ile %100 hizalı; eski `com.inkforge.notes.lnote` veya `com.inkforge.notes.lnote-zip` varyantları KULLANILMAZ). Tek dosyalı `.lnotezip` paylaşım zarfı `LnotePackager::detect_format` ve `ReceiveImportHub` tarafından dosya uzantısı + ZIP sihirli baytlarıyla (`PK\x03\x04`) algılanır.
 
 ```xml
 <key>UTExportedTypeDeclarations</key>
 <array>
   <dict>
-    <key>UTTypeIdentifier</key><string>com.inkforge.notes.lnote</string>
+    <key>UTTypeIdentifier</key><string>com.inkforge.lnote</string>
     <key>UTTypeDescription</key><string>InkForge Note Package</string>
     <key>UTTypeConformsTo</key>
-    <array><string>com.apple.package</string><string>public.composite-content</string></array>
+    <array><string>com.apple.package</string></array>
     <key>UTTypeTagSpecification</key>
     <dict><key>public.filename-extension</key><array><string>lnote</string></array></dict>
-  </dict>
-  <dict>
-    <key>UTTypeIdentifier</key><string>com.inkforge.notes.lnote-zip</string>
-    <key>UTTypeDescription</key><string>InkForge Shared Note Archive</string>
-    <key>UTTypeConformsTo</key>
-    <array><string>public.data</string><string>public.composite-content</string></array>
-    <key>UTTypeTagSpecification</key>
-    <dict><key>public.filename-extension</key><array><string>lnotezip</string></array></dict>
   </dict>
 </array>
 ```
@@ -382,12 +392,17 @@ impl LnotePackager {
 4. POSIX (macOS/iOS/Linux/Android) üzerinde `parent_dir` klasör tanıtıcısına `fsync()` çağırarak dizin girişini kalıcılaştır.
 5. Hata oluşursa `.tmp` dosyasını sil; eski sağlam dosya **asla** yarı-yazılı kalmaz.
 
-**`save_dirty_pages` ve Kayıt Sonrası Sağlık Doğrulama Sırası:**
-1. **Ön Disk Alanı Denetimi:** Yazılacak toplam bayt + `50 MiB` boş alan yoksa `Err(DocError::InsufficientDiskSpace)` dön.
-2. **İçerik-Adresli Parçalar (Önce Yapraklar!):** Her yeni `(sha256_hex, raw_payload)` için Zstd sıkıştır (eğer kasa açıksa `T-028` AEAD zarfıyla şifrele), dosya zaten `chunks/<sha256>.zst` olarak varsa **tekrar yazma (dedup!)**, yoksa `write_atomic` ile yaz.
-3. **Kirli Sayfalar:** Her `PageRecord` için `stroke_count_before_saving = page.layers.iter().map(|l| l.stroke_count).sum()` değerini kilitle ve `pages/<page_id>.lpage` dosyasını `write_atomic` ile yaz.
-4. **`basenote.json` ve Son Olarak `manifest.lnm` (Commit Noktası):** `manifest.lnm` en son atomik olarak yazılır; böylece önceki adımlardan birinde güç kesilse dahi paket bir önceki tutarlı `manifest.lnm` durumuna döner.
-5. **Post-Save Read-Back Doğrulama:** `manifest.lnm`, `basenote.json` ve az önce yazılan kirli `.lpage` dosyaları diskten geri okunur; her kirli sayfanın `stroke_count_before_saving` değeri ve chunk varlığı teyit edilir. Herhangi bir uyuşmazlık saptanırsa bellek içi sağlam anlık görüntü derhal `recovery_dir/<doc_id>_<timestamp>.lnote/` altına yedek kopya olarak yazılır ve `DocError::PostSaveVerificationFailed` dönülür — kullanıcının çizimi **asla sessizce kaybolmaz**.
+**`save_dirty_pages` Nesil-Damgalı Atomik Çok-Dosyalı Kayıt Protokolü & Sağlık Doğrulama Sırası:**
+> **Neden Sabit İsimli Üzerine Yazma Yasaktır?** `pages/<id>.lpage` ve `basenote.json` sabit isimle yerinde değiştirilirse `manifest.lnm` yazılmadan önce güç kesildiğinde eski manifest yeni sayfaların yarısıyla kalır ve belge tutarsızlaşır! Bunun yerine **nesil-damgalı kopyala-ve-değiştir (*copy-on-write generation swap*)** kullanılır:
+1. **Ön Disk Alanı Denetimi & Yeni Nesil Numarası:** Yazılacak toplam bayt + `50 MiB` boş alan yoksa `Err(DocError::InsufficientDiskSpace)` dön. Mevcut `manifest.lnm` içindeki `active_generation.unwrap_or(0)` değerinden `new_gen = old_gen + 1` belirle.
+2. **İçerik-Adresli Parçalar (Önce Değişmez Yapraklar!):** Her yeni `(sha256_hex, raw_payload)` için Zstd sıkıştır (eğer kasa açıksa `T-028` AEAD zarfıyla şifrele), dosya zaten `chunks/<sha256>.zst` olarak varsa **tekrar yazma (dedup!)**, yoksa `write_atomic` ile yaz (`fsync` + `dir_fsync`).
+3. **Kirli Sayfalar (Yeni Nesil Dosyalarına!):** Eski `pages/p{id}.v{old}.lpage` dosyalarına **ASLA dokunulmaz**! Her kirli `PageRecord` için `stroke_count_before_saving = page.layers.iter().map(|l| l.stroke_count).sum()` değerini kilitle ve **`pages/p{id}.v{new_gen}.lpage`** dosyasına `write_atomic` ile yaz (`fsync` + `pages/` `dir_fsync`). `base.page_generations[page_id] = new_gen` güncelle (değişmeyen sayfalar eski `v{prev}` neslini korur!).
+4. **Yeni Nesil Üstveri (`basenote.v{new_gen}.json`):** Eski `basenote.v{old_gen}.json` dosyasına **ASLA dokunulmaz**! Güncel `BaseNoteMeta` kaydı **`basenote.v{new_gen}.json`** dosyasına `write_atomic` ile yazılır (`fsync` + `dir_fsync`).
+5. **Tek Atomik Commit Noktası (`manifest.lnm` Swap):** `active_generation = Some(new_gen)` ve güncel sayaçları taşıyan `manifest.lnm` en son `write_atomic` (`tmp -> fsync -> rename -> dir_fsync`) ile değiştirilir!
+   - **Adım 5 öncesinde herhangi bir noktada güç kesilirse:** `manifest.lnm` hâlâ `old_gen` gösterir → okuyucu `basenote.v{old_gen}.json` ve tüm eski `pages/p{id}.v{old}.lpage` dosyalarını açarak **%100 eksiksiz eski belgeyi** kurtarır (yetim `v{new_gen}` dosyaları yok sayılır ve sonraki açılış/kayıtta temizlenir).
+   - **Adım 5 sonrasında güç kesilirse:** tüm `chunks/`, yeni `pages/p{id}.v{new_gen}.lpage` ve `basenote.v{new_gen}.json` dosyaları zaten `fsync` ile kalıcılaştırılmıştır → okuyucu **%100 eksiksiz yeni belgeyi** açar!
+6. **Commit Sonrası Eski Nesil Temizliği & Read-Back Doğrulama:** Adım 5 `dir_fsync` tamamlandıktan sonra artık `active_generation` ve `page_generations` tarafından referans verilmeyen eski `basenote.v{old}.json` ve eski `pages/p{id}.v{old}.lpage` dosyaları güvenle silinir. Ardından `manifest.lnm`, etkin `basenote.v{new_gen}.json` ve az önce yazılan kirli `pages/p{id}.v{new_gen}.lpage` dosyaları diskten geri okunur; her kirli sayfanın `stroke_count_before_saving` değeri ve chunk varlığı teyit edilir. Herhangi bir uyuşmazlık saptanırsa bellek içi sağlam anlık görüntü derhal `recovery_dir/<doc_id>_<timestamp>.lnote/` altına yedek kopya olarak yazılır ve `DocError::PostSaveVerificationFailed` dönülür — kullanıcının çizimi **asla sessizce kaybolmaz**.
+   - *(Geriye dönük uyumluluk: `active_generation == None` olan legacy paketlerde okuyucu `basenote.json` ve `pages/<page_id>.lpage` yollarını okur; ilk kayıtta `activeGeneration: 1` düzenine atomik yükseltir.)*
 
 **`minReader` İleriye Dönük Uyumluluk Kapısı:**
 - `open_manifest()` ilk iş olarak `manifest.min_reader > MAX_READABLE_FORMAT_VERSION` koşulunu kontrol eder. True ise `basenote.json` veya sayfa ayrıştırmasına **hiç girmeden** `DocError::UnsupportedFormat` döner.
@@ -411,7 +426,8 @@ cargo test -p ink-doc --test packager_tests
 | `test_basenote_partial_save_speed` | 50 sayfalı pakette yalnızca başlık değiştir (`save_basenote_only`) | `.lpage` ve `.pdf` dosyalarının `mtime` değeri değişmez; süre `< 5 ms` |
 | `test_stroke_count_mismatch_detection` | Bir `.lpage` dosyasındaki `strokeCountBeforeSaving` değerini manuel boz | `verify_health` uyuşmazlığı yakalar (`healthy == false`) |
 | `test_chunk_sha256_tamper_detection` | `chunks/<hash>.zst` içinde 1 bayt değiştir ve oku | `Err(DocError::ChunkChecksumMismatch)` |
-| `test_atomic_write_crash_resilience` | Önceki geçerli `basenote.json` varken yarım `.tmp` bırak | Okuyucu `.tmp` dosyasını yok sayar ve eski sağlam sürümü okur |
+| `test_manifest_and_pdf_pointer_canonical_json` | Kanonik `CONTRACTS.md` §5.2 `manifest.lnm` (`schemaChecksum` olmadan) + `ink_contracts::PdfPagePointer` (`pdf_hash`/`page_index` `snake_case`) JSON sabiti | Her iki sabit de sıfır hata ile çözülür ve serileştirildiğinde alan adları birebir korunur |
+| `test_atomic_multifile_crash_at_every_boundary` | `tempfile` üzerinde `v1` sağlam belge varken (a) yeni chunk sonrası, (b) `pages/p{id}.v2.lpage` sonrası, (c) `basenote.v2.json` sonrası ve (d) `manifest.lnm` swap sonrası güç kesintisi simüle et | (a)–(c) kesintilerinde okuyucu **%100 eksiksiz `v1`**, (d) sonrasında **%100 eksiksiz `v2`** belgesini açar; yarım/karışık nesil ASLA oluşmaz ve eski nesil commit sonrası temizlenir |
 | `test_zip_envelope_roundtrip_and_zipslip` | `packageV2 -> .lnotezip -> packageV2` + `../../evil.txt` içeren sahte ZIP | Normal akış tam eşleşir; kötü niyetli ZIP `ZipSecurityViolation` ile reddedilir |
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
@@ -439,7 +455,7 @@ cargo test -p ink-doc --test packager_tests
 ```text
 crates/ink-doc/src/codec/
 ├── mod.rs              # Public encode_strokes_zstd / decode_strokes_zstd & sabitler
-├── header.rs           # INKS ikili akış başlığı (CONTRACTS.md §5.4), sürüm ve CRC32C doğrulaması
+├── header.rs           # Kanonik INKS v1 başlığı (CONTRACTS.md §5.4: ofset 5 = channel_mask) + INKB v1 çoklu vuruş zarfı
 ├── varint.rs           # ZigZag (i32/i64 -> u32/u64) + dal-sız (branch-light) LEB128 kodlayıcı/çözücü
 ├── quantize.rs         # 0.01 pt sabit noktalı kuantizasyon & 2. derece delta tahmincisi
 └── stroke_codec.rs     # SoA sütun paketleme, ChannelMask seçimi, Zstd (level 3) çerçeveleme
@@ -523,19 +539,42 @@ pub struct StrokeRecord {
     pub point_opacities: Option<Vec<u8>>,
 }
 
-pub const INKS_MAGIC: [u8; 4] = *b"INKS"; // CONTRACTS.md §5.4 ile birebir
+pub const INKS_MAGIC: [u8; 4] = *b"INKS"; // Tekil vuruş akışı (CONTRACTS.md §5.4 ile %100 bit-birebir!)
 pub const INKS_CODEC_VERSION: u8 = 0x01;
+pub const INKB_MAGIC: [u8; 4] = *b"INKB"; // Çoklu vuruş katman yığını zarfı (her öğe içinde kanonik INKS v1 taşır)
+pub const INKB_BATCH_VERSION: u8 = 0x01;
 pub const MAX_STROKES_PER_BLOB: u32 = 250_000;
 pub const MAX_POINTS_PER_STROKE: u32 = 262_144;
 
-/// Ham (Zstd öncesi) ikili akış üst başlığı — 16 bayt sabit boyut
-pub struct InksHeader {
-    pub magic: [u8; 4],        // b"INKS"
-    pub codec_version: u8,     // 0x01
-    pub flags: u8,             // bit0: zstd_compressed
-    pub reserved: u16,         // 0
-    pub stroke_count: u32,
-    pub raw_payload_crc32c: u32,
+/// Kanonik `INKS` v1 Tekil Vuruş Başlığı (6 bayt + point_count varint — `CONTRACTS.md` §5.4 ile %100 BİREBİR!).
+///
+/// Tek ve belirsizliğe kapalı bayt ofset tablosu (`codec_points_zst` ve tek-vuruş akışı):
+///   Ofset 0..4 : `magic`          = `b"INKS"` (`[0x49, 0x4E, 0x4B, 0x53]`)
+///   Ofset 4    : `codec_version`  = `0x01`
+///   Ofset 5    : `channel_mask`   = `u8` (`bit0=WIDTH, bit1=FORCE, bit2=TILT_AZIMUTH, bit3=ROLL, bit4=OPACITY, bit5=AUDIO_OFFSET; bits6..7=0`)
+///   Ofset 6..  : `point_count`    = `LEB128 varint (u32)`
+///   Devamı     : SoA `x_deltas`, `y_deltas` (ZigZag varint, 0.01 pt), ardından `channel_mask` bitlerine göre
+///                `width_deltas` (bit0), `dt_micros` (bit5), `force` (bit1), `tilt_azimuth` (bit2), `roll` (bit3), `opacity` (bit4).
+///   Dış Zarf   : Zstd (seviye 3, `content_checksum = true`) -> bütünlük Zstd content checksum + `chunks/<sha256>.zst` SHA-256 ile kilitlenir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InksStrokeHeader {
+    pub magic: [u8; 4],        // Ofset 0..4: b"INKS"
+    pub codec_version: u8,     // Ofset 4:    0x01
+    pub channel_mask: u8,      // Ofset 5:    ChannelMask bitleri (CONTRACTS.md §5.4!)
+}
+
+/// Çoklu Vuruş Katman Yığını Başlığı (`b"INKB"` v1 — 10 bayt sabit başlık; `b"INKS"` ile asla çakışmaz!).
+///   Ofset 0..4  : `magic`         = `b"INKB"` (`[0x49, 0x4E, 0x4B, 0x42]`)
+///   Ofset 4     : `batch_version` = `0x01`
+///   Ofset 5     : `reserved`      = `0x00` (sıfır değilse UnsupportedVersion)
+///   Ofset 6..10 : `stroke_count`  = `u32` Little-Endian
+///   Devamı      : `stroke_count` adet kayıt: üstveri + `inks_len (varint u32)` + kanonik ham `INKS` v1 baytları.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InkbBatchHeader {
+    pub magic: [u8; 4],        // Ofset 0..4:  b"INKB"
+    pub batch_version: u8,     // Ofset 4:     0x01
+    pub reserved: u8,          // Ofset 5:     0x00
+    pub stroke_count: u32,     // Ofset 6..10: u32 LE
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -544,8 +583,8 @@ pub enum CodecError {
     InvalidMagic,
     #[error("unsupported codec version: {0}")]
     UnsupportedVersion(u8),
-    #[error("CRC32C checksum mismatch: expected {expected:#x}, got {actual:#x}")]
-    ChecksumMismatch { expected: u32, actual: u32 },
+    #[error("invalid channel_mask reserved bits: {0:#04x}")]
+    InvalidChannelMask(u8),
     #[error("unexpected EOF while decoding {context}")]
     UnexpectedEof { context: &'static str },
     #[error("varint overflow")]
@@ -558,6 +597,16 @@ pub enum CodecError {
     Zstd(String),
 }
 
+/// Tekil vuruş noktalarını doğrudan kanonik `CONTRACTS.md` §5.4 `INKS` v1 formatına kodlar/çözer
+/// (`StrokeOpKind::Add::codec_points_zst` ile %100 uyumlu!).
+pub fn encode_stroke_points_inks(
+    points: &[StrokePoint],
+    channel_mask: ChannelMask,
+    point_opacities: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError>;
+pub fn decode_stroke_points_inks(raw_inks: &[u8]) -> Result<(ChannelMask, Vec<StrokePoint>, Option<Vec<u8>>), CodecError>;
+
+/// Çoklu vuruş katman yığınını `INKB` v1 (içinde kanonik `INKS` v1 akışları) + Zstd (level 3, content_checksum=true) olarak kodlar/çözer.
 pub fn encode_strokes_zstd(strokes: &[StrokeRecord], zstd_level: i32) -> Result<Vec<u8>, CodecError>;
 pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, CodecError>;
 ```
@@ -570,18 +619,27 @@ pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, Codec
 - `FORCE_SCALE = 65535.0` (16-bit sabit noktalı delta, yalnızca `ChannelMask::FORCE` açıkken).
 - `dt_micros`: doğrudan işaretsiz mikrosaniye (`u32` varint; 240 Hz örneklerde `~4167 µs` → 2 bayt, Zstd altında `< 0.6 B`).
 
-**Kodlama Algoritması (`encode_strokes_zstd`):**
+**Kodlama Algoritması (`encode_stroke_points_inks` & `encode_strokes_zstd`):**
 1. **Girdi Temizleme:** Her noktadaki `NaN`/`Inf` değerleri sonlu aralığa kelepçelenir (`[-1_000_000.0, 1_000_000.0]` pt, `width ∈ [0.0, 512.0]`, `force ∈ [0.0, 1.0]`).
-2. **Sıralı Üstveri Yazımı:** Her vuruş için `id (16 B)`, `brush (1 B)`, `channel_mask (1 B)`, `shape_flags (1 B)`, `color_rgba8 (4 B)`, `base_width_c01 (varint u32)`, `created_at_ms (delta-zigzag varint i64)`, `author_replica (varint u64)`, `point_count (varint u32)` yazılır.
-3. **Structure-of-Arrays (SoA) Sütun Kodlaması (Nokta Bazlı):**
-   - `x` ve `y` için **2. derece doğrusal tahmin** (`0.01 pt` nicemli; hız sabitken 2. fark `0` veya `±1` çıkar → tek baytlık LEB128!):
-     - `i == 0`: `q[0] = round(x[0] * 100.0)` (`i32` zigzag varint)
-     - `i == 1`: `d1 = q[1] - q[0]` (zigzag varint)
-     - `i >= 2`: `pred = 2 * q[i-1] - q[i-2]`, `residual = q[i] - pred` (zigzag varint)
-   - `width` (`ChannelMask::WIDTH` açık ise): 1. derece delta `q_w[i] - q_w[i-1]` (`round(w * 100.0)`).
-   - `dt_micros` (`ChannelMask::AUDIO_OFFSET` açık ise): doğrudan `varint(u32)` sütunu.
-   - Opsiyonel kanallar (`FORCE`, `TILT_AZIMUTH`, `ROLL`, `OPACITY`): yalnızca ilgili bit `1` ise 1. derece zigzag delta olarak yazılır; vektör kalemlerde **0 bayt** yazılır!
-4. **CRC32C + Zstd Çerçeveleme:** Ham gövdenin donanım-hızlandırmalı `crc32c` özeti 16 baytlık `InksHeader`'a yazılır; ardından Zstd (`level = 3`, `content_checksum = true`) ile sıkıştırılır.
+2. **Kanonik Tekil `INKS` v1 Akışı (`CONTRACTS.md` §5.4):**
+   - `0..4`: `b"INKS"` (`49 4E 4B 53`)
+   - `4`: `0x01` (`codec_version`)
+   - `5`: `channel_mask` (`u8`, ör. vektör `Fountain` kalemde `WIDTH | AUDIO_OFFSET = 0x21`; `bits 6..7` mutlaka `0`)
+   - `6..`: `point_count` (`LEB128 varint u32`)
+   - **Structure-of-Arrays (SoA) Sütun Kodlaması (Nokta Bazlı):**
+     - `x` ve `y` için **2. derece doğrusal tahmin** (`0.01 pt` nicemli; hız sabitken 2. fark `0` veya `±1` çıkar → tek baytlık LEB128!):
+       - `i == 0`: `q[0] = round(x[0] * 100.0)` (`i32` zigzag varint)
+       - `i == 1`: `d1 = q[1] - q[0]` (zigzag varint)
+       - `i >= 2`: `pred = 2 * q[i-1] - q[i-2]`, `residual = q[i] - pred` (zigzag varint)
+     - `width` (`ChannelMask::WIDTH` açık ise): 1. derece delta `q_w[i] - q_w[i-1]` (`round(w * 100.0)`).
+     - `dt_micros` (`ChannelMask::AUDIO_OFFSET` açık ise): doğrudan `varint(u32)` sütunu.
+     - Opsiyonel kanallar (`FORCE`, `TILT_AZIMUTH`, `ROLL`, `OPACITY`): yalnızca ilgili bit `1` ise 1. derece zigzag delta olarak yazılır; vektör kalemlerde **0 bayt** yazılır!
+   - **Sabit Altın İkili Vektör (1 Nokta: `x=1.00, y=2.00, w=0.50, dt=0`, `mask=0x21`):**
+     `49 4E 4B 53 01 21 01 C8 01 90 03 64 00` (`b"INKS"`, `v1`, `mask=WIDTH|AUDIO_OFFSET`, `n=1`, `zigzag(100)=200`, `zigzag(200)=400`, `zigzag(50)=100`, `dt=0`) — hem Dev A hem Dev B okuyucularında testle kilitlenir!
+3. **Çoklu Vuruş Katman Yığını (`INKB` v1 + Zstd Çerçeveleme):**
+   - `InkbBatchHeader` (`b"INKB"`, `0x01`, `0x00`, `stroke_count: u32 LE`) yazılır.
+   - Her vuruş için `id (16 B)`, `brush (1 B)`, `shape_flags (1 B)`, `color_rgba8 (4 B LE)`, `base_width_c01 (varint u32)`, `created_at_ms (zigzag varint i64)`, `author_replica (varint u64)` ve ardından `inks_len (varint u32)` + yukarıdaki kanonik `INKS` v1 baytları yazılır.
+   - Tüm `INKB` gövdesi Zstd (`level = 3`, `content_checksum = true`) ile sıkıştırılır; böylece Zstd dahili xxHash64 çerçeve doğrulaması + `chunks/<sha256>.zst` SHA-256 doğrulaması eksiksiz bütünlük sağlar.
 
 **Güvenlik & Uç Durum Korumaları:**
 - **0 ve 1 Noktalı Vuruşlar:** `point_count == 0` için sütun bloğu atlanır; `point_count == 1` için yalnızca `q[0]` okunur (dizi sınır taşması olmaz).
@@ -601,6 +659,7 @@ cargo test -p ink-doc --test codec_proptest -- --nocapture
 | `prop_pencil_full_channels_roundtrip` | `proptest`: 2.000 rastgele `Pencil` & `Watercolor` vuruşu | `tilt_packed` (`altitude_u10 \| azimuth_u11 \| roll_u11`) ve `point_opacities` **%100 bit-birebir**, `|force - force'| <= 1/65535` |
 | `test_storage_savings_vs_protobuf_baseline` | 1.000 sentetik 240 Hz el yazısı vuruşu (~40.000 nokta, `Fountain` kalem) | `inks.zst` boyutu ham 24 B/pt dizisinden **>= %80**, Protobuf3 (`x,y,w,t` float+double) tabanından **>= %45 daha küçük**; çözme süresi `< 2.5 ms` |
 | `test_fuzz_truncated_and_corrupted_inputs` | 5.000 rastgele mutasyonlu/kesilmiş bayt dizisi | **0 panic**, **0 OOM**, tümü deterministik `Err(CodecError::*)` döner |
+| `test_golden_inks_v1_byte_vector` | Sabit altın vektör `49 4E 4B 53 01 21 01 C8 01 90 03 64 00` ile `encode_stroke_points_inks` / `decode_stroke_points_inks` | Bayt ofsetleri `CONTRACTS.md` §5.4 ile bit-birebir eşleşir (ofset 5 = `channel_mask`); `bits 6..7 != 0` reddedilir |
 | `test_nan_and_inf_sanitization` | `f32::NAN`, `f32::INFINITY` içeren bozuk girdi | Güvenle kelepçelenir, sonsuz döngü veya panik oluşmaz |
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
@@ -925,10 +984,11 @@ apple/InkForgeApp/Workspace/
     └── AlternateIconPickerView.swift    # 8-10 küratörlü alternatif ikon seçici (setAlternateIconName — yeniden başlatmasız)
 
 apple/Extensions/ThumbnailExtension/
-├── Info.plist              # com.apple.quicklook.thumbnail + com.inkforge.notes.lnote{,-zip}
+├── Info.plist              # com.apple.quicklook.thumbnail + QLThumbnailSupportedContentTypes: [com.inkforge.lnote]
 ├── ThumbnailProvider.swift # QLThumbnailProvider alt sınıfı
 └── PackageThumbReader.swift# O(1) thumb.webp / basenote.json okuyucu + .icloud koruması
 ```
+> **XcodeGen Hedef Ön-PR'ı (`apple/project.yml` — Çift Onay Zorunlu!):** `apple/Extensions/ThumbnailExtension/` altına kaynak dosya eklemek tek başına `.appex` hedefi üretmez; `apple/project.yml` ortak altyapı dosyasıdır. Bu nedenle `ThumbnailExtension` (`type: app-extension`, `InkForgeApp` içine `PlugIns` olarak gömülü, UTI: `com.inkforge.lnote`) hedefini `apple/project.yml`'e ekleme işlemi **`T-027` öncesinde/yanında küçük ve izole çift onaylı `contract/T027-quicklook-target` ön-PR'ı** ile yapılır ve `.app/PlugIns/ThumbnailExtension.appex` paketlemesi doğrulanır!
 
 ### 3. Tam SQL / Rust / Swift Veri Yapıları & API Sözleşmeleri
 

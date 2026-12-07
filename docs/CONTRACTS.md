@@ -244,21 +244,25 @@ Dev A ↔ Dev B arasında sessiz endianness, renk veya fırça uyuşmazlığın�
 - **Kanonik Paketli Renk (`rgba_packed: u32`):** Tüm sıcak-yol ve depolama `u32` renkleri kesinlikle **Little-Endian Premultiplied RGBA8 (`0xAA_BB_GG_RR` = `u32::from_le_bytes([r, g, b, a])`)** biçimindedir (`packed & 0xFF = R`, `>> 8 = G`, `>> 16 = B`, `>> 24 = A`; ör. opak siyah = `0xFF00_0000`). Daima `ink_contracts::pack_premul_rgba8` / `unpack_premul_rgba8` kullan.
 - **Kanonik `brush_blob` v1 (`49 B`):** `[BRUSH_BLOB_VERSION = 0x01]` + 48 B deterministik little-endian `BrushConfigC` (`reserved = 0` zorunlu). Daima `ink_contracts::encode_brush_blob` / `decode_brush_blob` kullan.
 
-### 2.7. Bit-Paketli Delta Dönüş Sözleşmesi (`u64`)
+### 2.7. Bit-Paketli Delta Dönüş Sözleşmesi (`u64`) & `last_error` Kilitleme Kuralı
 Yüksek frekanslı C-ABI çağrıları ek struct kopyasını önlemek için `(offset << 32) | count` kuralını destekler:
 - Üst 32 bit (`val >> 32`): hedef tamponda yazılan ilk eleman ofseti (`u32`).
-- Alt 32 bit (`val & 0xFFFF_FFFF`): yazılan geçerli eleman sayısı (`u32`).
-- `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`): hata göstergesi — kesin neden `ink_get_last_error(eng)` ile okunur.
+- Alt 32 bit (`val & 0xFFFF_FFFF`): yazılan geçerli eleman sayısı (`u32`; `u32::try_from(written)` ile doğrulanır).
+- `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`): genel hata göstergesi — kesin neden **her zaman** `ink_get_last_error(eng)` içine kaydedilir (`BufferTooSmall`, `StrokeNotActive`, `NullPointer`, `InvalidArgument`, `InternalPanic` vb.).
+- **Swift Yeniden Deneme Kuralı:** Çağıran taraf yalnızca `ink_get_last_error(eng) == InkFfiStatus::BufferTooSmall` olduğunda hedef `MTLBuffer` kapasitesini büyütüp çağrıyı tekrarlar; başka hiçbir hata kodunda körü körüne tampon büyütme/yeniden deneme yapılmaz.
+- **Tutarlı `last_error` Sözleşmesi:** Geçerli bir `InkEngine` tutamacı üzerinde çalışan **tüm** C-ABI fonksiyonları (doğrudan `InkFfiStatus` döndürenler, `*const InkEngine` alan `ink_stroke_export_points` ve `u64` döndüren tessellation çağrıları; yakalanan panikler -> `InternalPanic` dahil) her dönüşte `engine.last_error` alanını kesin sonuç koduyla günceller (`ink_get_last_error` salt-okunurdur ve durumu değiştirmez).
 
 ---
 
 ## 3. Sıcak Yol `extern "C"` C-ABI Fonksiyon İmzaları (`crates/ink-ffi/src/hot_path.rs`)
 
-> **Güvenlik Değişmezleri:**
-> 1. Her fonksiyon `std::panic::catch_unwind` ile sarılıdır; `[profile.release]` içinde `panic = "unwind"` zorunludur ki panik C-ABI sınırını ASLA geçmeden `InkFfiStatus::InternalPanic (-99)` (veya `u64::MAX`) olarak yakalansın (`cargo test --release -p ink-ffi` ile CI'da kilitlenir).
-> 2. Tüm işaretçiler (`eng`, `samples`, `out_verts`, `out_patch`, `out_points`, `out_splits`) null kontrolünden geçer; sıcak yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` aktiftir.
-> 3. `out_cap` aşımı tespit edildiğinde `InkFfiStatus::BufferTooSmall` döner ve bellek taşması engellenir (`ink_push_samples` sabit kapasitelidir, asla sıcak yolda heap büyütmez; `ink_tessellate_into` pending veriyi grow-and-retry için korur, `ink_stroke_cancel` temiz çıkış sağlar).
-> 4. `cbindgen` bu dosyadan otomatik `ink_core.h` üretir; `uniffi-bindgen` ile üretilen `ink_ffiFFI.h` ile aynı `module.modulemap` içinde paketlenir.
+> **Güvenlik Değişmezleri & C-ABI Önkoşulları:**
+> 1. Her fonksiyon `std::panic::catch_unwind` ile sarılıdır; `[profile.release]` içinde `panic = "unwind"` zorunludur ve `crates/ink-ffi/src/lib.rs` içinde `#[cfg(panic = "abort")] compile_error!(...)` derleme zamanı koruması bulunur ki panik C-ABI sınırını ASLA geçmeden `InkFfiStatus::InternalPanic (-99)` (veya `u64::MAX` + `last_error = InternalPanic`) olarak yakalansın (`cargo test --release -p ink-ffi` ile CI'da kilitlenir).
+> 2. **İşaretçi, Hizalama ve Bayt Sınırı Korumaları:** Tüm işaretçiler (`eng`, `brush`, `samples`, `out_verts`, `out_patch`, `out_points`, `out_splits`, `out_written`) null, `align_of::<T>()` hizalama ve `cap * size_of::<T>() <= isize::MAX` bayt üst sınırı denetiminden geçer (`-1` / hizasız tutamaçlar `InvalidHandle`, hizasız/taşan tamponlar `InvalidArgument` döner). Sıcak yol crate'lerinde `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` aktiftir.
+> 3. **Başlatılmamış Çıktı Tamponları (`MaybeUninit` / `ptr::write`):** Çağıran taraf `out_verts`, `out_points`, `out_splits`, `out_patch`, `out_gesture_kind` ve `out_written` için önceden başlatılmamış (uninitialized) yazılabilir C/Swift belleği geçirebilir. Rust durum ve kapasiteyi **önce** doğrular, asla başlatılmamış bellek üzerinde `&mut [T]` veya `&mut StrokePatchHeader` oluşturmaz; yalnızca `0..written` aralığını `MaybeUninit<T>` / `ptr::write` ile yazar.
+> 4. **Çakışmayan Tamponlar, Seri Erişim ve Tekil Sahiplik:** Girdi ve çıktı tamponları birbiriyle veya motorun dahili tamponlarıyla örtüşmemelidir (non-overlapping). Aynı `InkEngine` tutamacına eşzamanlı çok-iş-parçacıklı erişim yasaktır (çağıran taraf erişimi serileştirir). Her tutamaç `ink_engine_destroy` ile **en fazla bir kez** yok edilir ve yok edildikten sonra asla kullanılmaz (`ink_engine_destroy(NULL)` güvenli no-op'tur).
+> 5. `out_cap` aşımı tespit edildiğinde `InkFfiStatus::BufferTooSmall` döner ve bellek taşması engellenir (`ink_push_samples` sabit kapasitelidir, asla sıcak yolda heap büyütmez; `ink_tessellate_into` pending veriyi grow-and-retry için korur, `ink_stroke_cancel` temiz çıkış sağlar).
+> 6. `cbindgen` bu dosyadan otomatik `ink_core.h` üretir; `uniffi-bindgen` ile üretilen `ink_ffiFFI.h` ile aynı `module.modulemap` içinde paketlenir.
 
 ```rust
 /// Opak motor tanıtıcısı (Swift tarafında OpaquePointer).
@@ -451,6 +455,14 @@ pub unsafe extern "C" fn ink_eraser_drain_splits(
 ) -> InkFfiStatus;
 ```
 
+### 3.1. Açık Vuruş Yaşam Döngüsü ve `StrokeNotActive` Sözleşmesi
+
+1. **Zorunlu çağrı sırası:** Her canlı çizim vuruşu `ink_stroke_begin` → (`ink_push_samples` → kare başına `ink_tessellate_into` / `ink_tessellate_ribbon_into`)* → `ink_stroke_end` (veya `ink_stroke_cancel`) → `ink_stroke_export_points` yaşam döngüsünü izler.
+2. **Aktif olmayan vuruş koruması (`StrokeNotActive = -6`):** Aktif bir vuruş yokken (`ink_stroke_begin` öncesinde veya `ink_stroke_end` / `ink_stroke_cancel` / `ink_page_clear` sonrasında) çağrılan `ink_push_samples`, `ink_tessellate_into`, `ink_tessellate_ribbon_into` ve `ink_stroke_end` çağrıları `InkFfiStatus::StrokeNotActive` ile reddedilir (`u64` dönen tessellation girişleri `u64::MAX` döner ve `ink_get_last_error(eng)` `StrokeNotActive` olur). Önceden onaylanmış `ink_stroke_export_points` verisi asla değiştirilmez.
+3. **Çift başlatma, sonluluk ve zaman damgası doğrulaması (`InvalidArgument = -4`):** Aktif vuruş varken yeniden `ink_stroke_begin` çağrılması veya `ink_push_samples` içindeki herhangi bir `RawTouchSample` öğesinin kayan noktalı alanlarından (`x`, `y`, `force`, `altitude`, `azimuth`, `roll_angle`, `zoom_scale`, `timestamp_sec`) birinin sonlu olmaması (`NaN`/`±Inf`), `zoom_scale <= 0.0` olması ya da geriye giden / `u32` mikrosaniye aralığını aşan `timestamp_sec` taşıması durumunda tüm parti **atomik olarak** reddedilir (partinin son örneği geçersiz olsa dahi 0 örnek eklenir; `InkFfiStatus::InvalidArgument` döner ve `last_error` kilitlenir).
+4. **`BufferTooSmall (-2)` büyüt-ve-yinele garantisi:** `ink_tessellate_into`, `ink_tessellate_ribbon_into` veya `ink_stroke_end` çağrısında `out_cap` yetersizse bekleyen örnekler ve aktif vuruş durumu korunur; çağıran taraf yalnızca `ink_get_last_error(eng) == BufferTooSmall` (veya doğrudan `BufferTooSmall`) döndüğünde daha büyük tamponla aynı çağrıyı güvenle yineleyebilir.
+5. **Temiz iptal (`ink_stroke_cancel`) ve tamamen hatadan-dönebilir ön-tahsis:** `ink_stroke_cancel` yalnızca aktif vuruşun bekleyen örneklerini, canlı noktalarını ve son zaman damgasını sıfırlar (böylece sonraki vuruş `timestamp_sec = 0.0` ile temiz başlayabilir); son onaylı vuruş yeni bir `ink_stroke_end` tamamlanana kadar `ink_stroke_export_points` içinde korunur. `ink_engine_create`, `max_vertex_capacity` ve `max_stamp_capacity` değerlerini ABI üst sınırına (`min(u32::MAX, isize::MAX / size_of::<T>())`) karşı doğrular, tüm sıcak-yol vektörlerini `try_reserve_exact` ile ön-ayırır ve `InkEngine` nesnesinin kendisini de `std::alloc::alloc` ile hatadan dönebilir biçimde tahsis eder (OOM durumunda süreç sonlandırılmaz, `null` döner; sıcak yolda sıfır heap büyümesi). Tam basınç/kalınlık/3B-RDP/fırça motoru ve bağımsız vuruş nokta kapasitesi `T-013` kapsamında genişletilecektir.
+
 ---
 
 ## 4. Soğuk Yol `UniFFI` Şemaları (`crates/ink-ffi/src/cold_path.rs`)
@@ -576,7 +588,9 @@ Yerel çalışma kopyası (ve paylaşımda Zstd/ZIP dış zarfı) atomik, ileri-
     └── <track_ulid>_000.opus # 15 dakikalık (900 s) kesinti-dayanıklı ses segmentleri
 ```
 
-### 5.2. `manifest.lnm` JSON Sözleşmesi (`minReader` Kapısı)
+### 5.2. `manifest.lnm` JSON Sözleşmesi (`minReader` Kapısı — `crates/ink-doc/src/lib.rs`)
+`PackageManifest` (takma ad: `LnoteManifest`) kesinlikle `#[serde(rename_all = "camelCase")]` ile serileşir. `schemaChecksum` alanı **opsiyoneldir** (`#[serde(default, skip_serializing_if = "Option::is_none")]`): yoksa JSON'da atlanır, varsa okuyucu tarafından doğrulanır.
+
 ```json
 {
   "format": "lnote-packageV2",
@@ -591,18 +605,32 @@ Yerel çalışma kopyası (ve paylaşımda Zstd/ZIP dış zarfı) atomik, ileri-
   "encryptedVault": false
 }
 ```
+*(Opsiyonel alanlar: `"schemaChecksum": "<64-hex-sha256>"` ve `"activeGeneration": 1` — her ikisi de `#[serde(default, skip_serializing_if = "Option::is_none")]` ile opsiyoneldir; mevcutsa yazım bütünlüğü ve `T-024` atomik nesil protokolü tarafından doğrulanır.)*
+
 > **Zorunlu Kapı Kuralı:** Okuyucu sürümü `CURRENT_READER_VERSION < manifest.minReader` ise belgeyi **ASLA** açıp üzerine yazmaz; `InkCoreError::UnsupportedMinReader` döndürerek kullanıcıyı uygulama güncellemesine yönlendirir.
 
 ### 5.3. `basenote.json` & `PdfPagePointer` Sözleşmesi
+> **Kanonik JSON Alan Adı Kuralı (`crates/ink-contracts/src/lib.rs` ile Bit-Birebir):** `PdfPagePointer`, `crates/ink-contracts/src/lib.rs` içinde tanımlıdır ve **`snake_case`** olarak serileşir (`{"pdf_hash": "<64-hex>", "page_index": 0}`). `ink-doc` ve tüm okuyucu/yazıcılar bu tipi yeniden tanımlamadan doğrudan `ink_contracts::PdfPagePointer` üzerinden kullanır.
+
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// Kanonik kaynak: crates/ink-contracts/src/lib.rs (snake_case JSON!)
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PdfPagePointer {
     /// pdfs/<pdf_hash>.pdf içindeki 64-karakter küçük harf SHA-256 özeti.
     pub pdf_hash: String,
     /// 0-tabanlı PDF sayfa indeksi.
     pub page_index: u32,
 }
+```
+Kanonik `PdfPagePointer` JSON örneği:
+```json
+{
+  "pdf_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "page_index": 0
+}
+```
 
+```rust
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BaseNoteMeta {
     pub document_id: String,
@@ -618,20 +646,35 @@ pub struct BaseNoteMeta {
 }
 ```
 
-### 5.4. Kompakt Binary Stroke Codec (`crates/ink-doc/src/codec.rs`)
-Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) `force`, `altitude`, `azimuth`, `roll` kanallarını atlayarak **`%40–50` disk ve senkronizasyon tasarrufu** sağlar:
+### 5.4. Kompakt Binary Stroke Codec (`INKS` v1 & `INKB` v1 — `crates/ink-doc/src/codec.rs`)
+Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) `force`, `altitude`, `azimuth`, `roll` kanallarını atlayarak **`%40–50` disk ve senkronizasyon tasarrufu** sağlar. Tüm okuyucu ve yazıcılar aşağıdaki tek kanonik bayt-ofset düzenine uyar (`T-025` / Spec 05 ile %100 bit-birebir):
 
-| Alan | Bayt / Kodlama | Açıklama |
-|---|---|---|
-| `magic` | `4 B` (`b"INKS"`) | Biçim doğrulama |
-| `codec_version` | `1 B` (`0x01`) | İleri uyumluluk |
-| `channel_mask` | `1 B` | `bit0=WIDTH`, `bit1=FORCE`, `bit2=TILT_AZIMUTH`, `bit3=ROLL`, `bit4=OPACITY`, `bit5=AUDIO_OFFSET` |
-| `point_count` | `varint (u32)` | 3B RDP sonrası nokta sayısı |
-| `x_deltas`, `y_deltas` | `ZigZag varint` (`0.01 pt` nicemleme) | İlk nokta mutlak `i32`, sonrakiler 2. derece delta (`dx - prev_dx`) |
-| `width_deltas` | `ZigZag varint` (`0.01 pt`) | `bit0` açıksa |
-| `dt_micros` | `varint (u32)` | Ses senkronizasyonu (`timeOffset`) için göreli mikrosaniye |
-| `optional_channels` | Yalnızca `channel_mask` bitleri açıksa | Dokulu/kurşun/suluboya fırçalarda `u8`/`u16` nicemli kuvvet & eğim |
-| Dış Zarf | **Zstd (seviye 3)** | `chunks/<sha256>.zst` dosyasında depolanır |
+#### A. Tekil Vuruş Akışı (`INKS` v1 — `StrokeOpKind::Add::codec_points_zst` ve `encode_stroke_points_inks`)
+
+| Ofset | Boyut / Kodlama | Alan | Açıklama / Kural |
+|---|---|---|---|
+| `0..4` | `4 B` | `magic` | Sabit `b"INKS"` (`49 4E 4B 53`) |
+| `4` | `1 B` | `codec_version` | `0x01` (v1; bilinmeyen sürüm -> `UnsupportedVersion`) |
+| `5` | `1 B` (`u8`) | `channel_mask` | `bit0=WIDTH`, `bit1=FORCE`, `bit2=TILT_AZIMUTH`, `bit3=ROLL`, `bit4=OPACITY`, `bit5=AUDIO_OFFSET` (`bits 6..7 = 0` zorunlu; aksi halde `InvalidChannelMask`) |
+| `6..` | `LEB128 varint (u32)` | `point_count` | 3B RDP sonrası nokta sayısı (`<= 262_144`; `0` ise sütun bloğu atlanır) |
+| Devamı | `ZigZag varint` (`0.01 pt`) | `x_deltas`, `y_deltas` | SoA sütunları (`point_count > 0`): `i=0` mutlak `i32`, `i=1` 1. fark, `i>=2` 2. derece doğrusal tahmin (`q[i] - (2*q[i-1] - q[i-2])`) |
+| Devamı | `ZigZag varint` (`0.01 pt`) | `width_deltas` | Yalnızca `channel_mask & bit0 != 0` ise 1. derece delta |
+| Devamı | `LEB128 varint (u32)` | `dt_micros` | Yalnızca `channel_mask & bit5 != 0` ise göreli mikrosaniye (ses senkronu) |
+| Devamı | Bit sırasına göre (`bit1..bit4`) | `optional_channels` | Yalnızca ilgili bit açıksa: `FORCE` (`u16` delta), `TILT_AZIMUTH`, `ROLL`, `OPACITY` (`u8` delta) |
+
+- **Sabit Altın İkili Vektör (1 Nokta: `x=1.00, y=2.00, w=0.50, dt=0`, `channel_mask = WIDTH | AUDIO_OFFSET = 0x21`):**
+  `49 4E 4B 53 01 21 01 C8 01 90 03 64 00`
+
+#### B. Çoklu Vuruş Katman Yığını Zarfı (`INKB` v1 — 10 Baytlık Sabit Başlık, `b"INKS"` ile Asla Çakışmaz)
+
+| Ofset | Boyut / Kodlama | Alan | Açıklama / Kural |
+|---|---|---|---|
+| `0..4` | `4 B` | `magic` | Sabit `b"INKB"` (`49 4E 4B 42`) |
+| `4` | `1 B` | `batch_version` | `0x01` |
+| `5` | `1 B` | `reserved` | `0x00` zorunlu (sıfır değilse `UnsupportedVersion`) |
+| `6..10` | `4 B` (`u32` LE) | `stroke_count` | Vuruş sayısı (`<= 250_000` OOM DoS sınırı) |
+| `10..` | `stroke_count` adet kayıt | Vuruş girdileri | `id (16 B BE)`, `brush (1 B)`, `shape_flags (1 B)`, `color_rgba8 (4 B LE premul)`, `base_width_c01 (varint u32)`, `created_at_ms (ZigZag varint i64)`, `author_replica (varint u64)`, `inks_len (varint u32)`, ardından kanonik ham `INKS` v1 baytları |
+| Dış Zarf | **Zstd (seviye 3)** | `chunks/<sha256>.zst` | `content_checksum = true` (xxHash64 çerçeve doğrulaması + chunk SHA-256), azami açılmış boyut tavanı `64 MiB` |
 
 ### 5.5. Kanonik `brush_blob` v1 İkili Formatı (`49 B` — `crates/ink-contracts/src/lib.rs`)
 CRDT `StrokeOpKind::Add` ve `.lnote` depolama katmanında taşınan `brush_blob: Vec<u8>` kesinlikle aşağıdaki **49 baytlık** deterministik little-endian şemaya uyar (`encode_brush_blob` / `decode_brush_blob`):

@@ -1,5 +1,8 @@
 name: PR Ownership & Contract Guard
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     branches: [main]
@@ -18,6 +21,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate changed files against branch ownership rules
         shell: bash
@@ -26,10 +30,17 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          CHANGED_FILES=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          DIFF_PATHS="${RUNNER_TEMP}/pr_changed_paths.z"
+          # --no-renames -z guarantees both source and destination paths of any move/rename
+          # are validated cleanly, even when paths contain spaces or special characters.
+          git diff --no-renames --name-only -z "origin/${BASE_REF}...HEAD" > "${DIFF_PATHS}"
+
           echo "PR branch: ${HEAD_REF} -> ${BASE_REF}"
           echo "Changed files:"
-          echo "${CHANGED_FILES}"
+          while IFS= read -r -d '' f; do
+            [ -z "$f" ] && continue
+            echo "  - $f"
+          done < "${DIFF_PATHS}"
           echo "---"
 
           ERRORS=0
@@ -41,12 +52,28 @@ jobs:
             esac
           }
 
+          is_shared_infra_file() {
+            case "$1" in
+              Cargo.toml|Cargo.lock|.cargo/*|.github/*|.agents/*|AGENTS.md|\
+              tools/validate_tasks.py|\
+              crates/ink-ffi/Cargo.toml|crates/ink-ffi/src/lib.rs|crates/ink-ffi/src/bin/*|\
+              apple/project.yml|apple/InkForgeApp/Info.plist|\
+              apple/InkForgeApp/InkForgeApp.entitlements|apple/InkForgeApp/InkForgeApp.swift|\
+              apple/InkForgeTests/InkForgeSmokeTests.swift)
+                return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
           is_dev_a_exclusive() {
             case "$1" in
               crates/ink-math/*|crates/ink-brushes/*|crates/ink-eraser/*|crates/ink-sandbox/*|\
-              crates/ink-ffi/src/hot_path.rs|crates/ink-ffi/cbindgen.toml|scripts/*|\
+              crates/ink-ffi/src/hot_path.rs|crates/ink-ffi/src/guard.rs|crates/ink-ffi/src/packing.rs|\
+              crates/ink-ffi/src/android_jni.rs|crates/ink-ffi/build.rs|crates/ink-ffi/cbindgen.toml|\
+              crates/ink-ffi/module.modulemap|crates/ink-ffi/tests/*|scripts/*|\
               apple/InkForgeApp/Canvas/*|apple/InkForgeApp/Metal/*|apple/InkForgeApp/Input/*|\
-              apple/InkForgeApp/HUD/*|apple/InkForgeApp/Export/*|apple/InkForgeTests/DevA/*)
+              apple/InkForgeApp/HUD/*|apple/InkForgeApp/Export/*|apple/InkForgeTests/DevA/*|\
+              docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md)
                 return 0 ;;
               *) return 1 ;;
             esac
@@ -60,49 +87,107 @@ jobs:
               apple/InkForgeApp/PDF/*|apple/InkForgeApp/OfficeConvert/*|apple/InkForgeApp/Office/*|\
               apple/InkForgeApp/Sync/*|apple/InkForgeApp/AudioAI/*|apple/InkForgeApp/Audio/*|\
               apple/InkForgeApp/Study/*|apple/InkForgeApp/Collab/*|apple/InkForgeApp/TransferViaHTTP/*|\
-              apple/Extensions/*|apple/InkForgeTests/DevB/*)
+              apple/Extensions/*|apple/InkForgeTests/DevB/*|\
+              docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md)
                 return 0 ;;
               *) return 1 ;;
             esac
           }
 
-          while IFS= read -r file; do
+          check_branch_task_range() {
+            local expected_dev="$1"
+            local min_id="$2"
+            local max_id="$3"
+            if [[ "${HEAD_REF}" =~ (^|[-_/])[Tt]-?0*([0-9]+)([^0-9]|$) ]]; then
+              local tid=$((10#${BASH_REMATCH[2]}))
+              if [ "$tid" -lt "$min_id" ] || [ "$tid" -gt "$max_id" ]; then
+                echo "::error::Branch '${HEAD_REF}' references task T-${tid}, outside ${expected_dev} range (T-$(printf '%03d' "$min_id")..T-$(printf '%03d' "$max_id"))."
+                ERRORS=$((ERRORS + 1))
+              fi
+            fi
+          }
+
+          check_handoff_task_range() {
+            local file="$1"
+            local expected_dev="$2"
+            local min_id="$3"
+            local max_id="$4"
+            if [[ "$file" =~ ^docs/handoff/T-0*([0-9]+)\.md$ ]]; then
+              local tid=$((10#${BASH_REMATCH[1]}))
+              if [ "$tid" -lt "$min_id" ] || [ "$tid" -gt "$max_id" ]; then
+                echo "::error::Ownership violation: ${expected_dev} branch '${HEAD_REF}' modified handoff '${file}' outside T-$(printf '%03d' "$min_id")..T-$(printf '%03d' "$max_id")."
+                ERRORS=$((ERRORS + 1))
+              fi
+            fi
+          }
+
+          case "${HEAD_REF}" in
+            feat/imran-*|fix/imran-*)
+              check_branch_task_range "Dev A (Imran)" 1 23
+              ;;
+            feat/suleyman-*|fix/suleyman-*)
+              check_branch_task_range "Dev B (Suleyman)" 24 42
+              ;;
+          esac
+
+          while IFS= read -r -d '' file; do
             [ -z "$file" ] && continue
 
             case "${HEAD_REF}" in
               feat/imran-*|fix/imran-*)
                 if is_contract_file "$file"; then
-                  echo "::error::Dev A feature branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  echo "::error::Dev A branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_shared_infra_file "$file"; then
+                  echo "::error::Dev A branch '${HEAD_REF}' cannot modify dual-approval shared infra file '${file}'. Open an isolated 'contract/*' or 'infra/*' PR instead."
                   ERRORS=$((ERRORS + 1))
                 fi
                 if is_dev_b_exclusive "$file"; then
                   echo "::error::Ownership violation: Dev A branch '${HEAD_REF}' modified Dev B exclusive file '${file}'."
                   ERRORS=$((ERRORS + 1))
                 fi
+                check_handoff_task_range "$file" "Dev A (Imran)" 1 23
                 ;;
               feat/suleyman-*|fix/suleyman-*)
                 if is_contract_file "$file"; then
-                  echo "::error::Dev B feature branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  echo "::error::Dev B branch '${HEAD_REF}' cannot modify contract file '${file}'. Open an isolated 'contract/*' PR instead."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_shared_infra_file "$file"; then
+                  echo "::error::Dev B branch '${HEAD_REF}' cannot modify dual-approval shared infra file '${file}'. Open an isolated 'contract/*' or 'infra/*' PR instead."
                   ERRORS=$((ERRORS + 1))
                 fi
                 if is_dev_a_exclusive "$file"; then
                   echo "::error::Ownership violation: Dev B branch '${HEAD_REF}' modified Dev A exclusive file '${file}'."
                   ERRORS=$((ERRORS + 1))
                 fi
+                check_handoff_task_range "$file" "Dev B (Suleyman)" 24 42
                 ;;
               contract/*)
                 if is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
-                  echo "::warning::Contract branch '${HEAD_REF}' also touched implementation file '${file}'. Prefer isolating contract changes when possible."
+                  echo "::error::Contract isolation violation: 'contract/*' branch '${HEAD_REF}' cannot mix non-contract app/crate implementation file '${file}'."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                ;;
+              infra/*)
+                if is_contract_file "$file"; then
+                  echo "::error::Contract file '${file}' must be modified on a 'contract/*' branch (got '${HEAD_REF}')."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
+                  echo "::error::Infra isolation violation: 'infra/*' branch '${HEAD_REF}' cannot mix app/crate implementation file '${file}'."
+                  ERRORS=$((ERRORS + 1))
                 fi
                 ;;
               *)
-                if is_contract_file "$file"; then
-                  echo "::error::Contract file '${file}' can only be modified on a 'contract/*' branch (got '${HEAD_REF}')."
+                if is_contract_file "$file" || is_shared_infra_file "$file" || is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
+                  echo "::error::Unrecognized branch '${HEAD_REF}' modified protected file '${file}'. Use 'feat/imran-*', 'fix/imran-*', 'feat/suleyman-*', 'fix/suleyman-*', 'contract/*', or 'infra/*'."
                   ERRORS=$((ERRORS + 1))
                 fi
                 ;;
             esac
-          done <<< "${CHANGED_FILES}"
+          done < "${DIFF_PATHS}"
 
           if [ "$ERRORS" -gt 0 ]; then
             echo "::error::Found ${ERRORS} ownership/contract policy violation(s)."

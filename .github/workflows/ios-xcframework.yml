@@ -1,32 +1,19 @@
 name: iOS XCFramework & iPadOS Build
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
     tags:
       - "v*"
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - "crates/**"
-      - "!crates/ink-sandbox/**"
-      - "apple/**"
-      - ".github/workflows/ios-xcframework.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - "crates/**"
-      - "!crates/ink-sandbox/**"
-      - "apple/**"
-      - ".github/workflows/ios-xcframework.yml"
   workflow_dispatch:
 
 concurrency:
-  group: ios-xcframework-${{ github.ref }}
+  group: ios-xcframework-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,16 +21,78 @@ env:
   IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 jobs:
+  changes:
+    name: Detect iOS / Rust Core Changes
+    runs-on: ubuntu-latest
+    outputs:
+      apple: ${{ steps.paths.outputs.apple }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Evaluate iOS build path filter
+        id: paths
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DIFF_PATHS="${RUNNER_TEMP}/paths.z"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            git diff --no-renames --name-only -z "${PR_BASE}...HEAD" > "${DIFF_PATHS}"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            if [ -z "${PUSH_BEFORE}" ] || [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+              echo "apple=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git diff --no-renames --name-only -z "${PUSH_BEFORE}" "${GITHUB_SHA}" > "${DIFF_PATHS}"
+          else
+            echo "apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Include all crates/** (excluding desktop-only crates/ink-sandbox/**), apple/**, Cargo manifests, and this workflow.
+          # Uses --no-renames -z so files moved out of apple/ or crates/ still trigger Apple validation.
+          APPLE_TRIGGER="false"
+          while IFS= read -r -d '' file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              crates/ink-sandbox/*)
+                continue
+                ;;
+              Cargo.toml|Cargo.lock|.cargo/*|crates/*|apple/*|.github/workflows/ios-xcframework.yml)
+                APPLE_TRIGGER="true"
+                break
+                ;;
+            esac
+          done < "${DIFF_PATHS}"
+          echo "apple=${APPLE_TRIGGER}" >> "$GITHUB_OUTPUT"
+
   build-xcframework:
     name: Build InkCore.xcframework & iPadOS App (macos-15)
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    timeout-minutes: 40
     runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Select latest stable Xcode
+      - name: Verify macOS-15 Xcode toolchain
         run: |
+          xcode-select -p
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
@@ -74,8 +123,8 @@ jobs:
       - name: Build host dylib & generate UniFFI Swift cold-path bindings
         run: |
           mkdir -p build/uniffi apple/Generated
-          cargo build -p ink-ffi --release
-          cargo run -p ink-ffi --features bindgen-cli --bin uniffi-bindgen -- \
+          cargo build --locked -p ink-ffi --release
+          cargo run --locked -p ink-ffi --features bindgen-cli --bin uniffi-bindgen -- \
             generate \
             --library target/release/libink_ffi.dylib \
             --language swift \
@@ -84,10 +133,10 @@ jobs:
           ls -la build/uniffi apple/Generated
 
       - name: Build libink_ffi.a for physical iPadOS (aarch64-apple-ios)
-        run: cargo build -p ink-ffi --release --target aarch64-apple-ios
+        run: cargo build --locked -p ink-ffi --release --target aarch64-apple-ios
 
       - name: Build libink_ffi.a for Apple Silicon iPad Simulator (aarch64-apple-ios-sim)
-        run: cargo build -p ink-ffi --release --target aarch64-apple-ios-sim
+        run: cargo build --locked -p ink-ffi --release --target aarch64-apple-ios-sim
 
       - name: Strip debug symbols from staticlib slices
         run: |
@@ -153,8 +202,9 @@ jobs:
             build/uniffi/ink_ffi.swift
           retention-days: 14
 
-      - name: Generate Xcode project via XcodeGen & build iPadOS Simulator shell
+      - name: Generate Xcode project via XcodeGen, build iPadOS shell & run ABI smoke tests
         run: |
+          set -euo pipefail
           mkdir -p apple/Frameworks
           rm -rf apple/Frameworks/InkCore.xcframework
           cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
@@ -164,3 +214,42 @@ jobs:
             -scheme InkForgeApp \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
+
+          SIM_UDID=$(python3 -c '
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in devs:
+                  if dev.get("isAvailable") and "iPad" in dev.get("name", ""):
+                      print(dev["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Running InkForgeSmokeTests on iPad Simulator UDID: ${SIM_UDID}"
+          xcodebuild test \
+            -project apple/InkForgeApp.xcodeproj \
+            -scheme InkForgeApp \
+            -destination "id=${SIM_UDID}" \
+            -only-testing:InkForgeTests/InkForgeSmokeTests \
+            CODE_SIGNING_ALLOWED=NO
+
+  result:
+    name: iPad gate
+    if: always()
+    needs: [changes, build-xcframework]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate iPad validation gate
+        env:
+          SCAN: ${{ needs.changes.result }}
+          REQUIRED: ${{ needs.changes.outputs.apple }}
+          BUILD: ${{ needs.build-xcframework.result }}
+        run: |
+          test "$SCAN" = "success"
+          if [ "$REQUIRED" = "true" ]; then
+            test "$BUILD" = "success"
+          else
+            test "$REQUIRED" = "false" && test "$BUILD" = "skipped"
+          fi

@@ -26,10 +26,11 @@ flowchart LR
 
 ---
 
-## `T-001`: Rust `ink-contracts` & `ink-math` Crate Mimarisi, `#[repr(C)]` Bellek Yerleşimleri ve Sıfır-Tahsisat (Zero-Allocation) Sıcak Yol Disiplini
+## `T-001`: `ink-math` Sıfır-Tahsisat (Zero-Allocation) Arena Temeli & `#[repr(C)]` Sözleşme Referansı
 
 ### 1. Görev Özeti & Kapsam
-- **Ne Yapılıyor:** Tüm çalışma alanının paylaşacağı C-ABI uyumlu `#[repr(C)]` temel veri yapılarını barındıran `crates/ink-contracts` crate'i ile 240 Hz sıcak yolda (`hot path`) tek bir dinamik bellek tahsisatı (`malloc`/`Box`/`Vec::push` yeniden boyutlandırma) yapmadan çalışabilen sabit kapasiteli arena/halka tampon (`FixedRing`, `ChunkArena`) altyapısını ve `crates/ink-math` crate iskeletini kurmak.
+- **Day-0 Sözleşme Sınırı (Önemli):** `crates/ink-contracts/` v1 (`RawTouchSample`, `CleanSample`, `StrokePoint`, `InkVertex`, `InkRibbonVertex`, `StampInstance`, `StrokePatchHeader`, `BrushConfigC`, `EraserSplitDescriptorC` ve tüm `const _: () = assert!` yerleşim kontrolleri) Day-0 itibarıyla `main` dalında zaten kilitlidir. **`T-001` yalnızca `crates/ink-math/` üzerinde çalışır**; aşağıdaki `ink-contracts` yerleşim örnekleri kanonik Day-0 sözleşme referansıdır ve sözleşme değişikliği gerekiyorsa ayrı bir çift onaylı `contract/*` PR'ı açılır.
+- **Ne Yapılıyor:** 240 Hz sıcak yolda (`hot path`) tek bir dinamik bellek tahsisatı (`malloc`/`Box`/`Vec::push` yeniden boyutlandırma) yapmadan çalışabilen sabit kapasiteli arena/halka tampon (`FixedRing`, `ScratchSlab`, `ChunkBuffer`), sayısal güvenli `Vec2`, `InkPipelineOptions` ve `LiveStrokePipeline` iskeletini `crates/ink-math/` içinde kurmak.
 - **Hangi Mimari Dersten Doğdu:**
   - *Freenotes dersi:* `libclipper2.so` içindeki `FDMetalStrokeVertex` (`56 B`, 14 float) + `SimpleVertex` (`20–24 B`) ikili vertex yerleşimi, sıkı `20–24 B` vuruş noktası hizalaması ve `libforecast.so` içindeki her karede heap tahsis eden `std::vector<std::vector<double>>` darboğazından kaçınma gereksinimi.
   - *CollaNote DK2 dersi:* `DK2Sample` (19 UIKit özelliği, `rollAngle`, `estimationUpdateIndex`) giriş verisinin sıcak yolda kompakt bir `InSample` yapısına indirgenmesi ve `PBStrokePoint` kalıcı şemasında genişlik hesaplandıktan sonra isteğe bağlı kuvvet/eğim alanlarından tasarruf edilmesi.
@@ -38,70 +39,71 @@ flowchart LR
 ### 2. Kesin Dosya & Modül Haritası
 
 ```text
-crates/ink-contracts/
+crates/ink-contracts/           # Day-0'da kilitli ortak sözleşme (T-001'de SALT-OKUNUR; DOKUNMA!)
 ├── Cargo.toml
 └── src/
-    ├── lib.rs              # Crate seviyesi lintler (#![deny(clippy::indexing_slicing, ...)]) ve re-export
-    ├── hot_path.rs         # RawTouchSample (48 B), CleanSample (40 B), StrokePoint (24 B), InkVertex (56 B), InkRibbonVertex (24 B), StampInstance (32 B), StrokePatchHeader (48 B), BrushConfigC (48 B)
-    ├── touch.rs            # TouchPhase, TouchInputKind, TouchFlags, ForceUpdate yardımcı sabitleri
-    ├── color.rs            # Rgba8, LinearRgba, BrushBlendMode
-    ├── error.rs            # InkError / InkFfiStatus (FFI uyumlu #[repr(i32)] hata kodları)
-    └── layout_checks.rs    # Compile-time static_assertions (size_of, align_of, offset_of!)
+    └── lib.rs                  # RawTouchSample (48 B), CleanSample (40 B), StrokePoint (24 B),
+                                # InkVertex (56 B), InkRibbonVertex (24 B), StampInstance (32 B),
+                                # StrokePatchHeader (48 B), BrushConfigC (48 B), EraserSplitDescriptorC (48 B),
+                                # InkFfiStatus, InkCoreError ve derleme zamanı size_of/align_of kilitleri
 
-crates/ink-math/
+crates/ink-math/                # T-001 münhasır çalışma alanı (Dev A)
 ├── Cargo.toml
 └── src/
-    ├── lib.rs              # Pipeline kök dışa aktarımları, sıkı lint politikası
-    ├── arena.rs            # FixedRing<T, N>, ScratchSlab, ChunkBuffer (sıfır heap sıcak yol)
-    ├── vec2.rs             # Vec2 (f64 / f32), sağlam hypot, clamp, safe_normalize, smoothstep
-    ├── options.rs          # InkPipelineOptions (CleanOptions, WidthOptions, SimplifyOptions, CentreLineOptions, OutlineOptions)
-    └── pipeline.rs         # LiveStrokePipeline çekirdek durum makinesi (T-002..T-005 bağlayıcısı)
+    ├── lib.rs                  # Pipeline kök dışa aktarımları, sıkı lint politikası, touch_flags / ForceUpdate
+    ├── arena.rs                # FixedRing<T, N>, ScratchSlab, ChunkBuffer (sıfır heap sıcak yol)
+    ├── vec2.rs                 # Vec2 (f64 / f32), sağlam hypot, clamp, safe_normalize, smoothstep
+    ├── options.rs              # InkPipelineOptions (CleanOptions, WidthOptions, SimplifyOptions, CentreLineOptions, OutlineOptions)
+    └── pipeline.rs             # LiveStrokePipeline çekirdek durum makinesi (T-002..T-005 bağlayıcısı)
 ```
 
-**`crates/ink-contracts/Cargo.toml` Bağımlılıkları:**
+**Kilitli `crates/ink-contracts/Cargo.toml` Referansı (Day-0 — Değiştirilmez):**
 ```toml
 [package]
 name = "ink-contracts"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
-bytemuck = { version = "1.18", features = ["derive", "min_const_generics"] }
-serde = { version = "1.0", features = ["derive"], optional = true }
-static_assertions = "1.1"
+serde = { workspace = true }
+thiserror = { workspace = true }
 
-[features]
-default = ["serde"]
-serde = ["dep:serde"]
+[lints]
+workspace = true
 ```
 
-**`crates/ink-math/Cargo.toml` Bağımlılıkları:**
+**Kilitli `crates/ink-math/Cargo.toml` (`--locked` Uyumlu):**
 ```toml
 [package]
 name = "ink-math"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
-ink-contracts = { path = "../ink-contracts" }
-bytemuck = "1.18"
-kurbo = "0.11"
-serde = { version = "1.0", features = ["derive"] }
+glam = { workspace = true }
+ink-contracts = { workspace = true }
+kurbo = { workspace = true }
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-proptest = "1.5"
-serde_json = "1.0"
-csv = "1.3"
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[lints]
+workspace = true
 ```
+*(Not: `T-001` ek crate veya `bytemuck` / `static_assertions` gerektirmez; `Cargo.lock` `--locked` ile %100 uyumlu kalır. `T-006` fikstür serileştirmesi ek bağımlılık gerektirirse çift onaylı paylaşımlı `Cargo.toml`/`Cargo.lock` ön-PR'ıyla kilitlenir.)*
 
 ### 3. Veri Yapıları & API Sözleşmeleri
 
-Her `#[repr(C)]` yapı **sıfır örtük dolgu baytı (zero implicit padding)** kuralıyla hizalanır; böylece `bytemuck::Pod` ve `Zeroable` türetmeleri UB (Undefined Behavior) riski olmadan derlenir ve Metal `device` tamponlarına doğrudan `memcpy`/zero-copy bağlanır:
+Her `#[repr(C)]` yapı **`crates/ink-contracts/src/lib.rs`** içinde **sıfır örtük dolgu baytı (zero implicit padding)** kuralıyla hizalı olarak Day-0'da kilitlenmiştir ve `core::mem::{size_of, align_of, offset_of}` doğrulamalarıyla Metal `device` tamponlarına doğrudan sıfır-kopya bağlanır (`bytemuck::Pod` türetmesine gerek yoktur; `T-001` içinde `crates/ink-contracts/src/lib.rs` tipleri salt okunur olarak `ink_contracts::*` üzerinden tüketilir):
 
 ```rust
-// crates/ink-contracts/src/hot_path.rs — docs/CONTRACTS.md §2 ile %100 bit-birebir hizalı!
-use bytemuck::{Pod, Zeroable};
+// crates/ink-math/src/options.rs (veya lib.rs) — ink-math yerel yardımcı sabit/tipleri
+// Paylaşılan C-ABI yapıları doğrudan `ink_contracts::*` (crates/ink-contracts/src/lib.rs) içinden alınır!
 
 pub mod touch_flags {
     pub const NONE: u16 = 0;
@@ -131,29 +133,10 @@ pub enum TouchInputKind {
     Trackpad = 3,
 }
 
-/// 48 bayt, 8-bayt hizalı, sıfır örtük dolgu.
-/// Swift InkTouchView (T-019) -> C-ABI (T-013) -> ink-math (T-002) doğrudan aktarım yapısı.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct RawTouchSample {
-    pub x: f32,                       // +0x00 (4 B) Sayfa koordinat sisteminde X (PDF pt)
-    pub y: f32,                       // +0x04 (4 B) Sayfa koordinat sisteminde Y (PDF pt)
-    pub force: f32,                   // +0x08 (4 B) Normalize kalem basıncı [0.0, 1.0] (tahmini ise ESTIMATED_FORCE biti)
-    pub altitude: f32,                // +0x0C (4 B) Kalem yükseklik açısı (rad: 0=yatay, π/2=dik)
-    pub azimuth: f32,                 // +0x10 (4 B) Kalem yönelim açısı (rad: [-π, π])
-    pub roll_angle: f32,              // +0x14 (4 B) Apple Pencil Pro barrel roll ([0, 2π]; destek yoksa 0.0)
-    pub timestamp_sec: f64,           // +0x18 (8 B) Monotonik zaman damgası (saniye)
-    pub estimation_update_index: u64, // +0x20 (8 B) Apple Pencil estimationUpdateIndex (yoksa 0)
-    pub phase: u8,                    // +0x28 (1 B) TouchPhase: 0=Began, 1=Moved, 2=Ended, 3=Cancelled, 4=Predicted
-    pub input_kind: u8,               // +0x29 (1 B) TouchInputKind: 0=Stylus, 1=Finger, 2=Mouse, 3=Trackpad
-    pub flags: u16,                   // +0x2A (2 B) touch_flags::*
-    pub zoom_scale: f32,              // +0x2C (4 B) Aktif viewport zoom ölçeği (> 0.0)
-}
-
-/// Gecikmeli gerçek kuvvet/eğim güncellemesi (ink_update_force -> ForceReconciler).
+/// Gecikmeli gerçek kuvvet/eğim güncellemesi (ink_update_force -> ForceReconciler, ink-math dahili).
 /// 24 bayt, 8-bayt hizalı, sıfır dolgu.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct ForceUpdate {
     pub estimation_update_index: u64, // +0x00 (8 B)
     pub real_force: f32,              // +0x08 (4 B) [0.0, 1.0]
@@ -164,113 +147,26 @@ pub struct ForceUpdate {
 ```
 
 ```rust
-// crates/ink-contracts/src/hot_path.rs (devam)
-
-/// 3-kanallı filtreleme (T-002) ve genişlik/kıskaç (T-003) ara çıktısı.
-/// 40 bayt, 4-bayt hizalı, sıfır örtük dolgu.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct CleanSample {
-    pub x: f32,          // +0x00 (4 B) Yumuşatılmış sayfa X
-    pub y: f32,          // +0x04 (4 B) Yumuşatılmış sayfa Y
-    pub vx: f32,         // +0x08 (4 B) Analitik/yumuşatılmış hız X (pt/s)
-    pub vy: f32,         // +0x0C (4 B) Analitik/yumuşatılmış hız Y (pt/s)
-    pub force: f32,      // +0x10 (4 B) Uzlaştırılmış & temizlenmiş kuvvet [0.0, 1.0]
-    pub radius: f32,     // +0x14 (4 B) Hesaplanmış yarıçap (width / 2.0, |dw/ds| <= 0.3 sonrası)
-    pub altitude: f32,   // +0x18 (4 B)
-    pub azimuth: f32,    // +0x1C (4 B)
-    pub roll_angle: f32, // +0x20 (4 B)
-    pub flags: u32,      // +0x24 (4 B) bit0=FROZEN, bit1=PENDING_FORCE, bit2=SHARP_CORNER
-}
-
-/// Bellek içi kompakt kalıcı vuruş noktası (3B RDP sonrası, SIMD ve binary codec dostu).
-/// 24 bayt, 4-bayt hizalı, sıfır örtük dolgu.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct StrokePoint {
-    pub x: f32,           // +0x00 (4 B) Sayfa uzayı X (PDF pt)
-    pub y: f32,           // +0x04 (4 B) Sayfa uzayı Y (PDF pt)
-    pub width: f32,       // +0x08 (4 B) Önceden pişirilmiş tam çizgi kalınlığı (pt; yarıçap = width * 0.5)
-    pub force: f32,       // +0x0C (4 B) [0.0, 1.0] (vektör kalemde disk codec'te isteğe bağlı atlanır)
-    pub tilt_packed: u32, // +0x10 (4 B) Paketli (altitude_u10 | azimuth_u11<<10 | roll_u11<<21)
-    pub dt_micros: u32,   // +0x14 (4 B) Önceki noktadan geçen mikrosaniye (ses timeOffset & delta codec)
-}
-```
-
-```rust
-// crates/ink-contracts/src/hot_path.rs (GPU köşe ve yama yapıları)
-
-/// Tam özellikli 56-bayt (14 x 4 B) GPU vuruş köşesi (Metal 3 / GLES 3.2 parite).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct InkVertex {
-    pub pos: [f32; 2],    // +0x00 (8 B) Sayfa uzayı (x, y)
-    pub normal: [f32; 2], // +0x08 (8 B) Birim dış normal (AA kenar yumuşatma)
-    pub uv: [f32; 2],     // +0x10 (8 B) (u: yay uzunluğu / genişlik, v: [-1, +1] kenar mesafesi)
-    pub color: [f32; 4],  // +0x18 (16 B) Premultiplied doğrusal RGBA
-    pub width: f32,       // +0x28 (4 B) Yerel çizgi kalınlığı (pt)
-    pub arc_length: f32,  // +0x2C (4 B) Kümülatif yay uzunluğu (kesikli/doku fazı)
-    pub edge_aa: f32,     // +0x30 (4 B) Analitik kenar mesafesi (-1..+1, fwidth AA)
-    pub brush_flags: u32, // +0x34 (4 B) bit0=HIGHLIGHTER, bit1=PREDICTED, bit2=TAPE, bit3=LASER
-}
-
-/// Hafif 24-bayt (6 x 4 B) vektör şerit köşesi (2.3x daha küçük bant genişliği!).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct InkRibbonVertex {
-    pub pos: [f32; 2],    // +0x00 (8 B) Dünya/sayfa konumu (x, y)
-    pub rgba_packed: u32, // +0x08 (4 B) Premultiplied RGBA8888
-    pub edge_dist: f32,   // +0x0C (4 B) [-1.0, +1.0] analitik fwidth AA
-    pub arc_length: f32,  // +0x10 (4 B) Kesikli/noktalı faz
-    pub flags: u32,       // +0x14 (4 B) brush_flags
-}
-
-/// 32-bayt GPU hardware-instanced damga örneği (Kurşun Kalem, Suluboya, Yumuşak Fırça).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct StampInstance {
-    pub center: [f32; 2],           // +0x00 (8 B) Damga merkezi (x, y)
-    pub size: [f32; 2],             // +0x08 (8 B) (yarıçap_x, yarıçap_y)
-    pub rotation_rad: f32,          // +0x10 (4 B) Fragment UV dönüş açısı
-    pub opacity: f32,               // +0x14 (4 B) [0.0, 1.0] eğim/basınç modüleli opaklık
-    pub rgba_packed: u32,           // +0x18 (4 B) Paketli renk
-    pub texture_slot_and_seed: u32, // +0x1C (4 B) Alt 16b: atlas slot ID, üst 16b: deterministik LCG seed
-}
-
-/// Triple-buffered MTLBuffer delta güncelleme başlığı (48 bayt, 8-bayt hizalı).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct StrokePatchHeader {
-    pub stroke_id_lo: u64,        // +0x00 (8 B)
-    pub stroke_id_hi: u64,        // +0x08 (8 B)
-    pub first_vertex_offset: u32, // +0x10 (4 B)
-    pub vertex_count: u32,        // +0x14 (4 B)
-    pub frozen_vertex_count: u32, // +0x18 (4 B)
-    pub stamp_count: u32,         // +0x1C (4 B)
-    pub dirty_min: [f32; 2],      // +0x20 (8 B)
-    pub dirty_max: [f32; 2],      // +0x28 (8 B)
-}
-
-/// Sıcak yol aktif fırça parametre paketi (48 bayt, 4-bayt hizalı).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct BrushConfigC {
-    pub brush_kind: u8,
-    pub width_source: u8,
-    pub nib_rule: u8,
-    pub rotation_mode: u8,
-    pub base_width: f32,
-    pub min_width_mul: f32,
-    pub max_width_mul: f32,
-    pub nib_angle_rad: f32,
-    pub nib_thin: f32,
-    pub streamline: f32,
-    pub opacity: f32,
-    pub rgba_packed: u32,
-    pub stamp_spacing: f32,
-    pub flags: u32,
-    pub reserved: u32,
-}
+// Kanonik Day-0 Referans (SALT-OKUNUR — crates/ink-contracts/src/lib.rs, docs/CONTRACTS.md §2 ile %100 hizalı!)
+// RawTouchSample (48 B, align 8): x(+0x00), y(+0x04), force(+0x08), altitude(+0x0C), azimuth(+0x10),
+//   roll_angle(+0x14), timestamp_sec(+0x18), estimation_update_index(+0x20),
+//   phase(+0x28), input_kind(+0x29), flags(+0x2A), zoom_scale(+0x2C)
+// CleanSample (40 B, align 4): x(+0x00), y(+0x04), vx(+0x08), vy(+0x0C), force(+0x10),
+//   radius(+0x14), altitude(+0x18), azimuth(+0x1C), roll_angle(+0x20), flags(+0x24)
+// StrokePoint (24 B, align 4): x(+0x00), y(+0x04), width(+0x08), force(+0x0C), tilt_packed(+0x10), dt_micros(+0x14)
+// InkVertex (56 B, align 4): pos(+0x00), normal(+0x08), uv(+0x10), color(+0x18),
+//   width(+0x28), arc_length(+0x2C), edge_aa(+0x30), brush_flags(+0x34)
+// InkRibbonVertex (24 B, align 4): pos(+0x00), rgba_packed(+0x08), edge_dist(+0x0C), arc_length(+0x10), flags(+0x14)
+// StampInstance (32 B, align 4): center(+0x00), size(+0x08), rotation_rad(+0x10),
+//   opacity(+0x14), rgba_packed(+0x18), texture_slot_and_seed(+0x1C)
+// StrokePatchHeader (48 B, align 8): stroke_id_lo(+0x00), stroke_id_hi(+0x08), first_vertex_offset(+0x10),
+//   vertex_count(+0x14), frozen_vertex_count(+0x18), stamp_count(+0x1C), dirty_min(+0x20), dirty_max(+0x28)
+// BrushConfigC (48 B, align 4): brush_kind..rotation_mode(+0x00..+0x03), base_width(+0x04)..reserved(+0x2C)
+// EraserSplitDescriptorC (48 B, align 8): removed_id_lo(+0x00)..reserved(+0x2C)
+pub use ink_contracts::{
+    BrushConfigC, CleanSample, EraserSplitDescriptorC, InkRibbonVertex, InkVertex,
+    RawTouchSample, StampInstance, StrokePatchHeader, StrokePoint,
+};
 ```
 
 ```rust
@@ -311,46 +207,48 @@ pub struct HotPathScratch {
 ```
 
 ### 4. Matematiksel Denklemler, Sabitler ve Adım Adım Algoritma
-1. **Derleme Zamanı Bellek Yerleşimi Doğrulama (`layout_checks.rs` — `docs/CONTRACTS.md` ile birebir):**
-   - `assert_eq_size!(RawTouchSample, [u8; 48]);` ve `assert_eq_align!(RawTouchSample, u64);`
-   - `assert_eq_size!(ForceUpdate, [u8; 24]);` ve `assert_eq_align!(ForceUpdate, u64);`
-   - `assert_eq_size!(CleanSample, [u8; 40]);` ve `assert_eq_align!(CleanSample, f32);`
-   - `assert_eq_size!(StrokePoint, [u8; 24]);` ve `assert_eq_align!(StrokePoint, f32);`
-   - `assert_eq_size!(InkVertex, [u8; 56]);` ve `assert_eq_align!(InkVertex, f32);`
-   - `assert_eq_size!(InkRibbonVertex, [u8; 24]);` ve `assert_eq_align!(InkRibbonVertex, f32);`
-   - `assert_eq_size!(StampInstance, [u8; 32]);` ve `assert_eq_align!(StampInstance, f32);`
-   - `assert_eq_size!(StrokePatchHeader, [u8; 48]);` ve `assert_eq_align!(StrokePatchHeader, u64);`
-   - `assert_eq_size!(BrushConfigC, [u8; 48]);` ve `assert_eq_align!(BrushConfigC, f32);`
-   - Her alanın ofseti `core::mem::offset_of!` ile derleme zamanında sabitlenir (C/Swift ABI kaymasını 0'a indirir).
+1. **Derleme Zamanı ve Test Bellek Yerleşimi Doğrulaması (`core::mem::{size_of, align_of, offset_of}` — `crates/ink-contracts/src/lib.rs` ve `docs/CONTRACTS.md` ile birebir):**
+   - `crates/ink-contracts/src/lib.rs` zaten 9 paylaşılan `#[repr(C)]` yapı için `const _: () = assert!(size_of::<T>() == ...)` ve `align_of::<T>() == ...` kilitlerini taşır.
+   - `crates/ink-math` birim testlerinde ek bağımlılık (`bytemuck` / `static_assertions`) olmadan doğrudan `core::mem::{size_of, align_of, offset_of}` kullanılarak şu yerleşimler ve alan ofsetleri doğrulanır:
+     - `RawTouchSample` (`48 B`, `align 8`, `offset_of!(RawTouchSample, timestamp_sec) == 0x18`, `zoom_scale == 0x2C`)
+     - `ForceUpdate` (`24 B`, `align 8`, `offset_of!(ForceUpdate, real_force) == 0x08`, `update_flags == 0x14`)
+     - `CleanSample` (`40 B`, `align 4`, `offset_of!(CleanSample, radius) == 0x14`, `flags == 0x24`)
+     - `StrokePoint` (`24 B`, `align 4`, `offset_of!(StrokePoint, tilt_packed) == 0x10`, `dt_micros == 0x14`)
+     - `InkVertex` (`56 B`, `align 4`, `offset_of!(InkVertex, color) == 0x18`, `brush_flags == 0x34`)
+     - `InkRibbonVertex` (`24 B`, `align 4`, `offset_of!(InkRibbonVertex, rgba_packed) == 0x08`, `flags == 0x14`)
+     - `StampInstance` (`32 B`, `align 4`, `offset_of!(StampInstance, rgba_packed) == 0x18`, `texture_slot_and_seed == 0x1C`)
+     - `StrokePatchHeader` (`48 B`, `align 8`, `offset_of!(StrokePatchHeader, dirty_min) == 0x20`, `dirty_max == 0x28`)
+     - `BrushConfigC` (`48 B`, `align 4`, `offset_of!(BrushConfigC, rgba_packed) == 0x20`, `reserved == 0x2C`)
+     - `EraserSplitDescriptorC` (`48 B`, `align 8`, `offset_of!(EraserSplitDescriptorC, first_point_offset) == 0x20`, `reserved == 0x2C`)
 2. **Sayısal Güvenlik Primitifleri (`vec2.rs`):**
-   - Tüm dışarıdan gelen `f32`/`f64` girdileri girişte `is_finite()` denetiminden geçirilir; `NaN` veya `±∞` içeren `RawTouchSample` sessizce reddedilir (`Err(InkError::InvalidInput)`).
+   - Tüm dışarıdan gelen `f32`/`f64` girdileri girişte `is_finite()` denetiminden geçirilir; `NaN` veya `±∞` içeren `RawTouchSample` (veya `zoom_scale <= 0.0`) sessizce reddedilir (`Err(InkError::InvalidInput)`).
    - `safe_normalize(v)` için $\|v\|_2 < 10^{-9}$ ise `None` döner (asla `0.0 / 0.0` üretmez).
    - `smoothstep(t)`: $u = \text{clamp}(t, 0, 1)$, sonuç $u^2(3 - 2u)$.
-3. **Sıcak Yol Lint Politikası (`crates/ink-contracts/src/lib.rs` ve `crates/ink-math/src/lib.rs`):**
+3. **Sıcak Yol Lint Politikası (`crates/ink-math/src/lib.rs`):**
    ```rust
-   #![deny(clippy::indexing_slicing)]
-   #![deny(clippy::unwrap_used)]
-   #![deny(clippy::expect_used)]
+   #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
    #![deny(clippy::panic)]
    #![warn(missing_docs)]
    ```
-   *(Yalnızca `#[cfg(test)]` modüllerinde `#![allow(clippy::unwrap_used, clippy::indexing_slicing)]` izin verilir.)*
+   *(Yalnızca `#[cfg(test)]` modüllerinde test ergonomi izinleri kullanılır.)*
 
 ### 5. TDD Test Planı & Kabul Kriterleri
-- **Birim Testler (`crates/ink-contracts` & `crates/ink-math`):**
-  1. `layout_and_bytemuck_roundtrip`: Her `#[repr(C)]` yapının `bytemuck::bytes_of` -> `bytemuck::from_bytes` tam eşleşmesi ve tüm `offset_of!` değerlerinin `docs/CONTRACTS.md` ile birebir doğrulanması.
+- **Birim Testler (`crates/ink-math` — mevcut `crates/ink-contracts/src/lib.rs` tipleri üzerinde `--locked`):**
+  1. `contract_layout_and_offsets_match_spec`: Mevcut `ink_contracts::*` `#[repr(C)]` yapıları ve yerel `ForceUpdate` üzerinde `core::mem::{size_of, align_of, offset_of}` ile tüm boyut, hizalama ve alan ofsetlerinin `docs/CONTRACTS.md` ile bit-birebir doğrulanması (sıfır `bytemuck` bağımlılığı!).
   2. `fixed_ring_wraparound_and_zero_panic`: `FixedRing<u32, 4>` üzerinde 10.000 `push_overwrite`, `pop_front`, sınır dışı `get(usize::MAX)` çağrılarında sıfır panik ve doğru FIFO sırası.
   3. `hot_path_zero_allocation_guard`: Özel sayıcı `#[global_allocator]` (`CountingAlloc`) ile `HotPathScratch::new()` sonrası 10.000 `RawTouchSample` işlenirken **tam `0` heap tahsisatı** (`alloc_count == 0`) doğrulaması!
   4. `nan_and_inf_rejection`: `x = f32::NAN`, `zoom_scale = 0.0`, `timestamp_sec = f64::INFINITY` girdilerinde paniksiz `Err(InkError::InvalidInput)` dönüşü.
 - **Doğrulama Komutları:**
   ```powershell
-  cargo test -p ink-contracts -p ink-math
-  cargo clippy -p ink-contracts -p ink-math --all-targets -- -D warnings
+  cargo test --locked -p ink-contracts -p ink-math
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  cargo clippy --locked -p ink-contracts -p ink-math --all-targets -- -D warnings
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   ```
-- **Kabul Kriterleri:** 0 derleyici/clippy uyarısı; tüm boyut/ofset iddiaları derleme zamanında geçer; sıcak yol tahsisat sayacı `== 0`.
+- **Kabul Kriterleri:** 0 derleyici/clippy uyarısı; tüm `size_of`/`align_of`/`offset_of` iddiaları geçer; sıcak yol tahsisat sayacı `== 0`.
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
-- **YAPMA:** `#[repr(C)]` struct içinde örtük hizalama boşluğu bırakıp `#[derive(Pod)]` kullanmak (derleme hatası verir veya C tarafıyla kayma yaratır). Her zaman büyük alanları başa koy ve gerekirse açık `_pad0: u32` alanı ekle.
+- **YAPMA:** `#[repr(C)]` struct içinde örtük hizalama boşluğu bırakmak (C/Swift/Metal tarafıyla kayma yaratır) veya `T-001` özellik dalında dondurulmuş `crates/ink-contracts/` dosyasına / `Cargo.lock`'a dokunmak. Her zaman büyük alanları başa koy, gerekirse açık `_pad0: u32` alanı ekle ve `core::mem::offset_of!` ile doğrula.
 - **YAPMA:** `crates/ink-math` içine `std::sync::Mutex` veya `tokio` eklemek; motor saf tek-iş-parçacıklı deterministik çekirdek olarak kalmalı, eşzamanlılık üst `ink-ffi` / Swift katmanında yönetilmelidir.
 - **YAPMA:** Sıcak yolda `vec[i]` indekslemesi veya `.unwrap()` / `.expect()` kullanmak (`#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]` derleme zamanında reddeder; ek savunma derinliği olarak `[profile.release]` `panic = "unwind"` + FFI `catch_unwind` bariyeri korunur).
 

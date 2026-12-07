@@ -50,10 +50,10 @@ flowchart LR
 
 | Görev ID | Başlık | Modül / Crate | Ön Koşul | Bağlı Sonraki Görevler |
 | :--- | :--- | :--- | :--- | :--- |
-| **`T-029`** | Yüksek Performanslı PDF Motoru, `PdfImageShrinker` & Navigasyon | `apple/InkForgeApp/PDF/` | `T-024`, `T-027` | `T-030`, `T-032`, `T-039` |
+| **`T-029`** | Yüksek Performanslı PDF Motoru, `PdfImageShrinker` & Navigasyon | `apple/InkForgeApp/PDF/` | `T-024`, `T-027` | `T-030`, `T-032` |
 | **`T-030`** | %100 Çevrimdışı Office-to-PDF Dönüştürücü (`WKWebView` + CSP) | `apple/InkForgeApp/OfficeConvert/` | `T-029` | `T-032` (`ReceiveImportHub`) |
-| **`T-031`** | Zengin Metin, Satır İçi LaTeX Kartları & `VisionKit` Tarayıcı/Kırpıcı | `apple/InkForgeApp/Workspace/Attachments/`, `crates/ink-doc/` | `T-024`, `T-026` | `T-032`, `T-040`, `T-041` |
-| **`T-032`** | OOM-Korumalı Bantlı Akış Dışa Aktarımı & İçe/Dışa Aktarım Merkezi | `crates/ink-doc/src/export/`, `apple/InkForgeApp/PDF/Export/` | `T-024`, `T-028`, `T-029`, `T-030`, `T-031` | `T-035`, `T-036` |
+| **`T-031`** | Zengin Metin, Satır İçi LaTeX Kartları & `VisionKit` Tarayıcı/Kırpıcı | `apple/InkForgeApp/Workspace/Attachments/`, `crates/ink-doc/` | `T-024`, `T-026`, `T-027` | `T-032`, `T-040`, `T-041` |
+| **`T-032`** | OOM-Korumalı Bantlı Akış Dışa Aktarımı & İçe/Dışa Aktarım Merkezi | `crates/ink-doc/src/export/`, `apple/InkForgeApp/PDF/Export/` | `T-024`, `T-025`, `T-028`, `T-029`, `T-030`, `T-031` | `T-036`, `T-042` |
 
 ---
 
@@ -87,7 +87,7 @@ apple/InkForgeApp/PDF/
 ├── PdfPasswordSheet.swift        # Şifreli PDF parola giriş arayüzü
 └── PdfMemoryBudget.swift         # task_info phys_footprint + min(avail*0.20, 400 MB) kapısı
 
-apple/InkForgeTests/
+apple/InkForgeTests/DevB/
 └── PdfEngineTests.swift          # 100 MP shrink, artımlı PDF geçerlilik, parola, outline, link testleri
 ```
 
@@ -704,8 +704,8 @@ Sonsuz bir beyaz tahta (`4096 × 20000 px`, `RGBA8888`) tek bir bitmap olarak be
    - **PDF Dışa Aktarım Çökme Bekçisi (`ExportCrashSentinel`):** İşlem başında `pdf-export-in-progress.json` yazar, bitişte siler; OS çizim sırasında uygulamayı sonlandırırsa bir sonraki açılışta sorunlu sayfa kullanıcıya raporlanır.
 3. **Saf Rust OpenXML `.pptx` Slayt Dışa Aktarıcısı (`crates/ink-doc/src/export/pptx_writer.rs`):**
    - Harici sunucu veya ağır SDK olmadan geçerli Microsoft PowerPoint `.pptx` (OOXML ZIP) paketini doğrudan sayfa sayfa akışla sentezler (`[Content_Types].xml`, `docProps/{core,app}.xml`, `ppt/presentation.xml`, `slideMaster1.xml`, `slideLayout1.xml`, `theme1.xml`, `ppt/media/slideN.jpg`, `ppt/slides/slideN.xml` + `_rels`).
-4. **`.lnote` Paylaşım Zarfı & `ReceiveImportHub`:**
-   - `.lnote` (`packageV2`) -> `.lnotezip` tek dosya paylaşımı (AirDrop / WhatsApp / Android).
+4. **`.lnote` Paylaşım Zarfı (Kanonik UTI: `com.inkforge.lnote`) & `ReceiveImportHub`:**
+   - `.lnote` (`packageV2`, kanonik Apple UTI: `com.inkforge.lnote`) -> `.lnotezip` tek dosya paylaşımı (AirDrop / WhatsApp / Android; `com.inkforge.notes.lnote` varyantı KULLANILMAZ).
    - `ReceiveImportHub`: `.pdf`, görseller (`.jpg`/`.png`/`.heic`), Office (`.docx`/`.pptx`/`.doc`/`.ppt` → `T-030`), `.lnote`/`.lnotezip` alımı; eşzamanlı içe aktarım sınırı **`max_concurrent_imports = 2`**, boş disk alanı ön kontrolü, kilitli not dışa aktarımında kasa doğrulaması!
 
 ### 2. Kesin Dosya & Modül Haritası
