@@ -7,12 +7,13 @@
 
 use ink_contracts::{BrushConfigC, CleanSample, RawTouchSample};
 
-use crate::arena::HotPathScratch;
+use crate::arena::{FixedRing, HotPathScratch, CLEAN_TAIL_CAPACITY};
+use crate::clean::merge::MergeOutcome;
+use crate::clean::CleanStage;
+#[cfg(test)]
+use crate::clean::CLEAN_FLAG_PENDING_FORCE;
 use crate::options::InkPipelineOptions;
-use crate::{force_update_flags, touch_flags, ForceUpdate, InkError, TouchPhase};
-
-/// Bit flag on [`CleanSample::flags`] indicating the sample still awaits real stylus force.
-const CLEAN_FLAG_PENDING_FORCE: u32 = 1 << 1;
+use crate::{force_update_flags, touch_flags, ForceUpdate, InkError};
 
 /// Lifecycle state of a [`LiveStrokePipeline`] instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +51,9 @@ pub struct LiveStrokePipeline {
     stroke_id_hi: u64,
     brush: BrushConfigC,
     scratch: HotPathScratch,
+    clean_stage: CleanStage,
     sample_count: u64,
+    synced_clean_total: u64,
 }
 
 impl LiveStrokePipeline {
@@ -66,7 +69,9 @@ impl LiveStrokePipeline {
             stroke_id_hi: 0,
             brush: BrushConfigC::default(),
             scratch: HotPathScratch::new(),
+            clean_stage: CleanStage::new(options.clean),
             sample_count: 0,
+            synced_clean_total: 0,
         })
     }
 
@@ -128,10 +133,14 @@ impl LiveStrokePipeline {
         Self::validate_brush(&brush)?;
 
         self.scratch.reset();
+        self.clean_stage.reset();
+        self.clean_stage
+            .set_default_radius((brush.base_width * 0.5).max(0.0));
         self.stroke_id_lo = stroke_id_lo;
         self.stroke_id_hi = stroke_id_hi;
         self.brush = brush;
         self.sample_count = 0;
+        self.synced_clean_total = 0;
         self.state = PipelineState::Active;
         Ok(())
     }
@@ -140,44 +149,48 @@ impl LiveStrokePipeline {
     ///
     /// - Rejects calls when no stroke is active with [`InkError::StrokeNotActive`].
     /// - Rejects non-finite floats or `zoom_scale <= 0.0` with [`InkError::InvalidInput`].
-    /// - Ignores [`TouchPhase::Predicted`] and [`touch_flags::HOVER`] samples so transient
+    /// - Ignores [`crate::TouchPhase::Predicted`] and [`touch_flags::HOVER`] samples so transient
     ///   predictions never contaminate the committed tail buffers.
+    /// - Returns [`SamplePushResult::Merged`] when absorbed into an active screen-space merge
+    ///   cluster, or [`SamplePushResult::Accepted`] when a new cleaned sample is opened/emitted.
     pub fn push_sample(&mut self, sample: RawTouchSample) -> Result<SamplePushResult, InkError> {
         if self.state != PipelineState::Active {
             return Err(InkError::StrokeNotActive);
         }
         Self::validate_raw_sample(&sample)?;
 
-        if sample.phase == TouchPhase::Predicted as u8 || (sample.flags & touch_flags::HOVER) != 0 {
+        let _ = self.clean_stage.push_raw(sample)?;
+        let outcome = self.clean_stage.last_outcome();
+        if matches!(outcome, MergeOutcome::Ignored) {
             return Ok(SamplePushResult::Ignored);
         }
 
-        let radius = (self.brush.base_width * 0.5).max(0.0);
-        let clean_flags = if (sample.flags & touch_flags::ESTIMATED_FORCE) != 0 {
-            CLEAN_FLAG_PENDING_FORCE
-        } else {
-            0
-        };
-        let clean = CleanSample {
-            x: sample.x,
-            y: sample.y,
-            vx: 0.0,
-            vy: 0.0,
-            force: sample.force,
-            radius,
-            altitude: sample.altitude,
-            azimuth: sample.azimuth,
-            roll_angle: sample.roll_angle,
-            flags: clean_flags,
-        };
+        let new_total = self.clean_stage.total_logical_samples();
+        let prev_total = self.synced_clean_total;
+        let delta = new_total.saturating_sub(prev_total);
+        for _ in 0..delta {
+            let _ = self
+                .scratch
+                .clean_tail
+                .push_overwrite(CleanSample::default());
+        }
+        sync_clean_tail_suffix(&mut self.scratch.clean_tail, self.clean_stage.last_output());
+        self.synced_clean_total = new_total;
 
         let _ = self.scratch.raw_tail.push_overwrite(sample);
-        let _ = self.scratch.clean_tail.push_overwrite(clean);
-        self.sample_count = self.sample_count.saturating_add(1);
-        Ok(SamplePushResult::Accepted)
+
+        if self.clean_stage.last_was_cluster_merge()
+            || (matches!(outcome, MergeOutcome::Merged) && new_total == prev_total)
+        {
+            Ok(SamplePushResult::Merged)
+        } else {
+            self.sample_count = self.sample_count.saturating_add(1);
+            Ok(SamplePushResult::Accepted)
+        }
     }
 
-    /// Applies a delayed real force/tilt update to a matching pending sample in the live tail ring.
+    /// Applies a delayed real force/tilt update to a matching pending sample in the live tail ring
+    /// and recalculates the affected force smoothing window in [`CleanStage`].
     ///
     /// Returns `Ok(true)` if a matching `estimation_update_index` was found and updated in place,
     /// `Ok(false)` if the index is `0` or no longer present in the live tail ring,
@@ -197,6 +210,7 @@ impl LiveStrokePipeline {
             return Ok(false);
         }
 
+        let mut raw_matched = false;
         let tail_len = self.scratch.raw_tail.len();
         for idx in 0..tail_len {
             let matched = self
@@ -216,21 +230,40 @@ impl LiveStrokePipeline {
                         raw.flags &= !touch_flags::ESTIMATED_ALTITUDE;
                     }
                 }
-                if let Some(clean) = self.scratch.clean_tail.get_mut(idx) {
-                    clean.force = update.real_force;
-                    clean.altitude = update.real_altitude;
-                    clean.azimuth = update.real_azimuth;
-                    if (update.update_flags & force_update_flags::FORCE_FINAL) != 0 {
-                        clean.flags &= !CLEAN_FLAG_PENDING_FORCE;
-                    }
-                }
-                return Ok(true);
+                raw_matched = true;
             }
         }
-        Ok(false)
+
+        let clean_patched = self.clean_stage.patch_force(update);
+        if let Some(range) = clean_patched.clone() {
+            let buf_len = self.clean_stage.buffered_len();
+            let clean_tail_len = self.scratch.clean_tail.len();
+            if buf_len > 0 && clean_tail_len > 0 {
+                for idx in range {
+                    let Some(dist_from_end) = buf_len
+                        .checked_sub(1)
+                        .and_then(|last| last.checked_sub(idx))
+                    else {
+                        continue;
+                    };
+                    if dist_from_end < clean_tail_len {
+                        let tail_idx = clean_tail_len - 1 - dist_from_end;
+                        if let (Some(updated), Some(dst)) = (
+                            self.clean_stage.get_clean(idx),
+                            self.scratch.clean_tail.get_mut(tail_idx),
+                        ) {
+                            *dst = updated;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(raw_matched || clean_patched.is_some())
     }
 
-    /// Finalizes the active stroke and transitions to [`PipelineState::Ended`].
+    /// Finalizes the active stroke, flushes and freezes [`CleanStage`], and transitions to
+    /// [`PipelineState::Ended`].
     ///
     /// Returns the number of finalized samples retained in the hot-path tail ring, or
     /// [`InkError::StrokeNotActive`] if no stroke is active.
@@ -238,6 +271,17 @@ impl LiveStrokePipeline {
         if self.state != PipelineState::Active {
             return Err(InkError::StrokeNotActive);
         }
+        let _ = self.clean_stage.finish();
+        let new_total = self.clean_stage.total_logical_samples();
+        let delta = new_total.saturating_sub(self.synced_clean_total);
+        for _ in 0..delta {
+            let _ = self
+                .scratch
+                .clean_tail
+                .push_overwrite(CleanSample::default());
+        }
+        sync_clean_tail_suffix(&mut self.scratch.clean_tail, self.clean_stage.last_output());
+        self.synced_clean_total = new_total;
         self.state = PipelineState::Ended;
         Ok(self.scratch.clean_tail.len())
     }
@@ -245,9 +289,11 @@ impl LiveStrokePipeline {
     /// Cancels the active stroke and resets scratch buffers in place without deallocating capacity.
     pub fn cancel_stroke(&mut self) {
         self.scratch.reset();
+        self.clean_stage.reset();
         self.stroke_id_lo = 0;
         self.stroke_id_hi = 0;
         self.sample_count = 0;
+        self.synced_clean_total = 0;
         self.state = PipelineState::Cancelled;
     }
 
@@ -286,6 +332,17 @@ impl LiveStrokePipeline {
         &mut self.scratch
     }
 
+    /// Returns a shared reference to the 3-channel [`CleanStage`] owned by this pipeline.
+    #[must_use]
+    pub const fn clean_stage(&self) -> &CleanStage {
+        &self.clean_stage
+    }
+
+    /// Returns a mutable reference to the 3-channel [`CleanStage`] owned by this pipeline.
+    pub fn clean_stage_mut(&mut self) -> &mut CleanStage {
+        &mut self.clean_stage
+    }
+
     /// Returns the total number of accepted samples ingested during the current/last stroke.
     #[must_use]
     pub const fn sample_count(&self) -> u64 {
@@ -293,9 +350,31 @@ impl LiveStrokePipeline {
     }
 }
 
+fn sync_clean_tail_suffix(
+    clean_tail: &mut FixedRing<CleanSample, CLEAN_TAIL_CAPACITY>,
+    suffix: &[CleanSample],
+) {
+    let tail_len = clean_tail.len();
+    let copy_count = suffix.len().min(tail_len);
+    if copy_count == 0 {
+        return;
+    }
+    let src_start = suffix.len() - copy_count;
+    let dst_start = tail_len - copy_count;
+    for offset in 0..copy_count {
+        if let (Some(src), Some(dst)) = (
+            suffix.get(src_start + offset),
+            clean_tail.get_mut(dst_start + offset),
+        ) {
+            *dst = *src;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TouchPhase;
 
     fn valid_sample(x: f32, y: f32, t: f64) -> RawTouchSample {
         RawTouchSample {
