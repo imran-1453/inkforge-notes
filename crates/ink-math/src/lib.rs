@@ -13,18 +13,20 @@ use core::fmt;
 use core::mem::{align_of, offset_of, size_of};
 
 pub mod arena;
+pub mod clean;
 pub mod options;
 pub mod pipeline;
 pub mod vec2;
 
 pub use arena::{ChunkBuffer, FixedRing, HotPathScratch, ScratchSlab};
+pub use clean::{CleanOutputSlice, CleanStage};
 pub use ink_contracts::{
     BrushConfigC, CleanSample, EraserSplitDescriptorC, InkRibbonVertex, InkVertex, RawTouchSample,
     StampInstance, StrokePatchHeader, StrokePoint,
 };
 pub use options::{
-    CentreLineOptions, CleanOptions, InkPipelineOptions, OutlineOptions, SimplifyOptions,
-    WidthOptions,
+    CentreLineOptions, CleanOptions, InkPipelineOptions, OneEuroParams, OutlineOptions,
+    PositionSmoothing, ScalarSmoothing, SimplifyOptions, WidthOptions,
 };
 pub use pipeline::{LiveStrokePipeline, PipelineState, SamplePushResult};
 pub use vec2::{clamp, hypot, safe_normalize, smoothstep, Vec2};
