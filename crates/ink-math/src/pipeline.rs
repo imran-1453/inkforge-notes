@@ -8,12 +8,13 @@
 use ink_contracts::{BrushConfigC, CleanSample, RawTouchSample};
 
 use crate::arena::{FixedRing, HotPathScratch, CLEAN_TAIL_CAPACITY};
-use crate::clean::merge::MergeOutcome;
+use crate::clean::merge::{MergeOutcome, MergedSample};
 use crate::clean::CleanStage;
 #[cfg(test)]
 use crate::clean::CLEAN_FLAG_PENDING_FORCE;
-use crate::options::InkPipelineOptions;
-use crate::{force_update_flags, touch_flags, ForceUpdate, InkError};
+use crate::options::{InkPipelineOptions, NibRule, WidthOptions, WidthSource};
+use crate::width::{WidthSampleMeta, WidthStage, WidthUpdateOutcome};
+use crate::{force_update_flags, touch_flags, ForceUpdate, InkError, TouchInputKind};
 
 /// Lifecycle state of a [`LiveStrokePipeline`] instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +53,11 @@ pub struct LiveStrokePipeline {
     brush: BrushConfigC,
     scratch: HotPathScratch,
     clean_stage: CleanStage,
+    width_stage: WidthStage,
     sample_count: u64,
     synced_clean_total: u64,
+    clean_frozen_total: usize,
+    last_sample_ts: f64,
 }
 
 impl LiveStrokePipeline {
@@ -62,6 +66,8 @@ impl LiveStrokePipeline {
     /// This is the ONLY entry point that allocates heap memory for scratch buffers.
     pub fn new(options: InkPipelineOptions) -> Result<Self, InkError> {
         options.validate()?;
+        let mut width_stage = WidthStage::new(options.width);
+        width_stage.set_external_clean_freeze(true);
         Ok(Self {
             options,
             state: PipelineState::Idle,
@@ -70,8 +76,11 @@ impl LiveStrokePipeline {
             brush: BrushConfigC::default(),
             scratch: HotPathScratch::new(),
             clean_stage: CleanStage::new(options.clean),
+            width_stage,
             sample_count: 0,
             synced_clean_total: 0,
+            clean_frozen_total: 0,
+            last_sample_ts: 0.0,
         })
     }
 
@@ -136,11 +145,17 @@ impl LiveStrokePipeline {
         self.clean_stage.reset();
         self.clean_stage
             .set_default_radius((brush.base_width * 0.5).max(0.0));
+        self.width_stage.reset();
+        self.width_stage
+            .reconfigure(merge_brush_into_width_options(self.options.width, &brush));
+        self.width_stage.set_external_clean_freeze(true);
         self.stroke_id_lo = stroke_id_lo;
         self.stroke_id_hi = stroke_id_hi;
         self.brush = brush;
         self.sample_count = 0;
         self.synced_clean_total = 0;
+        self.clean_frozen_total = 0;
+        self.last_sample_ts = 0.0;
         self.state = PipelineState::Active;
         Ok(())
     }
@@ -159,22 +174,35 @@ impl LiveStrokePipeline {
         }
         Self::validate_raw_sample(&sample)?;
 
-        let _ = self.clean_stage.push_raw(sample)?;
+        let newly_frozen_count = self.clean_stage.push_raw(sample)?.newly_frozen_range.len();
         let outcome = self.clean_stage.last_outcome();
         if matches!(outcome, MergeOutcome::Ignored) {
             return Ok(SamplePushResult::Ignored);
         }
 
+        self.clean_frozen_total = self.clean_frozen_total.saturating_add(newly_frozen_count);
+        if self.synced_clean_total == 0 || sample.timestamp_sec > self.last_sample_ts {
+            self.last_sample_ts = sample.timestamp_sec;
+        }
+
         let new_total = self.clean_stage.total_logical_samples();
         let prev_total = self.synced_clean_total;
         let delta = new_total.saturating_sub(prev_total);
+        let prev_total_usize = usize::try_from(prev_total).unwrap_or(usize::MAX);
+        let new_total_usize = usize::try_from(new_total).unwrap_or(usize::MAX);
+
+        self.sync_width_stage_after_push(sample, outcome, prev_total_usize, new_total_usize);
+
         for _ in 0..delta {
             let _ = self
                 .scratch
                 .clean_tail
                 .push_overwrite(CleanSample::default());
         }
-        sync_clean_tail_suffix(&mut self.scratch.clean_tail, self.clean_stage.last_output());
+        sync_clean_tail_suffix(
+            &mut self.scratch.clean_tail,
+            self.width_stage.clean_samples(),
+        );
         self.synced_clean_total = new_total;
 
         let _ = self.scratch.raw_tail.push_overwrite(sample);
@@ -235,31 +263,60 @@ impl LiveStrokePipeline {
         }
 
         let clean_patched = self.clean_stage.patch_force(update);
-        if let Some(range) = clean_patched.clone() {
-            let buf_len = self.clean_stage.buffered_len();
-            let clean_tail_len = self.scratch.clean_tail.len();
-            if buf_len > 0 && clean_tail_len > 0 {
-                for idx in range {
-                    let Some(dist_from_end) = buf_len
-                        .checked_sub(1)
-                        .and_then(|last| last.checked_sub(idx))
-                    else {
-                        continue;
-                    };
-                    if dist_from_end < clean_tail_len {
-                        let tail_idx = clean_tail_len - 1 - dist_from_end;
-                        if let (Some(updated), Some(dst)) = (
-                            self.clean_stage.get_clean(idx),
-                            self.scratch.clean_tail.get_mut(tail_idx),
-                        ) {
-                            *dst = updated;
+        let buf_len = self.clean_stage.buffered_len();
+        let total_usize = usize::try_from(self.synced_clean_total).unwrap_or(0);
+        let buf_base_seq = total_usize.saturating_sub(buf_len);
+
+        let clean_stage = &self.clean_stage;
+        let width_outcome = self
+            .width_stage
+            .apply_force_update_with_clean_sync(update, |seq| {
+                let range = clean_patched.as_ref()?;
+                let buf_idx = seq.checked_sub(buf_base_seq)?;
+                if range.contains(&buf_idx) {
+                    clean_stage.get_clean(buf_idx).map(|c| c.force)
+                } else {
+                    None
+                }
+            })?;
+
+        match width_outcome {
+            WidthUpdateOutcome::Reconciled { .. } => {
+                let _ = self
+                    .width_stage
+                    .advance_freeze_frontier(self.clean_frozen_total, self.last_sample_ts);
+                sync_clean_tail_suffix(
+                    &mut self.scratch.clean_tail,
+                    self.width_stage.clean_samples(),
+                );
+                Ok(true)
+            }
+            WidthUpdateOutcome::LateDropped { .. } => Ok(false),
+            WidthUpdateOutcome::UnknownIndex => {
+                if let Some(range) = clean_patched.clone() {
+                    let width_frozen = self.width_stage.frozen_point_count();
+                    let mut dirty_from = usize::MAX;
+                    for buf_idx in range {
+                        let seq = buf_base_seq.saturating_add(buf_idx);
+                        if seq >= width_frozen {
+                            if let Some(updated) = self.clean_stage.get_clean(buf_idx) {
+                                if self.width_stage.update_unfrozen_sample(seq, updated, None) {
+                                    dirty_from = dirty_from.min(seq);
+                                }
+                            }
                         }
                     }
+                    if dirty_from != usize::MAX {
+                        self.width_stage.recompute_unfrozen_from(dirty_from);
+                        sync_clean_tail_suffix(
+                            &mut self.scratch.clean_tail,
+                            self.width_stage.clean_samples(),
+                        );
+                    }
                 }
+                Ok(raw_matched || clean_patched.is_some())
             }
         }
-
-        Ok(raw_matched || clean_patched.is_some())
     }
 
     /// Finalizes the active stroke, flushes and freezes [`CleanStage`], and transitions to
@@ -271,16 +328,54 @@ impl LiveStrokePipeline {
         if self.state != PipelineState::Active {
             return Err(InkError::StrokeNotActive);
         }
-        let _ = self.clean_stage.finish();
+        let newly_frozen = self.clean_stage.finish().newly_frozen_range.len();
+        self.clean_frozen_total = self.clean_frozen_total.saturating_add(newly_frozen);
         let new_total = self.clean_stage.total_logical_samples();
-        let delta = new_total.saturating_sub(self.synced_clean_total);
+        let prev_total = self.synced_clean_total;
+        let delta = new_total.saturating_sub(prev_total);
+        let prev_total_usize = usize::try_from(prev_total).unwrap_or(usize::MAX);
+        let new_total_usize = usize::try_from(new_total).unwrap_or(usize::MAX);
+
+        let out_slice = self.clean_stage.last_output();
+        let out_start_seq = new_total_usize.saturating_sub(out_slice.len());
+        let width_frozen = self.width_stage.frozen_point_count();
+
+        for seq in prev_total_usize..new_total_usize {
+            let clean = seq
+                .checked_sub(out_start_seq)
+                .and_then(|i| out_slice.get(i))
+                .copied()
+                .unwrap_or_default();
+            let meta = WidthSampleMeta {
+                timestamp_s: self.last_sample_ts,
+                clean_frozen: true,
+                ..WidthSampleMeta::default()
+            };
+            let _ = self.width_stage.push_sample(clean, meta);
+        }
+
+        let refresh_start = out_start_seq.max(width_frozen);
+        for seq in refresh_start..new_total_usize {
+            if let Some(&clean) = seq
+                .checked_sub(out_start_seq)
+                .and_then(|i| out_slice.get(i))
+            {
+                let _ = self.width_stage.update_unfrozen_sample(seq, clean, None);
+            }
+        }
+        self.width_stage.recompute_unfrozen_from(refresh_start);
+        let _ = self.width_stage.finish();
+
         for _ in 0..delta {
             let _ = self
                 .scratch
                 .clean_tail
                 .push_overwrite(CleanSample::default());
         }
-        sync_clean_tail_suffix(&mut self.scratch.clean_tail, self.clean_stage.last_output());
+        sync_clean_tail_suffix(
+            &mut self.scratch.clean_tail,
+            self.width_stage.clean_samples(),
+        );
         self.synced_clean_total = new_total;
         self.state = PipelineState::Ended;
         Ok(self.scratch.clean_tail.len())
@@ -290,10 +385,13 @@ impl LiveStrokePipeline {
     pub fn cancel_stroke(&mut self) {
         self.scratch.reset();
         self.clean_stage.reset();
+        self.width_stage.reset();
         self.stroke_id_lo = 0;
         self.stroke_id_hi = 0;
         self.sample_count = 0;
         self.synced_clean_total = 0;
+        self.clean_frozen_total = 0;
+        self.last_sample_ts = 0.0;
         self.state = PipelineState::Cancelled;
     }
 
@@ -343,11 +441,203 @@ impl LiveStrokePipeline {
         &mut self.clean_stage
     }
 
+    /// Returns a shared reference to the dynamic width and force-reconciliation [`WidthStage`].
+    #[must_use]
+    pub const fn width_stage(&self) -> &WidthStage {
+        &self.width_stage
+    }
+
+    /// Returns a mutable reference to the dynamic width and force-reconciliation [`WidthStage`].
+    pub fn width_stage_mut(&mut self) -> &mut WidthStage {
+        &mut self.width_stage
+    }
+
     /// Returns the total number of accepted samples ingested during the current/last stroke.
     #[must_use]
     pub const fn sample_count(&self) -> u64 {
         self.sample_count
     }
+
+    fn sync_width_stage_after_push(
+        &mut self,
+        raw: RawTouchSample,
+        outcome: MergeOutcome,
+        prev_total: usize,
+        new_total: usize,
+    ) {
+        let out_slice = self.clean_stage.last_output();
+        let out_start_seq = new_total.saturating_sub(out_slice.len());
+        let clean_at = |seq: usize| -> CleanSample {
+            seq.checked_sub(out_start_seq)
+                .and_then(|i| out_slice.get(i))
+                .copied()
+                .unwrap_or_default()
+        };
+
+        let delta = new_total.saturating_sub(prev_total);
+        let raw_meta = width_meta_from_raw(&raw);
+
+        match outcome {
+            MergeOutcome::Ignored => return,
+            MergeOutcome::Merged => {
+                if delta == 0 {
+                    if let Some(last_seq) = new_total.checked_sub(1) {
+                        let _ = self.width_stage.update_unfrozen_sample(
+                            last_seq,
+                            clean_at(last_seq),
+                            Some(raw_meta),
+                        );
+                    }
+                } else {
+                    for seq in prev_total..new_total {
+                        let _ = self.width_stage.push_sample(clean_at(seq), raw_meta);
+                    }
+                }
+            }
+            MergeOutcome::Emitted(first) => {
+                let first_meta = width_meta_from_merged(&first);
+                if delta == 0 {
+                    if let Some(last_seq) = new_total.checked_sub(1) {
+                        let _ = self.width_stage.update_unfrozen_sample(
+                            last_seq,
+                            clean_at(last_seq),
+                            Some(first_meta),
+                        );
+                    }
+                } else if delta == 1 {
+                    let is_same_as_raw = first.timestamp_sec.to_bits()
+                        == raw.timestamp_sec.to_bits()
+                        && first.phase == raw.phase;
+                    if is_same_as_raw {
+                        let _ = self
+                            .width_stage
+                            .push_sample(clean_at(prev_total), first_meta);
+                    } else {
+                        if let Some(prev_seq) = prev_total.checked_sub(1) {
+                            let _ = self.width_stage.update_unfrozen_sample(
+                                prev_seq,
+                                clean_at(prev_seq),
+                                Some(first_meta),
+                            );
+                        }
+                        let _ = self.width_stage.push_sample(clean_at(prev_total), raw_meta);
+                    }
+                } else {
+                    let _ = self
+                        .width_stage
+                        .push_sample(clean_at(prev_total), first_meta);
+                    for seq in (prev_total + 1)..new_total {
+                        let _ = self.width_stage.push_sample(clean_at(seq), raw_meta);
+                    }
+                }
+            }
+            MergeOutcome::EmittedTwo(first, second) => {
+                let first_meta = width_meta_from_merged(&first);
+                let second_meta = width_meta_from_merged(&second);
+                if delta == 1 {
+                    if let Some(prev_seq) = prev_total.checked_sub(1) {
+                        let _ = self.width_stage.update_unfrozen_sample(
+                            prev_seq,
+                            clean_at(prev_seq),
+                            Some(first_meta),
+                        );
+                    }
+                    let _ = self
+                        .width_stage
+                        .push_sample(clean_at(prev_total), second_meta);
+                } else if delta >= 2 {
+                    let _ = self
+                        .width_stage
+                        .push_sample(clean_at(prev_total), first_meta);
+                    let _ = self
+                        .width_stage
+                        .push_sample(clean_at(prev_total + 1), second_meta);
+                    for seq in (prev_total + 2)..new_total {
+                        let _ = self.width_stage.push_sample(clean_at(seq), raw_meta);
+                    }
+                }
+            }
+        }
+
+        self.refresh_unfrozen_width_tail(new_total);
+    }
+
+    fn refresh_unfrozen_width_tail(&mut self, new_total: usize) {
+        let out_slice = self.clean_stage.last_output();
+        let out_start_seq = new_total.saturating_sub(out_slice.len());
+        let width_frozen = self.width_stage.frozen_point_count();
+        let refresh_start = out_start_seq.max(width_frozen);
+        for seq in refresh_start..new_total {
+            if let Some(&clean) = seq
+                .checked_sub(out_start_seq)
+                .and_then(|i| out_slice.get(i))
+            {
+                let _ = self.width_stage.update_unfrozen_sample(seq, clean, None);
+            }
+        }
+        self.width_stage.recompute_unfrozen_from(refresh_start);
+        let _ = self
+            .width_stage
+            .advance_freeze_frontier(self.clean_frozen_total, self.last_sample_ts);
+    }
+}
+
+fn width_meta_from_raw(raw: &RawTouchSample) -> WidthSampleMeta {
+    WidthSampleMeta {
+        timestamp_s: raw.timestamp_sec,
+        input_kind: TouchInputKind::from_u8(raw.input_kind).unwrap_or(TouchInputKind::Stylus),
+        max_force: 1.0,
+        estimation_update_index: raw.estimation_update_index,
+        awaits_force: (raw.flags & touch_flags::ESTIMATED_FORCE) != 0,
+        has_roll: (raw.flags & touch_flags::HAS_ROLL) != 0,
+        clean_frozen: false,
+    }
+}
+
+fn width_meta_from_merged(merged: &MergedSample) -> WidthSampleMeta {
+    WidthSampleMeta {
+        timestamp_s: merged.timestamp_sec,
+        input_kind: TouchInputKind::from_u8(merged.input_kind).unwrap_or(TouchInputKind::Stylus),
+        max_force: 1.0,
+        estimation_update_index: merged.estimation_update_index,
+        awaits_force: (merged.flags & touch_flags::ESTIMATED_FORCE) != 0,
+        has_roll: (merged.flags & touch_flags::HAS_ROLL) != 0,
+        clean_frozen: false,
+    }
+}
+
+fn merge_brush_into_width_options(base: WidthOptions, brush: &BrushConfigC) -> WidthOptions {
+    let mut opts = base;
+    if brush.base_width > 0.0 && brush.base_width.is_finite() {
+        opts.base_pen_width_pt = f64::from(brush.base_width);
+    }
+    if brush.min_width_mul > 0.0
+        && brush.min_width_mul.is_finite()
+        && brush.max_width_mul.is_finite()
+        && brush.max_width_mul >= brush.min_width_mul
+    {
+        opts.min_width_ratio = f64::from(brush.min_width_mul);
+        opts.max_width_ratio = f64::from(brush.max_width_mul);
+    }
+    match brush.width_source {
+        1 => opts.source = WidthSource::Force,
+        2 => opts.source = WidthSource::Speed,
+        3 => opts.source = WidthSource::ForceAndSpeed,
+        4 => opts.source = WidthSource::Nib,
+        _ => {}
+    }
+    match brush.nib_rule {
+        1 => opts.nib_rule = NibRule::DownStroke,
+        2 => opts.nib_rule = NibRule::BroadEdge,
+        _ => {}
+    }
+    if (brush.nib_angle_rad != 0.0 || brush.nib_rule != 0) && brush.nib_angle_rad.is_finite() {
+        opts.nib_angle_deg = f64::from(brush.nib_angle_rad).to_degrees();
+    }
+    if brush.nib_thin > 0.0 && brush.nib_thin <= 1.0 && brush.nib_thin.is_finite() {
+        opts.nib_thin_ratio = f64::from(brush.nib_thin);
+    }
+    opts
 }
 
 fn sync_clean_tail_suffix(
