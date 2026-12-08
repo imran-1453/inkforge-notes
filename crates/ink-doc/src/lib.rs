@@ -2,47 +2,27 @@
 //!
 //! Owned by Dev B (Süleyman). See `docs/specs/05_document_format_storage_and_undo.md` (`T-024`..`T-026`).
 
-use serde::{Deserialize, Serialize};
+pub mod atomic_io;
+pub mod basenote;
+pub mod chunk_store;
+pub mod error;
+pub mod format;
+pub mod manifest;
+pub mod packager;
+pub mod page;
+pub mod recovery;
+pub mod zip_envelope;
 
-/// Canonical `.lnote` package format identifier (`manifest.lnm` `"format"` field).
-pub const FORMAT_ID: &str = "lnote-packageV2";
-
-/// Current `.lnote` container schema version.
-pub const FORMAT_VERSION: u32 = 2;
-
-/// Minimum reader version required to open a package without silent data loss.
-pub const MIN_READER_VERSION: u32 = 2;
-
-/// Top-level `manifest.lnm` guard written inside every `.lnote` container.
-///
-/// Serializes to `camelCase` JSON matching `docs/CONTRACTS.md` §5.1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PackageManifest {
-    pub format: String,
-    pub format_version: u32,
-    pub min_reader: u32,
-    pub writer_version: String,
-    pub document_id: String,
-    pub written_at: String,
-    pub page_count: u32,
-    pub pdf_count: u32,
-    pub audio_count: u32,
-    pub encrypted_vault: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema_checksum: Option<String>,
-}
-
-/// Alias matching the architecture specification name for [`PackageManifest`].
-pub type LnoteManifest = PackageManifest;
-
-impl PackageManifest {
-    /// Checks whether a reader supporting `reader_version` can safely open this container.
-    #[must_use]
-    pub const fn is_readable_by(&self, reader_version: u32) -> bool {
-        reader_version >= self.min_reader
-    }
-}
+pub use basenote::{BaseNote, BaseNoteMeta, DocumentKind, PageOrderEntry, ScrollState};
+pub use error::DocError;
+pub use format::OnDiskFormat;
+pub use manifest::{
+    DocId, LayerId, LnoteManifest, PackageManifest, PageId, Sha256Hex, StrokeId,
+    CURRENT_FORMAT_VERSION, FORMAT_ID, FORMAT_VERSION, MAX_READABLE_FORMAT_VERSION,
+    MIN_READER_VERSION, MIN_WRITER_READER_VERSION,
+};
+pub use packager::{LnotePackager, SaveCrashPoint};
+pub use page::{LayerRecord, PackageHealthReport, PageRecord, PdfPagePointer};
 
 #[cfg(test)]
 mod tests {
@@ -61,6 +41,7 @@ mod tests {
             audio_count: 2,
             encrypted_vault: false,
             schema_checksum: None,
+            active_generation: None,
         }
     }
 
@@ -87,6 +68,7 @@ mod tests {
         assert_eq!(value["audioCount"], 2);
         assert_eq!(value["encryptedVault"], false);
         assert!(value.get("schemaChecksum").is_none());
+        assert!(value.get("activeGeneration").is_none());
 
         let roundtrip: LnoteManifest =
             serde_json::from_value(value).expect("manifest JSON should round-trip");
