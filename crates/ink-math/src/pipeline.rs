@@ -5,7 +5,7 @@
 //! [`LiveStrokePipeline::apply_force_update`], [`LiveStrokePipeline::end_stroke`], and
 //! [`LiveStrokePipeline::cancel_stroke`] perform zero heap allocations and never panic.
 
-use ink_contracts::{BrushConfigC, CleanSample, RawTouchSample};
+use ink_contracts::{BrushConfigC, CleanSample, RawTouchSample, StrokePoint};
 
 use crate::arena::{FixedRing, HotPathScratch, CLEAN_TAIL_CAPACITY};
 use crate::clean::merge::{MergeOutcome, MergedSample};
@@ -13,6 +13,7 @@ use crate::clean::CleanStage;
 #[cfg(test)]
 use crate::clean::CLEAN_FLAG_PENDING_FORCE;
 use crate::options::{InkPipelineOptions, NibRule, WidthOptions, WidthSource};
+use crate::simplify::{OnlineRdp3D, SimplifyStats};
 use crate::width::{WidthSampleMeta, WidthStage, WidthUpdateOutcome};
 use crate::{force_update_flags, touch_flags, ForceUpdate, InkError, TouchInputKind};
 
@@ -54,10 +55,13 @@ pub struct LiveStrokePipeline {
     scratch: HotPathScratch,
     clean_stage: CleanStage,
     width_stage: WidthStage,
+    rdp_stage: OnlineRdp3D,
     sample_count: u64,
     synced_clean_total: u64,
     clean_frozen_total: usize,
+    rdp_fed_total: usize,
     last_sample_ts: f64,
+    last_zoom_scale: f64,
 }
 
 impl LiveStrokePipeline {
@@ -77,10 +81,13 @@ impl LiveStrokePipeline {
             scratch: HotPathScratch::new(),
             clean_stage: CleanStage::new(options.clean),
             width_stage,
+            rdp_stage: OnlineRdp3D::new(options.simplify),
             sample_count: 0,
             synced_clean_total: 0,
             clean_frozen_total: 0,
+            rdp_fed_total: 0,
             last_sample_ts: 0.0,
+            last_zoom_scale: 1.0,
         })
     }
 
@@ -149,13 +156,16 @@ impl LiveStrokePipeline {
         self.width_stage
             .reconfigure(merge_brush_into_width_options(self.options.width, &brush));
         self.width_stage.set_external_clean_freeze(true);
+        self.rdp_stage.reset();
         self.stroke_id_lo = stroke_id_lo;
         self.stroke_id_hi = stroke_id_hi;
         self.brush = brush;
         self.sample_count = 0;
         self.synced_clean_total = 0;
         self.clean_frozen_total = 0;
+        self.rdp_fed_total = 0;
         self.last_sample_ts = 0.0;
+        self.last_zoom_scale = 1.0;
         self.state = PipelineState::Active;
         Ok(())
     }
@@ -184,6 +194,7 @@ impl LiveStrokePipeline {
         if self.synced_clean_total == 0 || sample.timestamp_sec > self.last_sample_ts {
             self.last_sample_ts = sample.timestamp_sec;
         }
+        self.last_zoom_scale = f64::from(sample.zoom_scale);
 
         let new_total = self.clean_stage.total_logical_samples();
         let prev_total = self.synced_clean_total;
@@ -192,6 +203,7 @@ impl LiveStrokePipeline {
         let new_total_usize = usize::try_from(new_total).unwrap_or(usize::MAX);
 
         self.sync_width_stage_after_push(sample, outcome, prev_total_usize, new_total_usize);
+        let _ = self.feed_newly_frozen_to_rdp();
 
         for _ in 0..delta {
             let _ = self
@@ -285,6 +297,7 @@ impl LiveStrokePipeline {
                 let _ = self
                     .width_stage
                     .advance_freeze_frontier(self.clean_frozen_total, self.last_sample_ts);
+                let _ = self.feed_newly_frozen_to_rdp();
                 sync_clean_tail_suffix(
                     &mut self.scratch.clean_tail,
                     self.width_stage.clean_samples(),
@@ -365,6 +378,10 @@ impl LiveStrokePipeline {
         }
         self.width_stage.recompute_unfrozen_from(refresh_start);
         let _ = self.width_stage.finish();
+        let _ = self.feed_newly_frozen_to_rdp();
+        let _ = self
+            .rdp_stage
+            .finish_into_ring(self.last_zoom_scale, &mut self.scratch.rdp_window);
 
         for _ in 0..delta {
             let _ = self
@@ -386,12 +403,15 @@ impl LiveStrokePipeline {
         self.scratch.reset();
         self.clean_stage.reset();
         self.width_stage.reset();
+        self.rdp_stage.reset();
         self.stroke_id_lo = 0;
         self.stroke_id_hi = 0;
         self.sample_count = 0;
         self.synced_clean_total = 0;
         self.clean_frozen_total = 0;
+        self.rdp_fed_total = 0;
         self.last_sample_ts = 0.0;
+        self.last_zoom_scale = 1.0;
         self.state = PipelineState::Cancelled;
     }
 
@@ -450,6 +470,35 @@ impl LiveStrokePipeline {
     /// Returns a mutable reference to the dynamic width and force-reconciliation [`WidthStage`].
     pub fn width_stage_mut(&mut self) -> &mut WidthStage {
         &mut self.width_stage
+    }
+
+    /// Returns a shared reference to the online 3D RDP simplification stage (`T-004`).
+    #[must_use]
+    pub const fn rdp_stage(&self) -> &OnlineRdp3D {
+        &self.rdp_stage
+    }
+
+    /// Returns a mutable reference to the online 3D RDP simplification stage (`T-004`).
+    pub fn rdp_stage_mut(&mut self) -> &mut OnlineRdp3D {
+        &mut self.rdp_stage
+    }
+
+    /// Returns cumulative 3D RDP simplification statistics for the current or most recent stroke.
+    #[must_use]
+    pub const fn rdp_stats(&self) -> SimplifyStats {
+        self.rdp_stage.stats()
+    }
+
+    /// Returns the live open-window tail of [`OnlineRdp3D`] without mutating state.
+    #[must_use]
+    pub fn rdp_preview_tail(&self) -> &[StrokePoint] {
+        self.rdp_stage.preview_tail()
+    }
+
+    /// Returns the monotonic count of frozen [`StrokePoint`] samples fed into [`OnlineRdp3D`].
+    #[must_use]
+    pub const fn rdp_fed_count(&self) -> usize {
+        self.rdp_fed_total
     }
 
     /// Returns the total number of accepted samples ingested during the current/last stroke.
@@ -579,6 +628,27 @@ impl LiveStrokePipeline {
         let _ = self
             .width_stage
             .advance_freeze_frontier(self.clean_frozen_total, self.last_sample_ts);
+    }
+
+    fn feed_newly_frozen_to_rdp(&mut self) -> usize {
+        let frozen_now = self.width_stage.frozen_point_count();
+        if frozen_now <= self.rdp_fed_total {
+            return 0;
+        }
+        let start_seq = self.rdp_fed_total.max(self.width_stage.base_seq());
+        let zoom = self.last_zoom_scale;
+        let mut emitted = 0_usize;
+        for seq in start_seq..frozen_now {
+            if let Some(&pt) = self.width_stage.get_stroke_point(seq) {
+                emitted = emitted.saturating_add(self.rdp_stage.push_frozen_into_ring(
+                    pt,
+                    zoom,
+                    &mut self.scratch.rdp_window,
+                ));
+            }
+        }
+        self.rdp_fed_total = frozen_now;
+        emitted
     }
 }
 

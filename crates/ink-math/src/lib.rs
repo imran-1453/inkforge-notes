@@ -16,6 +16,7 @@ pub mod arena;
 pub mod clean;
 pub mod options;
 pub mod pipeline;
+pub mod simplify;
 pub mod vec2;
 pub mod width;
 
@@ -27,9 +28,10 @@ pub use ink_contracts::{
 };
 pub use options::{
     CentreLineOptions, CleanOptions, InkPipelineOptions, OneEuroParams, OutlineOptions,
-    PositionSmoothing, ScalarSmoothing, SimplifyOptions, WidthOptions,
+    PositionSmoothing, ScalarSmoothing, SimplifyOptions, WidthOptions, ZoomRule,
 };
 pub use pipeline::{LiveStrokePipeline, PipelineState, SamplePushResult};
+pub use simplify::{OnlineRdp3D, SimplifyStats};
 pub use vec2::{clamp, hypot, safe_normalize, smoothstep, Vec2};
 pub use width::{
     FrozenChunkSlice, NibRule, ReconcileMetrics, WidthFinishResult, WidthPreset, WidthSampleMeta,
