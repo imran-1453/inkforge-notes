@@ -36,7 +36,7 @@
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-001` | **Faz 1** | `ink-math` Sıfır-Tahsis Arena Temeli (`FixedRing`, `ScratchSlab`, `ChunkBuffer`, `Vec2`) | S1 | — | `crates/ink-math/` | Sıfır heap tahsisli arena yapıları, `#![deny(clippy::indexing_slicing)]`, `cargo test` yeşil *(Not: `ink-contracts` Day-0'da kilitlidir)* | `Todo` | — |
+| `T-001` | **Faz 1** | `ink-math` Sıfır-Tahsis Arena Temeli (`FixedRing`, `ScratchSlab`, `ChunkBuffer`, `Vec2`) | S1 | — | `crates/ink-math/` | Sıfır heap tahsisli arena yapıları, `#![deny(clippy::indexing_slicing)]`, `cargo test` yeşil *(Not: `ink-contracts` Day-0'da kilitlidir)* | `Done` | `feat/imran-T001-math-arena` |
 | `T-002` | **Faz 1** | 3-Kanallı `fit` (`±30 ms`) / `window` (`±20 ms`) Yumuşatma & Nokta Birleştirme | S1 | `T-001` | `crates/ink-math/` | Parabolde 0 faz gecikmesi, `OneEuro2D` kuyruk, `mergeSpacing=0.2 pt` + `mergeTimeLimit=100 ms` | `Todo` | — |
 | `T-003` | **Faz 1** | `120 ms` Gecikmeli Kuvvet Uzlaştırma, 4-Kaynaklı Dinamik Genişlik & `\|dw/ds\|<=0.3` | S1 | `T-002` | `crates/ink-math/` | `realForceWait=120 ms`, `chunkSize=48`, `forceAndSpeed`, `downStroke`/`broadEdge`+`rollAngle`, `85°/75°` basınç konisi | `Todo` | — |
 | `T-004` | **Faz 1** | Çevrimiçi 3B `(x, y, r)` Ramer–Douglas–Peucker Sadeleştirme | S1 | `T-003` | `crates/ink-math/` | `screenWhenZoomedIn` (`0.2 pt / max(1, zoom)`), basınç bükülme noktası koruma, `%60+` sıkıştırma | `Todo` | — |
