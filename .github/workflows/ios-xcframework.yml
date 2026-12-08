@@ -132,11 +132,13 @@ jobs:
           cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
           ls -la build/uniffi apple/Generated
 
+      # Use `--crate-type staticlib` via `cargo rustc` because `ink-ffi` also declares `rlib`,
+      # which causes rustc to disable `lto = "fat"` and embed `.llvmbc` bitcode in `libink_ffi.a`.
       - name: Build libink_ffi.a for physical iPadOS (aarch64-apple-ios)
-        run: cargo build --locked -p ink-ffi --release --target aarch64-apple-ios
+        run: cargo rustc --locked -p ink-ffi --release --lib --crate-type staticlib --target aarch64-apple-ios
 
       - name: Build libink_ffi.a for Apple Silicon iPad Simulator (aarch64-apple-ios-sim)
-        run: cargo build --locked -p ink-ffi --release --target aarch64-apple-ios-sim
+        run: cargo rustc --locked -p ink-ffi --release --lib --crate-type staticlib --target aarch64-apple-ios-sim
 
       - name: Strip debug symbols from staticlib slices
         run: |
