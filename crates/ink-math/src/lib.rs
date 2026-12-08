@@ -17,6 +17,7 @@ pub mod clean;
 pub mod options;
 pub mod pipeline;
 pub mod vec2;
+pub mod width;
 
 pub use arena::{ChunkBuffer, FixedRing, HotPathScratch, ScratchSlab};
 pub use clean::{CleanOutputSlice, CleanStage};
@@ -30,6 +31,10 @@ pub use options::{
 };
 pub use pipeline::{LiveStrokePipeline, PipelineState, SamplePushResult};
 pub use vec2::{clamp, hypot, safe_normalize, smoothstep, Vec2};
+pub use width::{
+    FrozenChunkSlice, NibRule, ReconcileMetrics, WidthFinishResult, WidthPreset, WidthSampleMeta,
+    WidthSource, WidthStage, WidthUpdateOutcome, PRESET_CALM, PRESET_EXPRESSIVE, PRESET_MEDIUM,
+};
 
 use ink_contracts::pack_premul_rgba8;
 
