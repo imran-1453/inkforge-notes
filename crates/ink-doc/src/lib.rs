@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod packager;
 pub mod page;
 pub mod recovery;
+pub mod undo;
 pub mod zip_envelope;
 
 pub use basenote::{BaseNote, BaseNoteMeta, DocumentKind, PageOrderEntry, ScrollState};
@@ -30,6 +31,15 @@ pub use manifest::{
 };
 pub use packager::{LnotePackager, SaveCrashPoint};
 pub use page::{LayerRecord, PackageHealthReport, PageRecord, PdfPagePointer};
+pub use undo::{
+    apply_affine_to_stroke, apply_command_forward, apply_command_inverse, can_coalesce,
+    coalesce_into, compose_affine, load_page_snapshot, store_page_snapshot, union_dirty_rect,
+    Affine2D, ArenaSlotId, HlcTimestamp, InMemoryDocument, InMemoryLayer, InMemoryPage,
+    InMemoryStroke, OpId, PayloadArena, TransactionBuilder, TransactionLabel, UndoCommand,
+    UndoEngine, UndoEvent, UndoHistory, UndoTransaction, ARENA_COMPACTION_MIN_SLAB_BYTES,
+    DEFAULT_COALESCE_WINDOW_MS, DEFAULT_MAX_TRANSACTIONS, DEFAULT_UNDO_BUDGET_BYTES,
+    SINGLE_TX_HARD_CAP_BYTES,
+};
 
 #[cfg(test)]
 mod tests {
