@@ -1,0 +1,594 @@
+//! Canonical `INKS` v1 single-stroke header, `INKB` v1 multi-stroke batch envelope header,
+//! channel bitmasks, brush identifiers, and deterministic codec errors (`CONTRACTS.md` §5.4).
+
+use ink_contracts::{InkCoreError, StrokePoint};
+use serde::{Deserialize, Serialize};
+
+use crate::error::DocError;
+
+/// Fixed 4-byte magic for a canonical single-stroke `INKS` v1 stream (`CONTRACTS.md` §5.4).
+pub const INKS_MAGIC: [u8; 4] = *b"INKS";
+
+/// Canonical `INKS` stream codec version (`0x01`).
+pub const INKS_CODEC_VERSION: u8 = 0x01;
+
+/// Fixed 4-byte magic for a multi-stroke `INKB` v1 batch envelope (`CONTRACTS.md` §5.4).
+pub const INKB_MAGIC: [u8; 4] = *b"INKB";
+
+/// Canonical `INKB` batch envelope version (`0x01`).
+pub const INKB_BATCH_VERSION: u8 = 0x01;
+
+/// Maximum number of strokes permitted in a single `INKB` blob (`OOM` `DoS` guard).
+pub const MAX_STROKES_PER_BLOB: u32 = 250_000;
+
+/// Maximum number of points permitted in a single `INKS` stroke (`OOM` `DoS` guard).
+pub const MAX_POINTS_PER_STROKE: u32 = 262_144;
+
+/// Maximum decompressed payload size (`64 MiB`) allowed when decoding a `Zstd` `INKB` blob.
+pub const MAX_DECOMPRESSED_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default `Zstd` compression level for persisted stroke blobs (`Spec 05` `T-025`).
+pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
+
+/// Exact byte length of an encoded [`InksStrokeHeader`].
+pub const INKS_HEADER_LEN: usize = 6;
+
+/// Exact byte length of an encoded [`InkbBatchHeader`].
+pub const INKB_HEADER_LEN: usize = 10;
+
+/// Persisted brush identifier stored in `INKB` stroke records (`Spec 05` §3).
+///
+/// Note: discriminant `8` (`Laser`) is ephemeral and intentionally excluded from persisted blobs.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrushKind {
+    Fountain = 0,
+    Ballpoint = 1,
+    Technical = 2,
+    Calligraphy = 3,
+    Pencil = 4,
+    Highlighter = 5,
+    Watercolor = 6,
+    Dashed = 7,
+    MaskingTape = 9,
+}
+
+impl TryFrom<u8> for BrushKind {
+    type Error = CodecError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Fountain),
+            1 => Ok(Self::Ballpoint),
+            2 => Ok(Self::Technical),
+            3 => Ok(Self::Calligraphy),
+            4 => Ok(Self::Pencil),
+            5 => Ok(Self::Highlighter),
+            6 => Ok(Self::Watercolor),
+            7 => Ok(Self::Dashed),
+            9 => Ok(Self::MaskingTape),
+            other => Err(CodecError::UnknownBrushKind(other)),
+        }
+    }
+}
+
+/// 8-bit channel bitmask governing which `SoA` columns are present in an `INKS` v1 stream
+/// (`CONTRACTS.md` §5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelMask(pub u8);
+
+impl ChannelMask {
+    /// `bit0`: baked per-point stroke widths (`0.01 pt` `ZigZag` 1st-order delta varints).
+    pub const WIDTH: u8 = 1 << 0;
+    /// `bit1`: stylus force (`u16` `[0..=65535]` 1st-order delta varints).
+    pub const FORCE: u8 = 1 << 1;
+    /// `bit2`: stylus tilt (`altitude_u10` and `azimuth_u11` 1st-order delta varints).
+    pub const TILT_AZIMUTH: u8 = 1 << 2;
+    /// `bit3`: Apple Pencil Pro barrel roll (`roll_u11` 1st-order delta varints).
+    pub const ROLL: u8 = 1 << 3;
+    /// `bit4`: per-point opacity (`u8` `[0..=255]` 1st-order delta varints).
+    pub const OPACITY: u8 = 1 << 4;
+    /// `bit5`: per-point relative microsecond delta (`dt_micros` for `T-037` audio sync).
+    pub const AUDIO_OFFSET: u8 = 1 << 5;
+    /// `bits 6..7`: reserved for future versions; must be zero in `INKS` v1.
+    pub const RESERVED_BITS: u8 = 0b1100_0000;
+
+    /// Returns the canonical channel mask for `brush` (`Spec 05` §3).
+    ///
+    /// Pure vector pens elide `FORCE`, `TILT_AZIMUTH`, `ROLL`, and `OPACITY` while keeping
+    /// `WIDTH` and `AUDIO_OFFSET` (`0x21`).
+    #[must_use]
+    pub const fn for_brush(brush: BrushKind) -> Self {
+        match brush {
+            BrushKind::Ballpoint
+            | BrushKind::Fountain
+            | BrushKind::Technical
+            | BrushKind::Highlighter
+            | BrushKind::Dashed
+            | BrushKind::MaskingTape => Self(Self::WIDTH | Self::AUDIO_OFFSET),
+            BrushKind::Calligraphy => {
+                Self(Self::WIDTH | Self::TILT_AZIMUTH | Self::ROLL | Self::AUDIO_OFFSET)
+            }
+            BrushKind::Pencil => Self(
+                Self::WIDTH
+                    | Self::FORCE
+                    | Self::TILT_AZIMUTH
+                    | Self::ROLL
+                    | Self::OPACITY
+                    | Self::AUDIO_OFFSET,
+            ),
+            BrushKind::Watercolor => {
+                Self(Self::WIDTH | Self::FORCE | Self::OPACITY | Self::AUDIO_OFFSET)
+            }
+        }
+    }
+
+    /// Returns `true` if any bit in `bit` is set in this mask.
+    #[must_use]
+    pub const fn has(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+
+    /// Returns the raw `u8` bitfield value.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Validates that reserved bits (`bits 6..7`) are zero.
+    pub fn validate(self) -> Result<Self, CodecError> {
+        if (self.0 & Self::RESERVED_BITS) != 0 {
+            return Err(CodecError::InvalidChannelMask(self.0));
+        }
+        Ok(self)
+    }
+}
+
+/// Complete persisted stroke record serialized inside an `INKB` v1 batch envelope (`Spec 05` §3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokeRecord {
+    /// 128-bit raw `ULID`/`UUID` bytes in canonical big-endian order.
+    pub id: [u8; 16],
+    /// Brush kind governing channel selection and rendering.
+    pub brush: BrushKind,
+    /// Canonical little-endian premultiplied `RGBA8` (`0xAA_BB_GG_RR`).
+    pub color_rgba8: u32,
+    /// Base stroke width in PDF points.
+    pub base_width_pt: f32,
+    /// Absolute `UTC` creation timestamp in Unix milliseconds (audio sync base).
+    pub created_at_ms: i64,
+    /// `CRDT` / collaboration author replica identifier.
+    pub author_replica: u64,
+    /// Shape metadata flags (`bit0=is_outline_shape`, `bit1=is_filled_shape`, `bit2=closed_path`).
+    pub shape_flags: u8,
+    /// Persisted 24-byte `StrokePoint` samples.
+    pub points: Vec<StrokePoint>,
+    /// Optional per-point opacity values (`[0..=255]`), present when [`ChannelMask::OPACITY`] is set.
+    pub point_opacities: Option<Vec<u8>>,
+}
+
+/// Canonical 6-byte `INKS` v1 single-stroke header (`CONTRACTS.md` §5.4).
+///
+/// Byte layout:
+/// - `0..4`: `magic` (`b"INKS"`)
+/// - `4`: `codec_version` (`0x01`)
+/// - `5`: `channel_mask` (`bits 6..7 == 0`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InksStrokeHeader {
+    pub magic: [u8; 4],
+    pub codec_version: u8,
+    pub channel_mask: u8,
+}
+
+impl InksStrokeHeader {
+    /// Constructs a validated `INKS` v1 header for `mask`.
+    pub fn new(mask: ChannelMask) -> Result<Self, CodecError> {
+        let validated = mask.validate()?;
+        Ok(Self {
+            magic: INKS_MAGIC,
+            codec_version: INKS_CODEC_VERSION,
+            channel_mask: validated.bits(),
+        })
+    }
+
+    /// Appends the 6-byte canonical `INKS` v1 header to `out`.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.magic);
+        out.push(self.codec_version);
+        out.push(self.channel_mask);
+    }
+
+    /// Decodes and validates a 6-byte `INKS` v1 header, returning the header and remaining payload slice.
+    pub fn decode(input: &[u8]) -> Result<(Self, &[u8]), CodecError> {
+        let Some((header_bytes, rest)) = input.split_first_chunk::<INKS_HEADER_LEN>() else {
+            return Err(CodecError::UnexpectedEof {
+                context: "INKS header",
+            });
+        };
+        let [m0, m1, m2, m3, codec_version, raw_mask] = *header_bytes;
+        let magic = [m0, m1, m2, m3];
+        if magic != INKS_MAGIC {
+            return Err(CodecError::InvalidMagic);
+        }
+        if codec_version != INKS_CODEC_VERSION {
+            return Err(CodecError::UnsupportedVersion(codec_version));
+        }
+        let channel_mask = ChannelMask(raw_mask).validate()?.bits();
+        Ok((
+            Self {
+                magic,
+                codec_version,
+                channel_mask,
+            },
+            rest,
+        ))
+    }
+}
+
+/// Canonical 10-byte `INKB` v1 multi-stroke batch envelope header (`CONTRACTS.md` §5.4).
+///
+/// Byte layout:
+/// - `0..4`: `magic` (`b"INKB"`)
+/// - `4`: `batch_version` (`0x01`)
+/// - `5`: `reserved` (`0x00`; non-zero rejected with [`CodecError::UnsupportedVersion`])
+/// - `6..10`: `stroke_count` (`u32` little-endian, `<= MAX_STROKES_PER_BLOB`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InkbBatchHeader {
+    pub magic: [u8; 4],
+    pub batch_version: u8,
+    pub reserved: u8,
+    pub stroke_count: u32,
+}
+
+impl InkbBatchHeader {
+    /// Constructs a validated `INKB` v1 batch header for `stroke_count`.
+    pub fn new(stroke_count: u32) -> Result<Self, CodecError> {
+        if stroke_count > MAX_STROKES_PER_BLOB {
+            return Err(CodecError::LimitExceeded(
+                "stroke_count exceeds MAX_STROKES_PER_BLOB",
+            ));
+        }
+        Ok(Self {
+            magic: INKB_MAGIC,
+            batch_version: INKB_BATCH_VERSION,
+            reserved: 0x00,
+            stroke_count,
+        })
+    }
+
+    /// Appends the 10-byte canonical `INKB` v1 header to `out`.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.magic);
+        out.push(self.batch_version);
+        out.push(self.reserved);
+        out.extend_from_slice(&self.stroke_count.to_le_bytes());
+    }
+
+    /// Decodes and validates a 10-byte `INKB` v1 header, returning the header and remaining slice.
+    pub fn decode(input: &[u8]) -> Result<(Self, &[u8]), CodecError> {
+        let Some((header_bytes, rest)) = input.split_first_chunk::<INKB_HEADER_LEN>() else {
+            return Err(CodecError::UnexpectedEof {
+                context: "INKB header",
+            });
+        };
+        let [m0, m1, m2, m3, batch_version, reserved, c0, c1, c2, c3] = *header_bytes;
+        let magic = [m0, m1, m2, m3];
+        if magic != INKB_MAGIC {
+            return Err(CodecError::InvalidMagic);
+        }
+        if batch_version != INKB_BATCH_VERSION {
+            return Err(CodecError::UnsupportedVersion(batch_version));
+        }
+        if reserved != 0x00 {
+            return Err(CodecError::UnsupportedVersion(reserved));
+        }
+        let stroke_count = u32::from_le_bytes([c0, c1, c2, c3]);
+        if stroke_count > MAX_STROKES_PER_BLOB {
+            return Err(CodecError::LimitExceeded(
+                "stroke_count exceeds MAX_STROKES_PER_BLOB",
+            ));
+        }
+        Ok((
+            Self {
+                magic,
+                batch_version,
+                reserved,
+                stroke_count,
+            },
+            rest,
+        ))
+    }
+}
+
+/// Deterministic error catalog for `INKS` v1 and `INKB` v1 binary stroke codec operations
+/// (`Spec 05` §3).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CodecError {
+    #[error("invalid magic header")]
+    InvalidMagic,
+    #[error("unsupported codec version: {0}")]
+    UnsupportedVersion(u8),
+    #[error("invalid channel_mask reserved bits: {0:#04x}")]
+    InvalidChannelMask(u8),
+    #[error("unexpected EOF while decoding {context}")]
+    UnexpectedEof { context: &'static str },
+    #[error("varint overflow")]
+    VarintOverflow,
+    #[error("limit exceeded: {0}")]
+    LimitExceeded(&'static str),
+    #[error("unknown brush kind: {0}")]
+    UnknownBrushKind(u8),
+    #[error("zstd error: {0}")]
+    Zstd(String),
+}
+
+impl From<CodecError> for DocError {
+    fn from(err: CodecError) -> Self {
+        Self::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            err.to_string(),
+        ))
+    }
+}
+
+impl From<CodecError> for InkCoreError {
+    fn from(err: CodecError) -> Self {
+        Self::CorruptPackage {
+            detail: err.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_mask_for_brush_matches_spec_05_verbatim() {
+        let vector_mask = ChannelMask::WIDTH | ChannelMask::AUDIO_OFFSET;
+        assert_eq!(vector_mask, 0x21);
+
+        for brush in [
+            BrushKind::Ballpoint,
+            BrushKind::Fountain,
+            BrushKind::Technical,
+            BrushKind::Highlighter,
+            BrushKind::Dashed,
+            BrushKind::MaskingTape,
+        ] {
+            let mask = ChannelMask::for_brush(brush);
+            assert_eq!(mask.bits(), vector_mask);
+            assert!(mask.has(ChannelMask::WIDTH));
+            assert!(mask.has(ChannelMask::AUDIO_OFFSET));
+            assert!(!mask.has(ChannelMask::FORCE));
+            assert!(!mask.has(ChannelMask::TILT_AZIMUTH));
+            assert!(!mask.has(ChannelMask::ROLL));
+            assert!(!mask.has(ChannelMask::OPACITY));
+            assert_eq!(mask.validate(), Ok(mask));
+        }
+
+        let calligraphy = ChannelMask::for_brush(BrushKind::Calligraphy);
+        assert_eq!(
+            calligraphy.bits(),
+            ChannelMask::WIDTH
+                | ChannelMask::TILT_AZIMUTH
+                | ChannelMask::ROLL
+                | ChannelMask::AUDIO_OFFSET
+        );
+        assert!(!calligraphy.has(ChannelMask::FORCE));
+        assert!(!calligraphy.has(ChannelMask::OPACITY));
+
+        let pencil = ChannelMask::for_brush(BrushKind::Pencil);
+        assert_eq!(
+            pencil.bits(),
+            ChannelMask::WIDTH
+                | ChannelMask::FORCE
+                | ChannelMask::TILT_AZIMUTH
+                | ChannelMask::ROLL
+                | ChannelMask::OPACITY
+                | ChannelMask::AUDIO_OFFSET
+        );
+        assert_eq!(pencil.bits(), 0x3F);
+
+        let watercolor = ChannelMask::for_brush(BrushKind::Watercolor);
+        assert_eq!(
+            watercolor.bits(),
+            ChannelMask::WIDTH
+                | ChannelMask::FORCE
+                | ChannelMask::OPACITY
+                | ChannelMask::AUDIO_OFFSET
+        );
+        assert!(!watercolor.has(ChannelMask::TILT_AZIMUTH));
+        assert!(!watercolor.has(ChannelMask::ROLL));
+    }
+
+    #[test]
+    fn channel_mask_rejects_reserved_bits() {
+        assert_eq!(ChannelMask(0x00).validate(), Ok(ChannelMask(0x00)));
+        assert_eq!(ChannelMask(0x3F).validate(), Ok(ChannelMask(0x3F)));
+        assert_eq!(
+            ChannelMask(0x40).validate(),
+            Err(CodecError::InvalidChannelMask(0x40))
+        );
+        assert_eq!(
+            ChannelMask(0x80).validate(),
+            Err(CodecError::InvalidChannelMask(0x80))
+        );
+        assert_eq!(
+            ChannelMask(0xC1).validate(),
+            Err(CodecError::InvalidChannelMask(0xC1))
+        );
+    }
+
+    #[test]
+    fn brush_kind_try_from_roundtrips_and_rejects_unknown() {
+        let valid = [
+            (0, BrushKind::Fountain),
+            (1, BrushKind::Ballpoint),
+            (2, BrushKind::Technical),
+            (3, BrushKind::Calligraphy),
+            (4, BrushKind::Pencil),
+            (5, BrushKind::Highlighter),
+            (6, BrushKind::Watercolor),
+            (7, BrushKind::Dashed),
+            (9, BrushKind::MaskingTape),
+        ];
+
+        for (disc, expected) in valid {
+            assert_eq!(expected as u8, disc);
+            assert_eq!(BrushKind::try_from(disc), Ok(expected));
+        }
+
+        // Discriminant 8 (Laser) is ephemeral and must not be persisted.
+        assert_eq!(BrushKind::try_from(8), Err(CodecError::UnknownBrushKind(8)));
+        assert_eq!(
+            BrushKind::try_from(10),
+            Err(CodecError::UnknownBrushKind(10))
+        );
+        assert_eq!(
+            BrushKind::try_from(u8::MAX),
+            Err(CodecError::UnknownBrushKind(u8::MAX))
+        );
+    }
+
+    #[test]
+    fn inks_header_matches_golden_prefix_and_validates_fields() {
+        let header =
+            InksStrokeHeader::new(ChannelMask::for_brush(BrushKind::Fountain)).expect("valid mask");
+        let mut buf = Vec::new();
+        header.encode(&mut buf);
+        assert_eq!(buf, [0x49, 0x4E, 0x4B, 0x53, 0x01, 0x21]);
+
+        let mut with_tail = buf.clone();
+        with_tail.extend_from_slice(&[0x01, 0xC8, 0x01]);
+        let (decoded, rest) = InksStrokeHeader::decode(&with_tail).expect("decode valid header");
+        assert_eq!(decoded, header);
+        assert_eq!(rest, &[0x01, 0xC8, 0x01]);
+
+        // Truncated input
+        assert_eq!(
+            InksStrokeHeader::decode(&buf[..5]),
+            Err(CodecError::UnexpectedEof {
+                context: "INKS header",
+            })
+        );
+        assert_eq!(
+            InksStrokeHeader::decode(&[]),
+            Err(CodecError::UnexpectedEof {
+                context: "INKS header",
+            })
+        );
+
+        // Wrong magic
+        let mut bad_magic = buf.clone();
+        bad_magic[3] = b'B';
+        assert_eq!(
+            InksStrokeHeader::decode(&bad_magic),
+            Err(CodecError::InvalidMagic)
+        );
+
+        // Unsupported version
+        let mut bad_version = buf.clone();
+        bad_version[4] = 0x02;
+        assert_eq!(
+            InksStrokeHeader::decode(&bad_version),
+            Err(CodecError::UnsupportedVersion(0x02))
+        );
+
+        // Reserved channel_mask bits set
+        let mut bad_mask = buf;
+        bad_mask[5] = 0x61;
+        assert_eq!(
+            InksStrokeHeader::decode(&bad_mask),
+            Err(CodecError::InvalidChannelMask(0x61))
+        );
+        assert_eq!(
+            InksStrokeHeader::new(ChannelMask(0x80)),
+            Err(CodecError::InvalidChannelMask(0x80))
+        );
+    }
+
+    #[test]
+    fn inkb_header_encodes_10_bytes_and_enforces_limits() {
+        let header = InkbBatchHeader::new(42).expect("valid count");
+        let mut buf = Vec::new();
+        header.encode(&mut buf);
+        assert_eq!(buf.len(), INKB_HEADER_LEN);
+        assert_eq!(
+            buf,
+            [0x49, 0x4E, 0x4B, 0x42, 0x01, 0x00, 42, 0x00, 0x00, 0x00]
+        );
+
+        let (decoded, rest) = InkbBatchHeader::decode(&buf).expect("decode valid batch header");
+        assert_eq!(decoded, header);
+        assert_eq!(rest, b"");
+
+        // Max allowed count succeeds
+        let max_hdr = InkbBatchHeader::new(MAX_STROKES_PER_BLOB).expect("max strokes allowed");
+        let mut max_buf = Vec::new();
+        max_hdr.encode(&mut max_buf);
+        let (decoded_max, _) = InkbBatchHeader::decode(&max_buf).expect("decode max strokes");
+        assert_eq!(decoded_max.stroke_count, MAX_STROKES_PER_BLOB);
+
+        // Over limit rejected on both encode constructor and decode
+        assert!(matches!(
+            InkbBatchHeader::new(MAX_STROKES_PER_BLOB + 1),
+            Err(CodecError::LimitExceeded(_))
+        ));
+        let mut over_limit = buf.clone();
+        over_limit[6..10].copy_from_slice(&(MAX_STROKES_PER_BLOB + 1).to_le_bytes());
+        assert!(matches!(
+            InkbBatchHeader::decode(&over_limit),
+            Err(CodecError::LimitExceeded(_))
+        ));
+
+        // Non-zero reserved byte rejected as UnsupportedVersion
+        let mut bad_reserved = buf.clone();
+        bad_reserved[5] = 0x01;
+        assert_eq!(
+            InkbBatchHeader::decode(&bad_reserved),
+            Err(CodecError::UnsupportedVersion(0x01))
+        );
+
+        // Wrong version
+        let mut bad_ver = buf.clone();
+        bad_ver[4] = 0x09;
+        assert_eq!(
+            InkbBatchHeader::decode(&bad_ver),
+            Err(CodecError::UnsupportedVersion(0x09))
+        );
+
+        // Wrong magic
+        let mut bad_magic = buf.clone();
+        bad_magic[3] = b'S';
+        assert_eq!(
+            InkbBatchHeader::decode(&bad_magic),
+            Err(CodecError::InvalidMagic)
+        );
+
+        // Truncated
+        assert_eq!(
+            InkbBatchHeader::decode(&buf[..9]),
+            Err(CodecError::UnexpectedEof {
+                context: "INKB header",
+            })
+        );
+    }
+
+    #[test]
+    fn codec_error_converts_to_doc_and_core_errors() {
+        let err = CodecError::InvalidChannelMask(0x80);
+        let doc_err = DocError::from(err.clone());
+        assert!(matches!(doc_err, DocError::Io(_)));
+
+        let core_err = InkCoreError::from(err.clone());
+        assert_eq!(
+            core_err,
+            InkCoreError::CorruptPackage {
+                detail: err.to_string(),
+            }
+        );
+    }
+}

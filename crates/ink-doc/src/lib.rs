@@ -5,6 +5,7 @@
 pub mod atomic_io;
 pub mod basenote;
 pub mod chunk_store;
+pub mod codec;
 pub mod error;
 pub mod format;
 pub mod manifest;
@@ -14,6 +15,12 @@ pub mod recovery;
 pub mod zip_envelope;
 
 pub use basenote::{BaseNote, BaseNoteMeta, DocumentKind, PageOrderEntry, ScrollState};
+pub use codec::{
+    decode_stroke_points_inks, decode_strokes_zstd, encode_stroke_points_inks, encode_strokes_zstd,
+    BrushKind, ChannelMask, CodecError, InkbBatchHeader, InksStrokeHeader, StrokePoint,
+    StrokeRecord, DEFAULT_ZSTD_LEVEL, INKB_BATCH_VERSION, INKB_MAGIC, INKS_CODEC_VERSION,
+    INKS_MAGIC, MAX_DECOMPRESSED_BLOB_BYTES, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+};
 pub use error::DocError;
 pub use format::OnDiskFormat;
 pub use manifest::{
