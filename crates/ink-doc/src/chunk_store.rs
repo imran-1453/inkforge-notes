@@ -1,0 +1,313 @@
+//! Content-addressed Zstd chunk store (`chunks/<sha256>.zst`), deduplicated PDF blob store
+//! (`pdfs/<sha256>.pdf`), and unreferenced-blob garbage collection.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::atomic_io;
+use crate::error::DocError;
+use crate::manifest::{is_valid_sha256_hex, Sha256Hex};
+
+/// Zstd compression level tuned for fast decompression (`> 400 MB/s`) and strong compression.
+pub const ZSTD_COMPRESSION_LEVEL: i32 = 3;
+
+/// Hard upper bound (64 MiB) on the decompressed size of any single content-addressed chunk
+/// to defend against Zstd decompression bombs (`CONTRACTS.md` §5.4).
+pub const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Computes the canonical lowercase 64-character SHA-256 hex digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> Sha256Hex {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+/// Returns the on-disk path `chunks/<hash>.zst` after validating `hash` as 64 lowercase hex chars.
+pub fn chunk_path(package_dir: &Path, hash: &str) -> Result<PathBuf, DocError> {
+    if !is_valid_sha256_hex(hash) {
+        return Err(DocError::ChunkChecksumMismatch {
+            hash: hash.to_owned(),
+        });
+    }
+    Ok(package_dir.join("chunks").join(format!("{hash}.zst")))
+}
+
+/// Returns the on-disk path `pdfs/<hash>.pdf` after validating `hash` as 64 lowercase hex chars.
+pub fn pdf_path(package_dir: &Path, hash: &str) -> Result<PathBuf, DocError> {
+    if !is_valid_sha256_hex(hash) {
+        return Err(DocError::MissingPdf(hash.to_owned()));
+    }
+    Ok(package_dir.join("pdfs").join(format!("{hash}.pdf")))
+}
+
+/// Compresses `raw_payload` with Zstd level 3 (with xxHash64 frame checksum) and stores it
+/// content-addressed at `chunks/<sha256>.zst`, skipping disk writes if already present.
+pub fn put_chunk(package_dir: &Path, raw_payload: &[u8]) -> Result<Sha256Hex, DocError> {
+    let hash = sha256_hex(raw_payload);
+    put_chunk_checked(package_dir, &hash, raw_payload)?;
+    Ok(hash)
+}
+
+/// Verifies `sha256_hex(raw_payload) == expected_hash`, compresses with Zstd level 3
+/// (`include_checksum(true)`), and writes atomically to `chunks/<expected_hash>.zst`.
+///
+/// If `chunks/<expected_hash>.zst` already exists on disk, deduplicates immediately without
+/// rewriting the existing file.
+pub fn put_chunk_checked(
+    package_dir: &Path,
+    expected_hash: &str,
+    raw_payload: &[u8],
+) -> Result<(), DocError> {
+    if !is_valid_sha256_hex(expected_hash) {
+        return Err(DocError::ChunkChecksumMismatch {
+            hash: expected_hash.to_owned(),
+        });
+    }
+    let actual_hash = sha256_hex(raw_payload);
+    if actual_hash != expected_hash {
+        return Err(DocError::ChunkChecksumMismatch {
+            hash: expected_hash.to_owned(),
+        });
+    }
+
+    let target = package_dir
+        .join("chunks")
+        .join(format!("{expected_hash}.zst"));
+    if target.exists() {
+        return Ok(());
+    }
+
+    let compressed = compress_zstd(raw_payload)?;
+    atomic_io::write_atomic(&target, &compressed)?;
+    Ok(())
+}
+
+/// Reads and decompresses `chunks/<hash>.zst`, enforcing the 64 MiB cap and verifying
+/// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
+pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
+    let path = chunk_path(package_dir, hash)?;
+    let compressed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(DocError::MissingChunk(hash.to_owned()));
+        }
+        Err(err) => return Err(DocError::Io(err)),
+    };
+
+    let decoded =
+        decompress_zstd_capped(&compressed).map_err(|_| DocError::ChunkChecksumMismatch {
+            hash: hash.to_owned(),
+        })?;
+
+    if sha256_hex(&decoded) != hash {
+        return Err(DocError::ChunkChecksumMismatch {
+            hash: hash.to_owned(),
+        });
+    }
+
+    Ok(decoded)
+}
+
+/// Deduplicates raw PDF bytes by SHA-256 under `pdfs/<sha256>.pdf`.
+///
+/// If the target file already exists, returns its hash immediately with zero disk writes
+/// (preserving existing mtime and adding 0 bytes of disk growth).
+pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
+    let hash = sha256_hex(pdf_bytes);
+    let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
+    if target.exists() {
+        return Ok(hash);
+    }
+
+    atomic_io::ensure_disk_space(package_dir, pdf_bytes.len() as u64)?;
+    atomic_io::write_atomic(&target, pdf_bytes)?;
+    Ok(hash)
+}
+
+/// Removes unreferenced `.zst` files in `chunks/` and `.pdf` files in `pdfs/`.
+///
+/// Hidden atomic temporary files (`.<name>.tmp.<ulid>`) are skipped safely. Returns the
+/// total number of removed blob files.
+pub fn gc_unreferenced_blobs(
+    package_dir: &Path,
+    referenced_chunks: &BTreeSet<Sha256Hex>,
+    referenced_pdfs: &BTreeSet<Sha256Hex>,
+) -> Result<usize, DocError> {
+    let mut removed = 0usize;
+    removed += gc_dir_with_suffix(&package_dir.join("chunks"), ".zst", referenced_chunks)?;
+    removed += gc_dir_with_suffix(&package_dir.join("pdfs"), ".pdf", referenced_pdfs)?;
+    Ok(removed)
+}
+
+fn gc_dir_with_suffix(
+    dir: &Path,
+    suffix: &str,
+    referenced: &BTreeSet<Sha256Hex>,
+) -> Result<usize, DocError> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+
+    let mut removed = 0usize;
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(file_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if atomic_io::is_temp_file_name(&file_name) {
+            continue;
+        }
+        if let Some(stem) = file_name.strip_suffix(suffix) {
+            if !referenced.contains(stem) {
+                fs::remove_file(&path)?;
+                removed += 1;
+            }
+        }
+    }
+
+    if removed > 0 {
+        atomic_io::sync_dir(dir)?;
+    }
+
+    Ok(removed)
+}
+
+fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_COMPRESSION_LEVEL)?;
+    encoder.include_checksum(true)?;
+    encoder.write_all(raw_payload)?;
+    let compressed = encoder.finish()?;
+    Ok(compressed)
+}
+
+fn decompress_zstd_capped(compressed: &[u8]) -> Result<Vec<u8>, io::Error> {
+    let decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let limit = (MAX_DECOMPRESSED_CHUNK_BYTES as u64).saturating_add(1);
+    let mut limited = decoder.take(limit);
+    let mut out = Vec::new();
+    limited.read_to_end(&mut out)?;
+    if out.len() > MAX_DECOMPRESSED_CHUNK_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "decompressed chunk exceeded 64 MiB safety cap",
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn sha256_hex_matches_known_empty_and_abc_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn put_and_read_chunk_roundtrip_dedup_and_tamper_detection() {
+        let dir = TempDir::new().expect("tempdir");
+        let payload = b"stroke-chunk-binary-payload-repeated-repeated-repeated";
+
+        let hash = put_chunk(dir.path(), payload).expect("put_chunk");
+        let path = chunk_path(dir.path(), &hash).expect("chunk_path");
+        let mtime_before = fs::metadata(&path)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+
+        // Second put with same content must deduplicate without rewriting.
+        put_chunk_checked(dir.path(), &hash, payload).expect("dedup put_chunk_checked");
+        let mtime_after = fs::metadata(&path)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        assert_eq!(mtime_before, mtime_after);
+
+        let decoded = read_chunk(dir.path(), &hash).expect("read_chunk");
+        assert_eq!(decoded, payload);
+
+        // Flip 1 byte in the compressed chunk -> ChunkChecksumMismatch.
+        let mut raw_zst = fs::read(&path).expect("read zst");
+        let mid = raw_zst.len() / 2;
+        raw_zst[mid] ^= 0xFF;
+        fs::write(&path, &raw_zst).expect("corrupt zst");
+
+        let err = read_chunk(dir.path(), &hash).expect_err("tampered chunk must fail");
+        assert!(matches!(err, DocError::ChunkChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn put_chunk_checked_rejects_mismatched_expected_hash() {
+        let dir = TempDir::new().expect("tempdir");
+        let wrong_hash = sha256_hex(b"different");
+        let err = put_chunk_checked(dir.path(), &wrong_hash, b"actual")
+            .expect_err("mismatched hash must fail");
+        assert!(matches!(err, DocError::ChunkChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn read_chunk_rejects_invalid_hash_and_missing_file() {
+        let dir = TempDir::new().expect("tempdir");
+        let traversal = read_chunk(dir.path(), "../../etc/passwd");
+        assert!(matches!(
+            traversal,
+            Err(DocError::ChunkChecksumMismatch { .. })
+        ));
+
+        let absent_hash = sha256_hex(b"not-written");
+        let missing = read_chunk(dir.path(), &absent_hash);
+        assert!(matches!(missing, Err(DocError::MissingChunk(_))));
+    }
+
+    #[test]
+    fn put_pdf_dedup_and_gc_unreferenced_blobs() {
+        let dir = TempDir::new().expect("tempdir");
+        let pdf_a = b"%PDF-1.7 sample document A";
+        let pdf_b = b"%PDF-1.7 sample document B";
+
+        let hash_a1 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a1");
+        let hash_a2 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a2");
+        assert_eq!(hash_a1, hash_a2);
+        let hash_b = put_pdf_dedup(dir.path(), pdf_b).expect("pdf b");
+
+        let chunk_keep = put_chunk(dir.path(), b"keep-me").expect("chunk keep");
+        let chunk_orphan = put_chunk(dir.path(), b"orphan-me").expect("chunk orphan");
+
+        let mut ref_chunks = BTreeSet::new();
+        ref_chunks.insert(chunk_keep.clone());
+        let mut ref_pdfs = BTreeSet::new();
+        ref_pdfs.insert(hash_a1.clone());
+
+        let removed =
+            gc_unreferenced_blobs(dir.path(), &ref_chunks, &ref_pdfs).expect("gc should succeed");
+        assert_eq!(removed, 2);
+
+        assert!(chunk_path(dir.path(), &chunk_keep).expect("p").exists());
+        assert!(!chunk_path(dir.path(), &chunk_orphan).expect("p").exists());
+        assert!(pdf_path(dir.path(), &hash_a1).expect("p").exists());
+        assert!(!pdf_path(dir.path(), &hash_b).expect("p").exists());
+    }
+}
