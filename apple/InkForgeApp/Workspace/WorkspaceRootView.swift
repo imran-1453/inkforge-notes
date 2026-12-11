@@ -1,0 +1,255 @@
+import SwiftUI
+
+/// Adaptive Workspace root supporting iPadOS (`NavigationSplitView` for full screen, Stage Manager,
+/// and Split View) and compact iPhone width (`NavigationStack` + thumb-zone `PhoneQuickCreatePill`).
+public struct WorkspaceRootView: View {
+    @Bindable private var viewModel: WorkspaceViewModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+
+    public init(viewModel: WorkspaceViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        Group {
+            if horizontalSizeClass == .regular {
+                regularWorkspaceLayout
+            } else {
+                compactWorkspaceLayout
+            }
+        }
+        .tint(viewModel.activeAccentTheme.override.primaryColor)
+        .preferredColorScheme(viewModel.preferredColorScheme)
+        .sheet(isPresented: $viewModel.isSettingsPresented) {
+            WorkspaceSettingsSplitView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isQuickCreatePresented) {
+            QuickCreateNoteSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isMoveSheetPresented) {
+            MoveSelectedNotesSheet(viewModel: viewModel)
+        }
+        .alert(
+            "Workspace Notice",
+            isPresented: Binding(
+                get: { viewModel.alertMessage != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.alertMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                viewModel.alertMessage = nil
+            }
+        } message: {
+            Text(viewModel.alertMessage ?? "")
+        }
+    }
+
+    // MARK: - Regular Width (iPad Full Screen, Stage Manager & Split View)
+
+    private var regularWorkspaceLayout: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            FolderSidebarView(viewModel: viewModel)
+                .navigationTitle("InkForge")
+        } detail: {
+            workspaceDetailContent(isCompact: false)
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    // MARK: - Compact Width (iPhone / Narrow Split View)
+
+    private var compactWorkspaceLayout: some View {
+        NavigationStack {
+            workspaceDetailContent(isCompact: true)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        compactSectionMenu
+                    }
+                }
+        }
+    }
+
+    // MARK: - Shared Detail Content + Adaptive Overlays
+
+    private func workspaceDetailContent(isCompact: Bool) -> some View {
+        ZStack(alignment: .bottom) {
+            NoteGridView(viewModel: viewModel)
+                .background(InkTheme.surfaceGrouped.ignoresSafeArea())
+
+            if viewModel.isSelectionMode {
+                BatchActionBar(viewModel: viewModel)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isCompact {
+                PhoneQuickCreatePill(viewModel: viewModel)
+                    .padding(.bottom, 14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(
+            InkTheme.interactiveAnimation(reduceMotion: reduceMotion),
+            value: viewModel.isSelectionMode
+        )
+        .navigationTitle(viewModel.currentSectionTitle)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !isCompact && !viewModel.isSelectionMode {
+                    Button {
+                        viewModel.isQuickCreatePresented = true
+                    } label: {
+                        Label("New Note", systemImage: "square.and.pencil")
+                            .inkMinimumTapTarget()
+                    }
+                    .accessibilityLabel("Create new note")
+                }
+
+                Button {
+                    if viewModel.isSelectionMode {
+                        viewModel.exitSelectionMode()
+                    } else {
+                        viewModel.enterSelectionMode()
+                    }
+                } label: {
+                    Text(viewModel.isSelectionMode ? "Done" : "Select")
+                        .font(.subheadline.weight(.medium))
+                        .inkMinimumTapTarget()
+                }
+                .accessibilityLabel(viewModel.isSelectionMode ? "Exit selection mode" : "Select notes")
+
+                if isCompact {
+                    Button {
+                        viewModel.isSettingsPresented = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .inkMinimumTapTarget()
+                    }
+                    .accessibilityLabel("Workspace settings")
+                }
+            }
+        }
+    }
+
+    private var compactSectionMenu: some View {
+        Menu {
+            Button {
+                viewModel.selectedSection = .allNotes
+            } label: {
+                Label("All Notes", systemImage: "doc.on.doc")
+            }
+
+            Button {
+                viewModel.selectedSection = .favorites
+            } label: {
+                Label("Favorites", systemImage: "star")
+            }
+
+            Button {
+                viewModel.selectedSection = .vault
+            } label: {
+                Label("Vault", systemImage: "lock.shield")
+            }
+
+            Button {
+                viewModel.selectedSection = .trash
+            } label: {
+                Label("Trash", systemImage: "trash")
+            }
+
+            if !viewModel.activeFolders.isEmpty {
+                Section("Folders") {
+                    ForEach(viewModel.activeFolders) { folder in
+                        Button {
+                            viewModel.selectedSection = .folder(folder.id)
+                        } label: {
+                            Label(
+                                folder.name,
+                                systemImage: folder.isLocked ? "lock.fill" : folder.iconName
+                            )
+                        }
+                    }
+                }
+            }
+
+            if !viewModel.allTags.isEmpty {
+                Section("Tags") {
+                    ForEach(viewModel.allTags, id: \.self) { tag in
+                        Button {
+                            viewModel.selectedSection = .tag(tag)
+                        } label: {
+                            Label("#\(tag)", systemImage: "number")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Library", systemImage: "sidebar.left")
+                .inkMinimumTapTarget()
+        }
+        .accessibilityLabel("Browse library sections and folders")
+    }
+}
+
+// MARK: - Move Destination Sheet
+
+private struct MoveSelectedNotesSheet: View {
+    @Bindable var viewModel: WorkspaceViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button {
+                    viewModel.moveSelectedNotes(toFolderID: nil)
+                    dismiss()
+                } label: {
+                    Label("All Notes (No Folder)", systemImage: "tray")
+                        .font(.body)
+                        .inkMinimumTapTarget(alignment: .leading)
+                }
+
+                Section("Folders") {
+                    ForEach(viewModel.activeFolders) { folder in
+                        Button {
+                            viewModel.moveSelectedNotes(toFolderID: folder.id)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: folder.iconName)
+                                    .foregroundStyle(InkTheme.color(fromHex: folder.colorHex))
+                                Text(folder.name)
+                                    .font(.body)
+                                    .foregroundStyle(InkTheme.textPrimary)
+                                Spacer()
+                                if folder.isLocked {
+                                    Image(systemName: "lock.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(InkTheme.textSecondary)
+                                }
+                            }
+                            .inkMinimumTapTarget(alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Move \(viewModel.selectedNoteIDs.count) Note(s)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                    .inkMinimumTapTarget()
+                }
+            }
+        }
+    }
+}
