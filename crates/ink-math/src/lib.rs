@@ -14,6 +14,7 @@ use core::mem::{align_of, offset_of, size_of};
 
 pub mod arena;
 pub mod clean;
+pub mod geometry;
 pub mod options;
 pub mod pipeline;
 pub mod simplify;
@@ -22,13 +23,15 @@ pub mod width;
 
 pub use arena::{ChunkBuffer, FixedRing, HotPathScratch, ScratchSlab};
 pub use clean::{CleanOutputSlice, CleanStage};
+pub use geometry::{OutlineDebugTrace, RibbonTessellator, StrokeMeshCounts};
 pub use ink_contracts::{
     BrushConfigC, CleanSample, EraserSplitDescriptorC, InkRibbonVertex, InkVertex, RawTouchSample,
     StampInstance, StrokePatchHeader, StrokePoint,
 };
 pub use options::{
-    CentreLineOptions, CleanOptions, InkPipelineOptions, OneEuroParams, OutlineOptions,
-    PositionSmoothing, ScalarSmoothing, SimplifyOptions, WidthOptions, ZoomRule,
+    CapStyle, CentreLineCurve, CentreLineOptions, CleanOptions, FoldRule, InkPipelineOptions,
+    OneEuroParams, OutlineOptions, PositionSmoothing, ScalarSmoothing, SimplifyOptions,
+    WidthOptions, ZoomRule,
 };
 pub use pipeline::{LiveStrokePipeline, PipelineState, SamplePushResult};
 pub use simplify::{OnlineRdp3D, SimplifyStats};
