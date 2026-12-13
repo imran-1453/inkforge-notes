@@ -18,6 +18,7 @@ pub mod pattern_brushes;
 pub mod ribbon_brushes;
 pub mod scatter;
 pub mod stamp_brushes;
+pub mod tape;
 
 pub use descriptor::{
     c_flags, decode_c_flags, encode_c_flags, map_tip_sharpness, resolve_stamp_spacing,
@@ -28,6 +29,12 @@ pub use descriptor::{
 };
 pub use laser::EphemeralLaserState;
 pub use scatter::{deterministic_lcg_scatter, deterministic_lcg_scatter_2d, RandomAnglePool};
+pub use tape::{
+    MaskingTapeEntity, TapeCodecError, TapeDrawMode, TapeGeometry, TapeId, TapePatternKind,
+    TapeStudyController, DEFAULT_HIT_SLOP_SCREEN_PT, DEFAULT_REVEALED_OPACITY,
+    MAX_REVEALED_OPACITY, MAX_TAPE_WIDTH_PT, MIN_REVEALED_OPACITY, MIN_TAPE_WIDTH_PT,
+    TAPE_CODEC_VERSION,
+};
 
 /// Fixed deterministic seed used when rendering live UI popover brush previews.
 const PREVIEW_STROKE_SEED: u64 = 0x494E_4B5F_5052_4556;
