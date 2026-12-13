@@ -17,6 +17,7 @@ pub mod clean;
 pub mod geometry;
 pub mod options;
 pub mod pipeline;
+pub mod recording;
 pub mod simplify;
 pub mod vec2;
 pub mod width;
@@ -34,6 +35,12 @@ pub use options::{
     WidthOptions, ZoomRule,
 };
 pub use pipeline::{LiveStrokePipeline, PipelineState, SamplePushResult};
+pub use recording::{
+    ablation_scenarios, generate_synthetic_suite, load_recording_csv, load_recording_json,
+    replay_recording, report_to_json, run_ablation_matrix, run_ablation_matrix_detailed,
+    save_recording_csv, save_recording_json, AblationScenario, CsvStrokeRow, PipelineBenchReport,
+    RecordedEvent, ReplayOutput, StrokeRecording, DEFAULT_SYNTHETIC_SEED, RECORDING_FORMAT_VERSION,
+};
 pub use simplify::{OnlineRdp3D, SimplifyStats};
 pub use vec2::{clamp, hypot, safe_normalize, smoothstep, Vec2};
 pub use width::{
