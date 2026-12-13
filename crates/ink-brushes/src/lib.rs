@@ -1,5 +1,6 @@
 //! Unified brush engine, deterministic scatter, parametric patterns, hardware-instanced stamps,
-//! and ephemeral laser pointer (`T-007`).
+//! ephemeral laser pointer, masking tape study overlays, and 0-ms pure geometric shape recognition
+//! (`T-007`..`T-009`).
 //!
 //! Owned by Dev A (Imran). See `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-007`..`T-010`).
 
@@ -17,6 +18,7 @@ pub mod laser;
 pub mod pattern_brushes;
 pub mod ribbon_brushes;
 pub mod scatter;
+pub mod shape;
 pub mod stamp_brushes;
 pub mod tape;
 
@@ -29,6 +31,10 @@ pub use descriptor::{
 };
 pub use laser::EphemeralLaserState;
 pub use scatter::{deterministic_lcg_scatter, deterministic_lcg_scatter_2d, RandomAnglePool};
+pub use shape::{
+    rebuild_shape_from_anchor, recognize_shape, AnchorKind, HoldDetectorConfig, HoldStillDetector,
+    RecognizedShape, ReplaceStrokeWithShape, ShapeAnchor, ShapeKind, ShapeRecognizerOptions,
+};
 pub use tape::{
     MaskingTapeEntity, TapeCodecError, TapeDrawMode, TapeGeometry, TapeId, TapePatternKind,
     TapeStudyController, DEFAULT_HIT_SLOP_SCREEN_PT, DEFAULT_REVEALED_OPACITY,
