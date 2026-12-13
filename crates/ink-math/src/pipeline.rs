@@ -5,13 +5,16 @@
 //! [`LiveStrokePipeline::apply_force_update`], [`LiveStrokePipeline::end_stroke`], and
 //! [`LiveStrokePipeline::cancel_stroke`] perform zero heap allocations and never panic.
 
-use ink_contracts::{BrushConfigC, CleanSample, RawTouchSample, StrokePoint};
+use ink_contracts::{
+    BrushConfigC, CleanSample, InkRibbonVertex, InkVertex, RawTouchSample, StrokePoint,
+};
 
 use crate::arena::{FixedRing, HotPathScratch, CLEAN_TAIL_CAPACITY};
 use crate::clean::merge::{MergeOutcome, MergedSample};
 use crate::clean::CleanStage;
 #[cfg(test)]
 use crate::clean::CLEAN_FLAG_PENDING_FORCE;
+use crate::geometry::{RibbonTessellator, StrokeMeshCounts};
 use crate::options::{InkPipelineOptions, NibRule, WidthOptions, WidthSource};
 use crate::simplify::{OnlineRdp3D, SimplifyStats};
 use crate::width::{WidthSampleMeta, WidthStage, WidthUpdateOutcome};
@@ -56,6 +59,7 @@ pub struct LiveStrokePipeline {
     clean_stage: CleanStage,
     width_stage: WidthStage,
     rdp_stage: OnlineRdp3D,
+    tessellator: RibbonTessellator,
     sample_count: u64,
     synced_clean_total: u64,
     clean_frozen_total: usize,
@@ -82,6 +86,7 @@ impl LiveStrokePipeline {
             clean_stage: CleanStage::new(options.clean),
             width_stage,
             rdp_stage: OnlineRdp3D::new(options.simplify),
+            tessellator: RibbonTessellator::new(options.centerline, options.outline),
             sample_count: 0,
             synced_clean_total: 0,
             clean_frozen_total: 0,
@@ -157,6 +162,7 @@ impl LiveStrokePipeline {
             .reconfigure(merge_brush_into_width_options(self.options.width, &brush));
         self.width_stage.set_external_clean_freeze(true);
         self.rdp_stage.reset();
+        self.tessellator.reset();
         self.stroke_id_lo = stroke_id_lo;
         self.stroke_id_hi = stroke_id_hi;
         self.brush = brush;
@@ -404,6 +410,7 @@ impl LiveStrokePipeline {
         self.clean_stage.reset();
         self.width_stage.reset();
         self.rdp_stage.reset();
+        self.tessellator.reset();
         self.stroke_id_lo = 0;
         self.stroke_id_hi = 0;
         self.sample_count = 0;
@@ -481,6 +488,51 @@ impl LiveStrokePipeline {
     /// Returns a mutable reference to the online 3D RDP simplification stage (`T-004`).
     pub fn rdp_stage_mut(&mut self) -> &mut OnlineRdp3D {
         &mut self.rdp_stage
+    }
+
+    /// Returns a shared reference to the pre-allocated variable-width [`RibbonTessellator`] (`T-005`).
+    #[must_use]
+    pub const fn tessellator(&self) -> &RibbonTessellator {
+        &self.tessellator
+    }
+
+    /// Returns a mutable reference to the pre-allocated variable-width [`RibbonTessellator`] (`T-005`).
+    pub fn tessellator_mut(&mut self) -> &mut RibbonTessellator {
+        &mut self.tessellator
+    }
+
+    /// Zero-copy, zero-allocation tessellation of `points` into caller-provided compact 24-byte
+    /// [`InkRibbonVertex`] and `u32` index slices using the active stroke's brush color and flags.
+    pub fn tessellate_ribbon_into(
+        &mut self,
+        points: &[StrokePoint],
+        out_vertices: &mut [InkRibbonVertex],
+        out_indices: &mut [u32],
+    ) -> Result<StrokeMeshCounts, InkError> {
+        self.tessellator.tessellate_ribbon_into(
+            points,
+            self.brush.rgba_packed,
+            self.brush.flags,
+            out_vertices,
+            out_indices,
+        )
+    }
+
+    /// Zero-copy, zero-allocation tessellation of `points` into caller-provided full 56-byte
+    /// [`InkVertex`] and `u32` index slices using the active stroke's brush color and flags.
+    pub fn tessellate_full_into(
+        &mut self,
+        points: &[StrokePoint],
+        out_vertices: &mut [InkVertex],
+        out_indices: &mut [u32],
+    ) -> Result<StrokeMeshCounts, InkError> {
+        self.tessellator.tessellate_full_into(
+            points,
+            self.brush.rgba_packed,
+            self.brush.flags,
+            out_vertices,
+            out_indices,
+        )
     }
 
     /// Returns cumulative 3D RDP simplification statistics for the current or most recent stroke.
