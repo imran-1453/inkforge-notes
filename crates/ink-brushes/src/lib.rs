@@ -1,6 +1,6 @@
 //! Unified brush engine, deterministic scatter, parametric patterns, hardware-instanced stamps,
-//! ephemeral laser pointer, masking tape study overlays, and 0-ms pure geometric shape recognition
-//! (`T-007`..`T-009`).
+//! ephemeral laser pointer, masking tape study overlays, 0-ms pure geometric shape recognition,
+//! and 0-ms pure geometric scribble-to-erase detection (`T-007`..`T-010`).
 //!
 //! Owned by Dev A (Imran). See `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-007`..`T-010`).
 
@@ -18,6 +18,7 @@ pub mod laser;
 pub mod pattern_brushes;
 pub mod ribbon_brushes;
 pub mod scatter;
+pub mod scribble;
 pub mod shape;
 pub mod stamp_brushes;
 pub mod tape;
@@ -31,6 +32,12 @@ pub use descriptor::{
 };
 pub use laser::EphemeralLaserState;
 pub use scatter::{deterministic_lcg_scatter, deterministic_lcg_scatter_2d, RandomAnglePool};
+pub use scribble::{
+    evaluate_scribble, InkHitQuery, PolylineInkScene, ScribbleConfig, ScribbleDecision,
+    ScribbleDetector, ScribbleMetrics, DEFAULT_MAX_PROGRESSION_RATIO,
+    DEFAULT_MAX_STROKE_DURATION_S, DEFAULT_MIN_BBOX_OVERLAP_RATIO, DEFAULT_MIN_INK_PASS_RATIO,
+    DEFAULT_MIN_REVERSAL_ANGLE_DEG, DEFAULT_MIN_TURNS, DEFAULT_MIN_TURN_REACH_PT,
+};
 pub use shape::{
     rebuild_shape_from_anchor, recognize_shape, AnchorKind, HoldDetectorConfig, HoldStillDetector,
     RecognizedShape, ReplaceStrokeWithShape, ShapeAnchor, ShapeKind, ShapeRecognizerOptions,
