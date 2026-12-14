@@ -52,7 +52,7 @@
 | `T-009` | **Faz 1** | 0-ms Saf Geometrik Otomatik Şekil Tanıma (`DrawnShape` + Hold-to-Snap) | S3 | `T-005` | `crates/ink-brushes/` | `450 ms` sabit kalem algılama, çizgi/ok/daire/elips/üçgen/dörtgen/çokgen/yay (`< 0.5 ms`, 0 ML) | `Done` | `feat/imran-T009-drawn-shape` |
 | `T-010` | **Faz 1** | 0-ms Saf Geometrik Karalama Silgisi (`ScribbleToErase` — 0 ML) | S3 | `T-005` | `crates/ink-brushes/` | PCA ekseni, `>= 5` geri-dönüş, mürekkep kesişim eşiği, el yazısı `m`/`w`/`e` üzerinde `0` yanlış pozitif | `Done` | `feat/imran-T010-scribble-erase` |
 | `T-011` | **Faz 1** | `i_overlay` Vektör Poligon Silgi & `rstar` R*-Tree Hit-Test / Kement | S3 | `T-005` | `crates/ink-eraser/` | 3 silgi modu (`Stroke`/`Precision`/`Lasso`), `OverlayRule::Difference`, `HighlighterOnly` & `EraseTapes` filtresi, Kement 5 nesne filtresi (`LassoFilterMask`), `rstar < 10 µs` @ 100k, `proptest` 0 panik | `Done` | `feat/imran-T011-polygon-eraser-rtree` |
-| `T-012` | **Faz 1** | Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`ink-sandbox`) | S3 | `T-007`, `T-011` | `crates/ink-sandbox/` | `egui`/`winit` Windows canlı tuval, 240 Hz CSV replay, debug katmanları (normal/fold/µs histogram) | `Todo` | — |
+| `T-012` | **Faz 1** | Windows Canlı Çizim & A/B Tekrar Oynatma Laboratuvarı (`ink-sandbox`) | S3 | `T-007`, `T-011` | `crates/ink-sandbox/` | `egui`/`winit` Windows canlı tuval, 240 Hz CSV replay, debug katmanları (normal/fold/µs histogram) | `Done` | `feat/imran-T012-windows-sandbox` |
 
 ### Spec 03 — Sıfır-Kopya Rust C-ABI & Metal 3 Render Motoru ([`03_rust_c_abi_and_metal3_renderer.md`](./specs/03_rust_c_abi_and_metal3_renderer.md))
 
