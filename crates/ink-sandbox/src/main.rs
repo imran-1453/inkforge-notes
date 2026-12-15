@@ -1,29 +1,36 @@
-//! Windows live drawing & 240 Hz CSV/JSON A/B replay workbench (`egui`/`winit`).
-//!
-//! Owned by Dev A (Imran). See `docs/specs/02_brushes_geometry_and_sandbox.md` (`T-012`).
+//! Windows live drawing and 240 Hz A/B workbench. Native dependencies are opt-in.
+#[cfg(any(test, feature = "gui"))]
+mod app;
+#[cfg(any(test, feature = "gui"))]
+pub mod canvas_widget;
+#[cfg(any(test, feature = "gui"))]
+pub mod inspector_panel;
+#[cfg(any(test, feature = "gui"))]
+pub mod overlays;
+#[cfg(any(test, feature = "gui"))]
+pub mod replay;
+#[cfg(any(test, feature = "gui"))]
+pub mod telemetry_panel;
 
-use ink_contracts::{InkVertex, RawTouchSample};
-use ink_math::passthrough_tessellate;
+#[cfg(feature = "gui")]
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280., 820.])
+            .with_min_inner_size([860., 580.]),
+        vsync: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "InkForge  /  Stroke Lab",
+        options,
+        Box::new(|cc| Ok(Box::new(app::SandboxApp::new(&cc.egui_ctx)))),
+    )
+}
 
+#[cfg(not(feature = "gui"))]
 fn main() {
-    let demo_samples = [
-        RawTouchSample {
-            x: 10.0,
-            y: 20.0,
-            force: 0.4,
-            ..RawTouchSample::default()
-        },
-        RawTouchSample {
-            x: 25.0,
-            y: 40.0,
-            force: 0.7,
-            ..RawTouchSample::default()
-        },
-    ];
-    let mut vertices = [InkVertex::default(); 8];
-    let count = passthrough_tessellate(&demo_samples, &mut vertices);
     println!(
-        "InkForge Sandbox ready (Day-1 headless smoke test: tessellated {count} vertices). \
-         Implement full egui/winit interactive canvas in T-012."
+        "Start InkForge Stroke Lab with cargo run --locked --release -p ink-sandbox --features gui"
     );
 }

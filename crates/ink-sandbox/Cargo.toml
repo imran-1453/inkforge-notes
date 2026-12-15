@@ -6,8 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# GUI dependencies stay behind `gui` on Day 1 so headless Linux CI passes without X11/Wayland headers.
-# Dev A enables `--features gui` (or sets default + CI apt libs) during T-012.
+# Native windowing stays opt-in for headless CI.
 default = []
 gui = ["dep:eframe", "dep:egui"]
 
@@ -18,6 +17,10 @@ ink-brushes = { workspace = true }
 ink-contracts = { workspace = true }
 ink-eraser = { workspace = true }
 ink-math = { workspace = true }
+
+[dev-dependencies]
+# Exercise mesh and camera math without a native window or display server.
+egui.workspace = true
 
 [lints]
 workspace = true
