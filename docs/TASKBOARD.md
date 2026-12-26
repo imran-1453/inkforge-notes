@@ -1,20 +1,20 @@
 # InkForge Notes — Ana Görev Tahtası (`TASKBOARD.md`)
 
-> **Kanonik Görev Numaralandırması:** `T-001` .. `T-042` (**42 görev**)
-> **3-Fazlı Teslimat Bölümü:** **Faz 1 Çekirdek MVP (Hf 1–8, `< 25 MB`):** `23` görev • **Faz 2 Pro Tablet v1.0 (Hf 9–18, `< 45 MB`):** `12` görev • **Faz 3 Ekosistem v2.0 (Hf 19–30, On-Demand):** `7` görev (**Toplam = `42` görev**)
-> **Sahiplik Bölümü:** **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)
+> **Kanonik Görev Numaralandırması:** `T-001` .. `T-043` (**43 görev**)
+> **3-Fazlı Teslimat Bölümü:** **Faz 1 Çekirdek MVP (Hf 1–8, `< 25 MB`):** `24` görev • **Faz 2 Pro Tablet v1.0 (Hf 9–18, `< 45 MB`):** `12` görev • **Faz 3 Ekosistem v2.0 (Hf 19–30, On-Demand):** `7` görev (**Toplam = `43` görev**)
+> **Sahiplik Bölümü:** **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (23 görev: Faz 1 `18` / Faz 2 `4` / Faz 3 `1`) • **Ortak birleştirme:** `T-043` (Faz 1; Dev A yürütür, çift onay) • **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (19 görev: Faz 1 `5` / Faz 2 `8` / Faz 3 `6`)
 > **Sıfır-Çakışma Durum Modeli (`P-01` & `P-02`):** Bu dosyadaki Git-izli durum yalnızca **2 kesin değere** sahiptir: **`Todo`** ve **`Done`**. `handoff-releaser` (model: `.agents/model-policy.json`) görev PR'ının içinde yalnızca kendi `T-XXX` satırını `Done` yapar (böylece `main`'e yalnızca PR squash-merge edildiğinde `Done` olarak girer) ve yeni [`docs/handoff/T-XXX.md`](./handoff/README.md) dosyasını oluşturur. Canlı `In Progress` (Draft PR) ve `In Review` (Ready PR) durumunun tek kaynağı **`gh pr list --state open`** çıktısıdır.
 
 ---
 
-## 0. 3-Fazlı Yönetici Özeti & UI/UX Yerleşim Tablosu (`23 + 12 + 7 = 42`)
+## 0. 3-Fazlı Yönetici Özeti & UI/UX Yerleşim Tablosu (`24 + 12 + 7 = 43`)
 
-| Faz | Zaman & Paket Tavanı | Görev Sayısı (Dev A / Dev B) | Görev Kapsamı (Tam 42 Görev) | Faz UI/UX Kapsamı ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md)) |
+| Faz | Zaman & Paket Tavanı | Görev Sayısı (Dev A / Dev B) | Görev Kapsamı (Tam 43 Görev) | Faz UI/UX Kapsamı ([`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md)) |
 |---|---|---:|---|---|
-| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`23`** (`18` / `5`) | **Dev A:** `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`<br>**Dev B:** `T-024`..`T-028` | • **`T-019`:** `InkTouchView` + `UIUpdateLink` 1-kare düşük gecikme<br>• **`T-020`:** Çift `Floating`/`TopSticky` araç çubuğu, Çoklu Kalem Kutusu `CustomPenCase` + 5-katmanlı `PenBarrelView`, 4-kanallı Silgi, 10 yerinde `~300pt` araç popover'ı + canlı `BrushPreviewCanvas`, araca izole Renk Paleti + Piksel Damlalığı, Apple Pencil Pro Squeeze `ArcMenu` + Barrel Roll<br>• **`T-027`:** Akışkan Çalışma Alanı (`Workspace Home`), `UiPreferencesApi`, 5-kategorili `NavigationSplitView` Ayarlar, 8–10 yeniden başlatmasız uygulama ikonu<br>• **`T-028`:** 50/50 canlı önizlemeli Not Oluşturma diyaloğu + Çift-CTA (`Sadece Bu Sayfa` / `Tüm Sayfalar`) şablon değiştirici + `< 20 KB` prosedürel kağıtlar |
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`24`** (`19` / `5`) | **Dev A:** `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`<br>**Dev B:** `T-024`..`T-028`<br>**Ortak:** `T-043` | • **`T-043`:** Uygulama açılışı -> Çalışma Alanı -> çizim ekranı -> kaydet / yeniden aç<br>• **`T-019`:** `InkTouchView` + `UIUpdateLink` 1-kare düşük gecikme<br>• **`T-020`:** Çift `Floating`/`TopSticky` araç çubuğu, Çoklu Kalem Kutusu `CustomPenCase` + 5-katmanlı `PenBarrelView`, 4-kanallı Silgi, 10 yerinde `~300pt` araç popover'ı + canlı `BrushPreviewCanvas`, araca izole Renk Paleti + Piksel Damlalığı, Apple Pencil Pro Squeeze `ArcMenu` + Barrel Roll<br>• **`T-027`:** Akışkan Çalışma Alanı (`Workspace Home`), `UiPreferencesApi`, 5-kategorili `NavigationSplitView` Ayarlar, 8–10 yeniden başlatmasız uygulama ikonu<br>• **`T-028`:** 50/50 canlı önizlemeli Not Oluşturma diyaloğu + Çift-CTA (`Sadece Bu Sayfa` / `Tüm Sayfalar`) şablon değiştirici + `< 20 KB` prosedürel kağıtlar |
 | **Faz 2: Pro Tablet v1.0** | Hf 9–18 · **`< 45 MB`** | **`12`** (`4` / `8`) | **Dev A:** `T-016`, `T-021`, `T-022`, `T-023`<br>**Dev B:** `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` | • **`T-016`:** 0-CPU OKLab Akıllı Gece Modu shader'ı<br>• **`T-021`:** Okuma/Odak Modu, Tek-Tık Birleşik Görünüm & Göz Koruma Popover'ı, Sonsuz Tuval `Sketch Locator`, Zoom Kilidi<br>• **`T-022`:** Çoklu Katman Kompozitörü & Katman Yönetim Paneli<br>• **`T-023`:** Çoklu Belge Sekme Şeridi, 4-Yönlü Split-Screen (`Reading in Duplicate`), 4-Sekmeli Kenar Çubuğu, Kenara Yaslanan Video PiP + Kare Yakala & Yüzen Tarayıcı, Apple-native `5+•••` Kement Aksiyon Çubuğu |
 | **Faz 3: Ekosistem v2.0** *(AI, Ses, Çalışma & CRDT)* | Hf 19–30 · **On-Demand** | **`7`** (`1` / `6`) | **Dev A:** `T-008`<br>**Dev B:** `T-033`, `T-036`, `T-037`, `T-038`, `T-040`, `T-042` | • **`T-008`:** Maskeleme Bandı (`All Hidden / All Display`) çalışma modu<br>• **`T-037`:** Yüzen Ses Kapsülü + `SegmentedSeekBar` + WidgetKit Live Activity<br>• **`T-040`:** `AI Pen` / El Yazısı Güzelleştirme Popover'ı & RAG paneli<br>• **`T-042`:** Yüzen Pomodoro Zamanlayıcı hapı, 6-aşamalı Feynman & FSRS-5/Anki çalışma arayüzü |
-| **Toplam** | **30 Hafta** | **`42`** (`23` / `19`) | **`T-001`..`T-042`** *(Sıfır ekleme/çıkarma/yeniden numaralama)* | Tüm UI yüzeyleri faz bazında kilitlidir |
+| **Toplam** | **30 Hafta** | **`43`** (`24` / `19`) | **`T-001`..`T-043`** | Tüm UI yüzeyleri faz bazında kilitlidir |
 
 > **Faz 2 Senkronizasyon Ayrıştırması (`T-034`):** `T-034` (`CKSyncEngine` + WebDAV içerik-adresli delta sync) artık Faz 3 CRDT motorunu (`T-033`) beklemez; bağımlılığı `T-024`, `T-027` olarak ayrıştırılmıştır. Faz 2'de içerik-adresli delta sync + temiz Çakışma Kartı (`T-035`) tam çalışır; Faz 3'te `T-033` (HLC + OR-Set CRDT) eklendiğinde otomatik çakışmasız CRDT birleştirme devreye girer.
 
@@ -25,8 +25,9 @@
 | Geliştirici | Görev Aralığı | Toplam Görev | Playbook & Rehber |
 |---|---|---:|---|
 | **Dev A (İmran / `@imran-1453`)** | `T-001`..`T-023` | `23` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
+| **Ortak birleştirme (Dev A yürütür, çift onay)** | `T-043` | `1` | [`DEV_A_IMRAN_PLAYBOOK.md`](./playbooks/DEV_A_IMRAN_PLAYBOOK.md) |
 | **Dev B (Süleyman / `@Suleyman-k`)** | `T-024`..`T-042` | `19` | [`DEV_B_SULEYMAN_PLAYBOOK.md`](./playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) |
-| **Ortak Altyapı, Tasarım Sistemi & CI/CD** | `T-001`..`T-042` | `42` | [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`CI_AND_WINDOWS_TO_IPAD_GUIDE.md`](./playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) • [`docs/handoff/`](./handoff/README.md) |
+| **Ortak Altyapı, Tasarım Sistemi & CI/CD** | `T-001`..`T-043` | `43` | [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`CI_AND_WINDOWS_TO_IPAD_GUIDE.md`](./playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) • [`docs/handoff/`](./handoff/README.md) |
 
 ---
 
@@ -70,7 +71,8 @@
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
 | `T-019` | **Faz 1** | Doğrudan `UIResponder` `InkTouchView` & `UIUpdateLink` 1-Kare Düşük Gecikme Hattı | S5 | `T-014`, `T-017` | `apple/InkForgeApp/Input/` | 240 Hz `coalesced` + geçici `predicted` + `estimationUpdateIndex`, iOS 17 `CADisplayLink` yedeği, `<= 8.33 ms` | `Todo` | — |
-| `T-020` | **Faz 1** | `PalmRejectionEngine` (`62/72/82 pt`) & Apple Pencil Pro Tam Entegrasyonu | S5 | `T-019` | `apple/InkForgeApp/Input/` | Avuç reddi, 2/3 parmak Undo/Redo, çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, 10 yerinde `~300pt` popover + `BrushPreviewCanvas`, izole paletler + `PixelEyedropperOverlay`, Squeeze `ArcMenuView`, `Hover`, `rollAngle`, `DevicePpi` cetvel | `Todo` | — |
+| `T-043` | **Faz 1** | **Ortak:** Uygulamayı Birleştirme — aç, not oluştur, çiz, kapat, yeniden aç | S5 | `T-019`, `T-025`, `T-027` | `apple/InkForgeApp/InkForgeApp.swift`, `apple/InkForgeApp/App/`, `crates/ink-ffi/src/cold_path.rs`, `apple/InkForgeApp/Workspace/` *(dal: `integration/T043-*`, ön-PR: `contract/T043-document-session`)* | Tanılama ekranı yerine Çalışma Alanı açılır; not ve çizim diske yazılır, uygulama kapanıp açılınca ikisi de yerindedir; aynı akış simülatörde UI testi + ekran görüntüsüyle kanıtlanır. `T-027`'nin bağlı olmayan ekranını ve kalıcı olmayan notlarını kapatır | `Todo` | — |
+| `T-020` | **Faz 1** | `PalmRejectionEngine` (`62/72/82 pt`) & Apple Pencil Pro Tam Entegrasyonu | S5 | `T-019`, `T-043` | `apple/InkForgeApp/Input/`, `apple/InkForgeApp/HUD/` | Avuç reddi, 2/3 parmak Undo/Redo, çift araç çubuğu (`Floating`/`TopSticky`), çoklu `CustomPenCase` + 5 katmanlı vektör `PenBarrelView`, 4 kanallı silgi, 10 yerinde `~300pt` popover + `BrushPreviewCanvas`, izole paletler + `PixelEyedropperOverlay`, Squeeze `ArcMenuView`, `Hover`, `rollAngle`, `DevicePpi` cetvel | `Todo` | — |
 | `T-021` | **Faz 2** | 4 Görünüm/Kaydırma Modu, Sonsuz Tuval, Extend Page, Pull-to-Add & Zoom Kilidi | S6 | `T-017`, `T-019`, `T-024` | `apple/InkForgeApp/Canvas/` | Dikey/Yatay/Tek Sayfa (3B sayfa çevirme)/Sonsuz Tuval + `SketchRegionLocator` minimap, PDF kenar genişletme, `ZoomLockPill`, `PageIndicatorPill`, Okuma Modu (`Exit Reading Mode`) & 1-tık `AppearanceEyeCarePopover` | `Todo` | — |
 | `T-022` | **Faz 2** | Çoklu Katman Kompozitörü & Katman Yönetim Arayüzü | S6 | `T-017`, `T-026` | `apple/InkForgeApp/Canvas/` | Ekle/sırala/adlandır/gizle/opaklık/kilitle/birleştir/çoğalt, tüm katman işlemleri geri alınabilir | `Todo` | — |
 | `T-023` | **Faz 2** | 4-Yönlü Uygulama İçi Bölünmüş Ekran, iPadOS Multi-Window & Yüzen Çalışma Tarayıcısı/Video PiP | S6 | `T-021`, `T-022`, `T-027` | `apple/InkForgeApp/Canvas/` | Çoklu belge sekme şeridi, 4 sekmeli Sol/Sağ yeniden boyutlandırılabilir yan panel, `Reading in Duplicate`, Stage Manager multi-scene, `~20×80pt` kenara katlanan Video/YouTube PiP (+ 1-tık Frame Capture), yüzen tarayıcı & Apple-native `5+•••` Kement Aksiyon Çubuğu | `Todo` | — |
@@ -126,13 +128,18 @@
 flowchart LR
     D0["Day-0 (Kilitli: ink-contracts v1 + XcodeGen + UniFFI)"]
 
-    subgraph F1["Faz 1: Çekirdek MVP (Hf 1-8 · < 25 MB · 23 Görev)"]
+    subgraph F1["Faz 1: Çekirdek MVP (Hf 1-8 · < 25 MB · 24 Görev)"]
         direction TB
         F1A1["Dev A: T-001..T-006 (ink-math)"] --> F1A2["Dev A: T-007, T-009..T-012 (Fırça, Geometri, Silgi, Sandbox)"]
-        F1A2 --> F1A3["Dev A: T-013..T-015, T-017..T-020 (C-ABI, Metal 3, InkTouchView, Çift Araç Çubuğu & Pencil Pro)"]
+        F1A2 --> F1A3["Dev A: T-013..T-015, T-017..T-019 (C-ABI, Metal 3, InkTouchView)"]
         F1B1["Dev B: T-024..T-026 (.lnote, Binary Codec, Arena Undo)"] --> F1B2["Dev B: T-027..T-028 (SQLite/FTS5, Workspace Home, 50/50 Oluşturma, Şablon, Kasa)"]
+        F1J["Ortak: T-043 (Aç, not oluştur, çiz, kapat, yeniden aç)"]
+        F1A4["Dev A: T-020 (Çift Araç Çubuğu & Pencil Pro)"]
         F1G["Faz 1 Çıkış Kapısı: < 25 MB, <= 8.33 ms MVP"]
-        F1A3 --> F1G
+        F1A3 --> F1J
+        F1B1 --> F1J
+        F1J --> F1A4
+        F1A4 --> F1G
         F1B2 --> F1G
     end
 
@@ -168,4 +175,4 @@ flowchart LR
     F2G --> F3B2
 ```
 
-> **İlk Gün Kuralı (`P-03`) & Paralel Süreklilik (Küresel Faz Kilidi YOK!):** `crates/ink-contracts/` v1, `apple/project.yml` ve birleşik `crates/ink-ffi/` Day-0 itibarıyla `main`'de kilitlenmiştir. **Dev A (`T-001`)** ve **Dev B (`T-024`)** 1. günün 1. dakikasından itibaren birbirini beklemeden `%100` paralel başlar! Dev B (Süleyman) 5 Faz 1 görevini (`T-024`..`T-028`) Dev A'nın 18 Faz 1 görevinden önce bitirdiğinde küresel bir faz kilidine takılmaz; bağımlılıkları `Done` olan Faz 2 görevlerine (`T-029`..`T-032`, `T-034`, `T-035`, `T-041`) anında devam eder. Çevrimdışı doğrulama ve kilitsiz sıradaki görev önerisi için `python tools/validate_tasks.py` (`--next A` / `--next B`) kullanılır.
+> **İlk Gün Kuralı (`P-03`) & Paralel Süreklilik (Küresel Faz Kilidi YOK!):** `crates/ink-contracts/` v1, `apple/project.yml` ve birleşik `crates/ink-ffi/` Day-0 itibarıyla `main`'de kilitlenmiştir. **Dev A (`T-001`)** ve **Dev B (`T-024`)** 1. günün 1. dakikasından itibaren birbirini beklemeden `%100` paralel başlar! Dev B (Süleyman) 5 Faz 1 görevini (`T-024`..`T-028`) Dev A'nın Faz 1 görevlerinden önce bitirdiğinde küresel bir faz kilidine takılmaz; bağımlılıkları `Done` olan Faz 2 görevlerine (`T-029`..`T-032`, `T-034`, `T-035`, `T-041`) anında devam eder. Çevrimdışı doğrulama ve kilitsiz sıradaki görev önerisi için `python tools/validate_tasks.py` (`--next A` / `--next B`) kullanılır.

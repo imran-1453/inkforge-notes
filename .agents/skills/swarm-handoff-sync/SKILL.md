@@ -11,7 +11,7 @@ description: "End-to-end automated task release (handoff-releaser: final tests, 
 
 ## Bölüm A — Görev Sonu Otomatik Yayın (`handoff-releaser` Ajanı)
 
-- **Yükleyen Rol:** `handoff-releaser` (model: [`.agents/model-policy.json`](../../model-policy.json) -> `role_models["handoff-releaser"]` -> `gemini-helium-high`)
+- **Yükleyen Rol:** `handoff-releaser` (model: [`.agents/model-policy.json`](../../model-policy.json) -> `role_tiers["handoff-releaser"]` -> `daily` kademe)
 - **Ön Koşul:** `code-verifier` ajanından **`[approved]`** mesajı alınmış olmalıdır. `code-verifier` onayı olmadan bu akış **ASLA** çalıştırılmaz!
 - **Ek Zorunlu Beceri:** [`.agents/skills/verification-before-completion/SKILL.md`](../verification-before-completion/SKILL.md)
 
@@ -22,7 +22,9 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --release -p ink-ffi
+python tools/validate_tasks.py
 ```
+(`validate_tasks.py`, Adım 2 ve 3'ten sonra bir kez daha çalıştırılır; devir dosyasını da denetler.)
 Sahiplik ihlali veya istenmeyen izlenmeyen dosya olmadığını doğrula:
 ```powershell
 git status --short
@@ -50,6 +52,8 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
   ```rust
   // Takım arkadaşının AI ajanının doğrudan kullanabileceği kısa çağrı örneği
   ```
+- **Uygulamaya Bağlantı:** <`BAĞLANDI`: kullanıcı nereden erişiyor | `BAĞLANMADI`: hangi parça açıkta, hangi `T-XXX` bağlayacak>
+- **Ekranda Deneme:** <ne açıldı, hangi adımlar denendi, ne görüldü | ekranı yok: neden>
 - **Sözleşme / API Etkisi:** <Yok | `docs/CONTRACTS.md` §X güncellendi (izole `contract/*` PR ile çift onay gerekli)>
 - **Doğrulama Kanıtı (Taze Komut Çıktısı):**
   - `cargo fmt --all -- --check` -> PASS
@@ -79,9 +83,14 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
    ```
 4. `gh` CLI ile GitHub PR'ını aç:
    ```powershell
-   gh pr create --base main --head feat/<imran|suleyman>-TXXX-<kisa-ad> --title "feat(T-XXX): <görev başlığı>" --body "<değişiklik özeti, yeni API'ler, taze fmt/clippy/test çıktıları ve @Suleyman-k/@imran-1453 için sonraki adım>"
+   gh pr create --base main --head feat/<imran|suleyman>-TXXX-<kisa-ad> --title "feat(T-XXX): <görev başlığı>" --body-file <pr-metni.md>
    ```
-5. Koordinatöre tek net kapanış mesajı gönder:
+   PR metni `.github/pull_request_template.md` başlıklarını doldurur; yeni API'leri ve taze test çıktılarını da ekler. Kullanıcının gördüğü iPad işinde `--draft` ile aç (bkz. `verification-before-completion` Adım 5).
+5. CI bitene kadar izle ve sonucu bildir:
+   ```powershell
+   gh pr checks <PR_NO> --watch
+   ```
+6. Koordinatöre tek net kapanış mesajı gönder:
    `@coordinator [done] T-XXX tamamlandı — PR: <URL>, commit: <hash>, cargo fmt/clippy/test PASS (<N> test), TASKBOARD.md ve docs/handoff/T-XXX.md güncellendi.`
 
 ---
@@ -102,8 +111,8 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
    Aynı anda `docs/handoff/` içindeki son devir dosyalarını ve `docs/TASKBOARD.md` tablosunu oku.
 
 2. **Takım Arkadaşının Açık PR'ı Varsa İnceleme (`pr-reviewer` — İnsan Onay Kapısı!):**
-   - `gh pr list --state open` çıktısında karşı geliştiricinin (`feat/*`, `fix/*`, `contract/*`) açık PR'ı görünüyorsa:
-   - [`.agents/model-policy.json`](../../model-policy.json) (`role_models["pr-reviewer"]` -> `gemini-4-neon-high`) ile **`pr-reviewer`** ajanı başlat ve [`.agents/skills/pr-review/SKILL.md`](../pr-review/SKILL.md) becerisini yüklet.
+   - `gh pr list --state open` çıktısında karşı geliştiricinin (`feat/*`, `fix/*`, `contract/*`, `integration/*`, `infra/*`) açık PR'ı görünüyorsa:
+   - [`.agents/model-policy.json`](../../model-policy.json) (`role_tiers["pr-reviewer"]` -> `deep` kademe) ile **`pr-reviewer`** ajanı başlat ve [`.agents/skills/pr-review/SKILL.md`](../pr-review/SKILL.md) becerisini yüklet.
    - `pr-reviewer` şu kontrolleri yürütür:
      - `gh pr diff <PR_NO>` ve değişen dosyaları `docs/CONTRACTS.md`, `.agents/rules/architecture.md` ve `.agents/rules/ownership.md` karşısında denetler.
      - PR dalını yerel olarak kontrol edip (`gh pr checkout <PR_NO>`) taze `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test --release -p ink-ffi` koşar.
@@ -111,8 +120,9 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
        ```powershell
        gh pr checks <PR_NO> --watch
        ```
+     - İncelemeyi GitHub'a yazar (`gh pr review <PR_NO> --comment --body-file <inceleme.md>`); yalnızca sohbette söylenen inceleme sayılmaz.
      - **Merge Kapısı (KRİTİK KURAL):**
-       - **`contract/*`, `Cargo.toml`, `.github/*`, `apple/project.yml`, `Info.plist`, `entitlements` içeren PR'larda otomatik merge KESİNLİKLE YASAKTIR** — `pr-reviewer` yalnızca inceleme özetini ve CI sonucunu raporlar, insan (İmran & Süleyman) açık onayını bekler!
+       - **`contract/*`, `integration/*`, `Cargo.toml`, `.github/*`, `apple/project.yml`, `Info.plist`, `entitlements` içeren PR'larda otomatik merge KESİNLİKLE YASAKTIR** — `pr-reviewer` yalnızca inceleme özetini ve CI sonucunu raporlar, insan (İmran & Süleyman) açık onayını bekler!
        - **Rutin `feat/*` / `fix/*` PR'larında dahi** `pr-reviewer` önce inceleme hükmünü (`APPROVE — MERGE READY` veya `REQUEST CHANGES`) + `gh pr checks` sonucunu kullanıcıya sunar; **yalnızca kullanıcının (İmran/Süleyman) açık onayı geldikten sonra** `gh pr merge <PR_NO> --squash --delete-branch` çalıştırır (ardından PowerShell'de `git checkout main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git pull --ff-only origin main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`).
        - `[BLOCKER]` veya `[MAJOR]` varsa:
          ```powershell
@@ -126,4 +136,4 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
    - Komut **`WAIT (...)`** dönerse sonraki faza atlama — bekleyen çapraz geliştirici bağımlılığını kullanıcıya raporla ve bekle. Önerilen `T-XXX` görevi varsa ilgili playbook'taki (`docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md` veya `docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md`) o `T-XXX` reçetesini seç.
 
 4. **Doğrudan `/swarm` İle Başlat:**
-   - Seçilen `T-XXX` görevi için hemen [`.agents/skills/swarm-task-execution/SKILL.md`](../swarm-task-execution/SKILL.md) protokolünü devreye al (`default_swarm_model` -> `.agents/model-policy.json`).
+   - Seçilen `T-XXX` görevi için hemen [`.agents/skills/swarm-task-execution/SKILL.md`](../swarm-task-execution/SKILL.md) protokolünü devreye al (modeller: `.agents/model-policy.json` -> `role_tiers`).

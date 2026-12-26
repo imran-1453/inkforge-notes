@@ -1,6 +1,6 @@
 # Belirtim 02: Birleşik Fırça Motoru, 0-ms Geometrik Tanıma, Vektör Silgi ve Windows Laboratuvarı (`T-007` – `T-012`)
 
-> **Belge Kapsamı:** Bu belirtim, **`inkforge-notes`** projesinin fırça fiziği (`crates/ink-brushes/`), 0-ms ML-siz geometrik tanıma (`DrawnShape`, `ScribbleToErase`), vektör poligon silgi + R-Tree uzamsal indeks (`crates/ink-eraser/`) ve Windows canlı çizim/A-B laboratuvarı (`crates/ink-sandbox/`) görevlerini (**`T-007` .. `T-012`**) **Dev A (Imran)** ve Antigravity AI ajanı için sıfır belirsizlikle tanımlar.
+> **Belge Kapsamı:** Bu belirtim, **`inkforge-notes`** projesinin fırça fiziği (`crates/ink-brushes/`), 0-ms ML-siz geometrik tanıma (`DrawnShape`, `ScribbleToErase`), vektör poligon silgi + R-Tree uzamsal indeks (`crates/ink-eraser/`) ve Windows canlı çizim/A-B laboratuvarı (`crates/ink-sandbox/`) görevlerini (**`T-007` .. `T-012`**) **Dev A (Imran)** ve AI ajanı için sıfır belirsizlikle tanımlar.
 >
 > **Temiz Oda (Clean-Room) İlkesi:** Tüm fırça denklemleri, deterministik LCG saçılım formülü, 0-ms PCA/en-küçük-kareler şekil ve karalama algılayıcıları, `i_overlay` + `rstar` vektör silgi motoru ve Windows `egui` tezgâhı sıfırdan saf Rust olarak tasarlanmıştır. Harici ikililerden birebir kod veya varlık kopyalanmaz; yalnızca genel matematiksel ve mimari dersler sentezlenir.
 >
@@ -1030,11 +1030,12 @@ pub fn append_ribbon_mesh_to_egui(
   4. `ab_compare_runs_two_independent_pipelines`: Motor A (`Fit ±30ms`) ve Motor B (`Off`) üzerinde aynı fikstür koşturulduğunda iki motorun farklı `kept_point_count` ve `mean_us` raporladığını doğrula.
 - **Doğrulama Komutları (Windows):**
   ```powershell
-  cargo test -p ink-sandbox
-  cargo clippy -p ink-sandbox --all-targets -- -D warnings
-  cargo run -p ink-sandbox --release
+  cargo test --locked -p ink-sandbox --features gui
+  cargo clippy --locked -p ink-sandbox --features gui --all-targets -- -D warnings
+  cargo run --locked -p ink-sandbox --release --features gui
   ```
 - **Görsel Kabul Kriterleri:** Uygulama Windows 10/11 üzerinde `< 1 sn` içinde açılır, 240 Hz fikstür oynatırken arayüz 60+ FPS akıcı kalır, tüm 8 debug katmanı ve yan yana A/B karşılaştırma hatasız çalışır.
+- **Elle Deneme (zorunlu, ekrana bakarak):** Pencere açılır ve her fırçayla çizilir; elle çizilen üçgen, kare, daire ve ok düzgün şekle dönüşür; silgi sürüklerken anında siler ve temas etmediği çizgiye dokunmaz; geri al çalışır. `cargo check` veya yalnızca pencerenin açılması bu maddeyi karşılamaz.
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** `ink-sandbox` crate'inin herhangi bir `egui` veya `winit` bağımlılığını `ink-math`, `ink-brushes`, `ink-eraser` veya `ink-contracts` içine sızdırmak! Bağımlılık yönü kesinlikle tek yönlüdür: `ink-sandbox -> {ink-contracts, ink-math, ink-brushes, ink-eraser}` (iOS `.xcframework` derlemesi `ink-sandbox`'ı asla derlemez).

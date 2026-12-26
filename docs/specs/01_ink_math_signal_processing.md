@@ -1,6 +1,6 @@
 # Belirtim 01: Mürekkep Matematiği, 240 Hz Sinyal İşleme ve Geometri Hattı (`T-001` – `T-006`)
 
-> **Belge Kapsamı:** Bu belirtim, **`inkforge-notes`** projesinin Rust çekirdek mürekkep motorunun (`crates/ink-contracts/` ve `crates/ink-math/`) ilk 6 görevi olan **`T-001` .. `T-006`** için **Dev A (Imran)** ve Antigravity AI ajanına sıfır belirsizlikle doğrudan uygulanabilir mühendislik şartnamesi sunar.
+> **Belge Kapsamı:** Bu belirtim, **`inkforge-notes`** projesinin Rust çekirdek mürekkep motorunun (`crates/ink-contracts/` ve `crates/ink-math/`) ilk 6 görevi olan **`T-001` .. `T-006`** için **Dev A (Imran)** ve AI ajanına sıfır belirsizlikle doğrudan uygulanabilir mühendislik şartnamesi sunar.
 >
 > **Temiz Oda (Clean-Room) İlkesi:** Tüm veri yapıları, denklemler, sabitler ve test senaryoları; yüksek frekanslı dijital mürekkep sistemlerinin (Freenotes 240 Hz örnekleme/koni-açısı basınç sınırlama ve CollaNote DK2 8 aşamalı sıfır-faz sinyal işleme mimarilerinin) akademik ve mimari sentezinden sıfırdan özgün Rust kodu olarak tasarlanmıştır. Harici ikililerden birebir kod kopyalanmaz; yalnızca platform-bağımsız, doğrulanabilir matematiksel ilkeler uygulanır.
 >

@@ -5,7 +5,7 @@ description: Lean Red-Green-Refactor TDD discipline for /swarm impl-* workers (m
 
 # Test-Driven Development (`inkforge-notes`)
 
-> **`/swarm` Rolü & Model:** Bu beceriyi her `T-001`..`T-042` görevindeki tüm **uygulama ajanları (`impl-*`, model: [`.agents/model-policy.json`](../../model-policy.json) -> `default_swarm_model`)** zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md), beklenmedik hata durumlarında [`systematic-debugging`](../systematic-debugging/SKILL.md) ile birlikte çalışır.
+> **`/swarm` Rolü & Model:** Bu beceriyi her `T-001`..`T-043` görevindeki tüm **uygulama ajanları (`impl-*`, model: [`.agents/model-policy.json`](../../model-policy.json) -> `role_tiers`)** zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md), beklenmedik hata durumlarında [`systematic-debugging`](../systematic-debugging/SKILL.md) ile birlikte çalışır.
 >
 > **Demir Kural:** Testi yazmadan üretim algoritması yazma. Kırmızı (başarısız) olduğunu görmediğin bir testin gerçekten doğru şeyi doğruladığını bilemezsin.
 

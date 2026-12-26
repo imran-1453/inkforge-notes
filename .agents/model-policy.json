@@ -1,52 +1,61 @@
 {
-  "policy_version": 2,
-  "default_swarm_model": "gemini-helium-high",
-  "deep_architecture_model": "gemini-4-neon-high",
-  "fallback_on_quota": "coordinator-default",
-  "routing_rules": {
-    "gemini-4-neon-high": "Karmaşık yazılım mimarisi, ortak sözleşme/ABI (docs/CONTRACTS.md, ink-contracts, unsafe extern \"C\"), Metal 3 shader/senkronizasyon, kriptografi, CRDT yakınsama ve derin hata ayıklama (systematic-debugging).",
-    "gemini-helium-high": "Yüksek hacimli günlük kodlama, paralel alt ajan (impl-*) görevleri, UI/SwiftUI ekranları, test/dokümantasyon/script üretimi, mekanik doğrulama ve handoff-releaser kapanışları (yarı maliyet, ~2× hız)."
+  "policy_version": 3,
+  "how_to_resolve": "1) Çalıştığın araca göre sağlayıcıyı seç (providers.*.tool). 2) Rolün kademesini role_tiers'tan oku. 3) Modeli ve düşünme düzeyini providers.<sağlayıcı>.<kademe> alanından al.",
+  "tiers": {
+    "deep": "Zor ve karmaşık işler: mimari, ortak sözleşme/ABI (docs/CONTRACTS.md, ink-contracts, unsafe extern \"C\"), Metal 3 shader/senkronizasyon, kriptografi, CRDT, derin hata ayıklama ve tüm denetim/inceleme.",
+    "daily": "Basit ve yüksek hacimli işler: günlük kodlama, UI/SwiftUI ekranları, test/dokümantasyon/script üretimi ve handoff-releaser kapanışı."
   },
-  "enforced_roles": [
-    "impl-*",
-    "impl-arch-*",
-    "debug-*",
-    "code-verifier",
-    "handoff-releaser",
-    "pr-reviewer"
-  ],
-  "role_models": {
-    "coordinator": "gemini-4-neon-high",
-    "coordinator-sync": "gemini-helium-high",
-    "impl-*": "gemini-helium-high",
-    "impl-arch-*": "gemini-4-neon-high",
-    "debug-*": "gemini-4-neon-high",
-    "code-verifier": "gemini-4-neon-high",
-    "handoff-releaser": "gemini-helium-high",
-    "pr-reviewer": "gemini-4-neon-high"
+  "providers": {
+    "gemini": {
+      "tool": "Antigravity",
+      "deep": { "model": "gemini-4-neon-high", "effort": "high" },
+      "daily": { "model": "gemini-helium-high", "effort": "high" }
+    },
+    "claude": {
+      "tool": "Claude Code",
+      "deep": { "model": "claude-opus-5-6", "effort": "high" },
+      "daily": { "model": "claude-sonnet-5-6", "effort": "high" },
+      "agent_files": ".claude/agents/*.md"
+    },
+    "gpt": {
+      "tool": "Codex",
+      "deep": { "model": "gpt-6.3-astra", "effort": "high" },
+      "daily": { "model": "gpt-6.2-sol", "effort": "high" },
+      "agent_files": ".codex/agents/*.toml"
+    }
   },
-  "skill_models": {
-    "swarm-task-execution": "gemini-4-neon-high",
-    "systematic-debugging": "gemini-4-neon-high",
-    "pr-review": "gemini-4-neon-high",
-    "test-driven-development": "gemini-helium-high",
-    "verification-before-completion": "gemini-helium-high",
-    "swarm-handoff-sync": "gemini-helium-high"
+  "role_tiers": {
+    "coordinator": "deep",
+    "coordinator-sync": "daily",
+    "impl-*": "daily",
+    "impl-arch-*": "deep",
+    "debug-*": "deep",
+    "code-verifier": "deep",
+    "pr-reviewer": "deep",
+    "handoff-releaser": "daily"
   },
   "task_tiers": {
-    "gemini-4-neon-high": {
-      "description": "Mimari çekirdek, C-ABI/unsafe, shader/senkron, kripto, CRDT, OOM kalkanı ve CAS motoru görevleri (bu görevlerde de yardımcı test/script/handoff alt ajanları gemini-helium-high çalışır).",
+    "rule": "deep görevlerde çekirdeği yazan ajan(lar) impl-arch-* rolüyle, yardımcı test/script/UI ajanları impl-* rolüyle çalışır. daily görevlerde tüm uygulama ajanları impl-* rolündedir. Playbook'taki özel ajan adları (ör. touch-responder-packer, sqlite-core-dev) da bu iki rolden birine girer; kararsız kalırsan impl-arch-* seç.",
+    "deep": {
       "dev_a": ["T-013", "T-014", "T-015", "T-016", "T-018"],
-      "dev_b": ["T-028", "T-029", "T-033", "T-034", "T-035", "T-041"]
+      "dev_b": ["T-028", "T-029", "T-033", "T-034", "T-035", "T-041"],
+      "shared": ["T-043"]
     },
-    "gemini-helium-high": {
-      "description": "Yüksek hacimli günlük kodlama, paralel UI/köprü/export/test/entegrasyon görevleri (derin bug veya sözleşme/unsafe eskalasyonunda ilgili alt ajan gemini-4-neon-high'a yükseltilir).",
+    "daily": {
       "dev_a": ["T-017", "T-019", "T-020", "T-021", "T-022", "T-023"],
       "dev_b": ["T-030", "T-031", "T-032", "T-036", "T-037", "T-038", "T-039", "T-040", "T-042"]
     }
   },
   "escalation_policy": {
     "trigger": "Aynı varsayımla 2 başarısız düzeltme, systematic-debugging yüklenmesi, NaN/UB/race-condition, C-ABI/unsafe veya crates/ink-contracts/ dokunuşu.",
-    "target_model": "gemini-4-neon-high"
+    "target_tier": "deep"
+  },
+  "fallback_on_quota": {
+    "default": "coordinator-default",
+    "code-verifier": "ask-user",
+    "pr-reviewer": "ask-user"
+  },
+  "legacy_aliases": {
+    "default_swarm_model": "Eski promptlardaki bu ad tek bir model demek değildir: rolün kademesini role_tiers'tan oku."
   }
 }

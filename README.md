@@ -2,7 +2,7 @@
 
 > **120 Hz ProMotion / 240 Hz Apple Pencil, Sıfır-Kopya Rust Çekirdek + İnce Swift 6 / Metal 3 Kabuk, Android-Hazır, %100 Clean-Room Dijital Not Uygulaması**
 
-`inkforge-notes`, **Dev A (İmran / `@imran-1453`) ve Dev B (Süleyman / `@Suleyman-k`)** tarafından her ikisi de **Windows PC** ve **Antigravity (`/swarm`, model politikası: [`.agents/model-policy.json`](.agents/model-policy.json))** kullanarak geliştirilen; iPadOS 17.0+ (18+/26+/27+ aşamalı zenginleştirme), sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
+`inkforge-notes`, **Dev A (İmran / `@imran-1453`) ve Dev B (Süleyman / `@Suleyman-k`)** tarafından her ikisi de **Windows PC** ve **AI ajanları (Antigravity, Claude Code veya Codex; model politikası: [`.agents/model-policy.json`](.agents/model-policy.json))** kullanarak geliştirilen; iPadOS 17.0+ (18+/26+/27+ aşamalı zenginleştirme), sıfırdan (*clean-room*) tasarlanmış, ultra düşük gecikmeli (`<= 8.33 ms`, 1 kare) ve hafif (`< 45 MB` çıkarılmış paket) yeni nesil dijital not alma, PDF işaretleme, ses senkronizasyonu ve aktif çalışma platformudur.
 
 ---
 
@@ -23,11 +23,11 @@ Proje, iki büyük endüstriyel referans sınıfının (yüksek frekanslı 240 H
 
 ### 3-Fazlı Yol Haritası (Faz 1 / Faz 2 / Faz 3 & UI Dağılımı)
 
-Tüm **42 görev (`T-001`..`T-042`)** [docs/TASKBOARD.md](docs/TASKBOARD.md) ve [docs/00_MASTER_ARCHITECTURE.md](docs/00_MASTER_ARCHITECTURE.md) içinde 3 aşamalı mühendislik fazına bölünmüştür:
+Tüm **43 görev (`T-001`..`T-043`)** [docs/TASKBOARD.md](docs/TASKBOARD.md) ve [docs/00_MASTER_ARCHITECTURE.md](docs/00_MASTER_ARCHITECTURE.md) içinde 3 aşamalı mühendislik fazına bölünmüştür:
 
 | Faz | Zaman & Paket | Görev (Dev A / Dev B) | Çekirdek Kapsam | Faz UI/UX Dağılımı ([`09_ui_ux_design_system.md`](docs/specs/09_ui_ux_design_system.md)) |
 |---|---|---:|---|---|
-| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`23`** (`18` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`, `T-024`..`T-028` (`ink-math`, fırça, silgi, sandbox, C-ABI, Metal 3, `.lnote`, Undo, SQLite/FTS5, Kasa) | `InkTouchView` + `UIUpdateLink` (`T-019`); Çift `Floating`/`TopSticky` araç çubuğu, `CustomPenCase` + `PenBarrelView`, 4-kanallı Silgi, 10 `~300pt` popover + `BrushPreviewCanvas`, izole paletler + damlalık, Pencil Pro `ArcMenu`/Barrel Roll (`T-020`); Akışkan `Workspace Home` + 5-kategorili Ayarlar + 8–10 ikon (`T-027`); 50/50 Not Oluşturma + Çift-CTA Şablon Değiştirici (`T-028`) |
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`24`** (`19` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`, `T-024`..`T-028`, ortak `T-043` (`ink-math`, fırça, silgi, sandbox, C-ABI, Metal 3, `.lnote`, Undo, SQLite/FTS5, Kasa) | `InkTouchView` + `UIUpdateLink` (`T-019`); Çift `Floating`/`TopSticky` araç çubuğu, `CustomPenCase` + `PenBarrelView`, 4-kanallı Silgi, 10 `~300pt` popover + `BrushPreviewCanvas`, izole paletler + damlalık, Pencil Pro `ArcMenu`/Barrel Roll (`T-020`); Akışkan `Workspace Home` + 5-kategorili Ayarlar + 8–10 ikon (`T-027`); 50/50 Not Oluşturma + Çift-CTA Şablon Değiştirici (`T-028`) |
 | **Faz 2: Pro Tablet v1.0** | Hf 9–18 · **`< 45 MB`** | **`12`** (`4` / `8`) | `T-016`, `T-021`..`T-023`, `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` (PDF, %100 çevrimdışı Office→PDF, Export, `CKSyncEngine`/WebDAV delta sync, TR OCR/FTS5, CAS) | OKLab Akıllı Gece Modu (`T-016`); Okuma/Odak Modu, 1-Tık Görünüm/Göz Koruma, `Sketch Locator`, Zoom Kilidi (`T-021`); Çoklu Katman Paneli (`T-022`); Çoklu Sekme, 4-Yönlü Split (`Reading in Duplicate`), 4-Sekmeli Yan Panel, Video PiP/Tarayıcı, `5+•••` Kement Çubuğu (`T-023`) |
 | **Faz 3: Ekosistem v2.0** | Hf 19–30 · **On-Demand** | **`7`** (`1` / `6`) | `T-008`, `T-033`, `T-036`..`T-038`, `T-040`, `T-042` (CRDT + Canlı İşbirliği, Ses/STT, 4-Katmanlı AI/RAG, Feynman/FSRS-5/Anki) | Maskeleme Bandı `All Hidden / All Display` (`T-008`); Yüzen Ses Kapsülü + `SegmentedSeekBar` + Live Activity (`T-037`); `AI Pen` / El Yazısı Güzelleştirme & RAG paneli (`T-040`); Yüzen Pomodoro hapı, Feynman & FSRS-5/Anki arayüzü (`T-042`) |
 
@@ -38,8 +38,8 @@ Tüm **42 görev (`T-001`..`T-042`)** [docs/TASKBOARD.md](docs/TASKBOARD.md) ve 
 ```mermaid
 flowchart TB
     subgraph DEV_ENV["Geliştirme Ortamı (2× Windows PC + GitHub + macOS CI / Ortak Mac mini)"]
-        DEV_A["Dev A: İmran (@imran-1453 • Windows + Antigravity /swarm)\nT-001..T-023: ink-math, brushes, eraser, ffi, sandbox, Metal 3, iPad UI"]
-        DEV_B["Dev B: Süleyman (@Suleyman-k • Windows + Antigravity /swarm)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
+        DEV_A["Dev A: İmran (@imran-1453 • Windows + /swarm)\nT-001..T-023: ink-math, brushes, eraser, ffi, sandbox, Metal 3, iPad UI"]
+        DEV_B["Dev B: Süleyman (@Suleyman-k • Windows + /swarm)\nT-024..T-042: ink-doc, storage, crdt, sync, study, PDF, Office, Audio/AI"]
         CI["GitHub Actions (windows-latest + ubuntu-latest + macos-15)\nRust CI + InkCore.xcframework + TestFlight"]
         DEV_A --> CI
         DEV_B --> CI
@@ -114,24 +114,24 @@ cargo run --locked -p ink-sandbox --features gui
 
 ## 4. İmran (`@imran-1453`) ve Süleyman (`@Suleyman-k`) `/swarm` İle Nasıl Sıfır Çakışmayla Çalışır?
 
-Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** oturumlarının **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
+Bu depo, **İmran** ve **Süleyman**'ın bağımsız **`/swarm`** oturumlarının (Antigravity, Claude Code veya Codex) **sıfır merge çakışması ve sıfır manuel PR/handoff angaryasıyla** haftalarca paralel çalışması için tasarlanmıştır:
 
-1. **Tek Anayasa (`AGENTS.md`):** Her iki geliştiricinin Antigravity oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
+1. **Tek Anayasa (`AGENTS.md`):** Her iki geliştiricinin AI oturumu depoyu açtığında [AGENTS.md](AGENTS.md) ve `.agents/rules/` kurallarını otomatik yükler.
 2. **Sıfır Çakışmalı Sahiplik Haritası (`.agents/rules/ownership.md` & `.github/CODEOWNERS`):**
    - **Dev A (İmran / `@imran-1453`):** `T-001`..`T-023` (`feat/imran-TXXX` — mürekkep fiziği, fırçalar, poligon silgi, `ink-sandbox`, C-ABI, Metal 3, iPad dokunma & çoklu pencere).
    - **Dev B (Süleyman / `@Suleyman-k`):** `T-024`..`T-042` (`feat/suleyman-TXXX` — `.lnote` belge formatı, Undo/Redo, SQLite/FTS5, PDF/Office, dışa aktarım, CRDT, bulut sync, ses, OCR, AI, matematik CAS, çalışma araçları).
    - **Ortak Sözleşme (`crates/ink-contracts/` & `docs/CONTRACTS.md`):** Yalnızca izole `contract/*` dalında ve **hem İmran hem Süleyman'ın PR onayıyla** değiştirilir (`.github/workflows/pr-guard.yml` tarafından her PR'da denetlenir).
 3. **Her Görevde 3 Katmanlı `/swarm` Motoru (Model: `.agents/model-policy.json`):**
-   - Tüm görevler (`T-001`..`T-042`) [`.agents/model-policy.json`](.agents/model-policy.json) (`default_swarm_model`) politikasına göre **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
+   - Tüm görevler (`T-001`..`T-043`) [`.agents/model-policy.json`](.agents/model-policy.json) (`role_tiers`) politikasına göre **2–3 `impl-*` uygulama ajanı** + **1 salt-okunur `code-verifier`** + **1 otomatik `handoff-releaser`** düzeniyle koşar.
    - `code-verifier` 0 kusur onayladığında `handoff-releaser` otomatik olarak final testleri koşar, [docs/TASKBOARD.md](docs/TASKBOARD.md) satırını ve göreve özel [docs/handoff/](docs/handoff/README.md) (`T-XXX.md`) dosyasını oluşturur, açık dosya listesiyle push eder ve `gh pr create` ile PR açar.
 4. **Tek Tık Oturum Başı Senkronizasyonu (İnsan Onay Kapılı):** İmran veya Süleyman PC'ye oturduğunda `git pull` yapıp kendi playbook'undaki tek satırlık `/swarm` komutunu yapıştırır; `pr-reviewer` açık PR'ı ve CI durumunu (`gh pr checks`) denetleyip insan onayına sunar ve ardından sıradaki görev başlar!
 
-### 6 Zorunlu Antigravity Becerisi (`.agents/skills/` — Beceri Yönlendirme Tablosu)
-> **Model Politikası:** Tüm alt ajan rolleri tek doğruluk kaynağı olan [`.agents/model-policy.json`](.agents/model-policy.json) (`default_swarm_model`) dosyasından okunur.
+### 6 Zorunlu Ajan Becerisi (`.agents/skills/` — Beceri Yönlendirme Tablosu)
+> **Model Politikası:** Tüm alt ajan rolleri tek doğruluk kaynağı olan [`.agents/model-policy.json`](.agents/model-policy.json) (`role_tiers`) dosyasından okunur.
 
 | Beceri | Dosya | Hangi `/swarm` Rolü Kullanır? | Ne Zaman Zorunlu? |
 |---|---|---|---|
-| **Swarm Task Execution** | [swarm-task-execution/SKILL.md](.agents/skills/swarm-task-execution/SKILL.md) | `Coordinator` | Her `T-001`..`T-042` görevini 3 katmanlı `/swarm` düzeniyle başlatırken |
+| **Swarm Task Execution** | [swarm-task-execution/SKILL.md](.agents/skills/swarm-task-execution/SKILL.md) | `Coordinator` | Her `T-001`..`T-043` görevini 3 katmanlı `/swarm` düzeniyle başlatırken |
 | **Swarm Handoff & Sync** | [swarm-handoff-sync/SKILL.md](.agents/skills/swarm-handoff-sync/SKILL.md) | `handoff-releaser`, `Coordinator` | Görev sonu otomatik test/TASKBOARD/HANDOFF/PR (`gh pr create`) ve oturum başı `git pull` + PR inceleme/merge akışında |
 | **Test-Driven Development** | [test-driven-development/SKILL.md](.agents/skills/test-driven-development/SKILL.md) | `impl-*` | Her yeni Rust/Swift algoritma, codec, silgi veya CRDT kuralında (Red → Green → Refactor) |
 | **Systematic Debugging** | [systematic-debugging/SKILL.md](.agents/skills/systematic-debugging/SKILL.md) | `impl-*`, `code-verifier` | Her test hatası, sayısal sapma, `i_overlay` veya FFI/CRDT arızasında |
@@ -157,7 +157,7 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** 
 ### Ana Mimari, Sözleşmeler & Takip
 - [docs/00_MASTER_ARCHITECTURE.md](docs/00_MASTER_ARCHITECTURE.md) — 6 katmanlı kapsamlı Türkçe ana mimari planı
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) — Kesin `#[repr(C)]` C-ABI, UniFFI, `.lnote` `packageV2`, CRDT ve hata sözleşmeleri
-- [docs/TASKBOARD.md](docs/TASKBOARD.md) — Tüm **42 görevin (`T-001`..`T-042`)** dengeli sprint, bağımlılık ve 2-durumlu (`Todo`/`Done`) tablosu
+- [docs/TASKBOARD.md](docs/TASKBOARD.md) — Tüm **43 görevin (`T-001`..`T-043`)** dengeli sprint, bağımlılık ve 2-durumlu (`Todo`/`Done`) tablosu
 - [docs/handoff/README.md](docs/handoff/README.md) — Dev A ↔ Dev B sıfır-çakışmalı görev başına devir dosyaları (`docs/handoff/T-XXX.md`)
 
 ### Detaylı Mühendislik Spesifikasyonları (`docs/specs/`)
@@ -176,7 +176,7 @@ Bu depo, **İmran** ve **Süleyman**'ın bağımsız **Antigravity (`/swarm`)** 
 ### Turnkey `/swarm` Çalıştırma Kılavuzları, Çevrimdışı Doğrulayıcı & CI (`docs/playbooks/`, `tools/`, `.github/`)
 - [docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md](docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md) — İmran (`@imran-1453`) için `T-001`..`T-023` kopyala-yapıştır `/swarm` promptları
 - [docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md](docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md) — Süleyman (`@Suleyman-k`) için `T-024`..`T-042` kopyala-yapıştır `/swarm` promptları
-- [tools/validate_tasks.py](tools/validate_tasks.py) — `TASKBOARD.md`, playbook'lar ve Spec 05–08 arasında 42 görev + bağımlılık/faz tutarlılığı, döngü denetimi ve küresel faz kilitsiz `--next A` / `--next B` önericisi
+- [tools/validate_tasks.py](tools/validate_tasks.py) — `TASKBOARD.md`, playbook'lar ve Spec 05–08 arasında 43 görev + bağımlılık/faz tutarlılığı, döngü denetimi ve küresel faz kilitsiz `--next A` / `--next B` önericisi
 - [docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md](docs/playbooks/CI_AND_WINDOWS_TO_IPAD_GUIDE.md) — Windows kurulum (Rust `1.88+`, Python `3.11+`), GitHub Actions `macos-15`, XcodeGen (`apple/project.yml`) ve ortak Mac mini rehberi
 - [Cargo.toml](Cargo.toml), [.cargo/config.toml](.cargo/config.toml) & [apple/project.yml](apple/project.yml) — Rust workspace, derleme/hizalama ve XcodeGen iPadOS yapılandırması
 - [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml), [.github/workflows/ios-xcframework.yml](.github/workflows/ios-xcframework.yml) & [.github/workflows/pr-guard.yml](.github/workflows/pr-guard.yml) — Otomatik CI ve sahiplik koruma boru hatları

@@ -4,7 +4,7 @@ description: Always-on architectural guardrails for inkforge-notes (120Hz budget
 
 # Mimari Güvenlik Korkulukları (`architecture.md`)
 
-Bu kurallar **her zaman aktiftir** ve hiçbir görevde (`T-001`..`T-042`) ihlal edilemez.
+Bu kurallar **her zaman aktiftir** ve hiçbir görevde (`T-001`..`T-043`) ihlal edilemez.
 
 ## 1. 120 Hz ProMotion & 240 Hz Sıcak Yol Bütçesi (`< 8.33 ms`)
 - **Toplam Kare Bütçesi:** `1 / 120 s = 8.333 ms` (`8,333 µs`). Minimum dağıtım hedefi **iPadOS 17.0** (`CADisplayLink` yedeği), iPadOS 18+ `UIUpdateLink` (`wantsLowLatencyEventDispatch = true`, `wantsImmediatePresentation = true`) ile **1 karelik** cam-gecikmesi korunur.

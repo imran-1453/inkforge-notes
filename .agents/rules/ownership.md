@@ -4,7 +4,7 @@ description: Strict zero-collision directory and task ownership map for Dev A (�
 
 # Sıfır-Çakışmalı Sahiplik Haritası (`ownership.md`)
 
-İki geliştiricinin (ve iki Antigravity oturumunun) birbirinin dosyalarını ezmeden tam paralel çalışması için aşağıdaki dizin ve görev sınırları **bağlayıcıdır**. Bu tablo [`.github/CODEOWNERS`](../../.github/CODEOWNERS) ve [`.github/workflows/pr-guard.yml`](../../.github/workflows/pr-guard.yml) ile birebir eşleşir.
+İki geliştiricinin (ve iki AI oturumunun) birbirinin dosyalarını ezmeden tam paralel çalışması için aşağıdaki dizin ve görev sınırları **bağlayıcıdır**. Bu tablo [`.github/CODEOWNERS`](../../.github/CODEOWNERS) ve [`.github/workflows/pr-guard.yml`](../../.github/workflows/pr-guard.yml) ile birebir eşleşir.
 
 ## 1. Dizin Sahiplik Tablosu
 
@@ -41,13 +41,15 @@ description: Strict zero-collision directory and task ownership map for Dev A (�
 | **`docs/CONTRACTS.md`** | **ORTAK (Dev A + Dev B)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU (`contract/*` dalı)** |
 | `crates/ink-ffi/{Cargo.toml,src/lib.rs,src/bin/}` | **ORTAK (Altyapı — Dondurulmuş)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
 | `apple/project.yml`, `apple/InkForgeApp/{Info.plist,InkForgeApp.entitlements,InkForgeApp.swift}` | **ORTAK (Altyapı)** | Tüm Fazlar | **ÇİFT ONAY ZORUNLU** |
-| `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `.github/*`, `.agents/*`, `AGENTS.md` | **ORTAK (Altyapı)** | Altyapı | **ÇİFT ONAY ZORUNLU** |
+| `apple/InkForgeApp/App/`, `apple/InkForgeUITests/` | **ORTAK (Birleştirme)** | `T-043` ve sonrası | **ÇİFT ONAY ZORUNLU (`integration/*` dalı)** |
+| `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `.github/*`, `.agents/*`, `.claude/*`, `.codex/*`, `AGENTS.md`, `CLAUDE.md` | **ORTAK (Altyapı)** | Altyapı | **ÇİFT ONAY ZORUNLU** |
 | `docs/TASKBOARD.md` | **ORTAK (Satır Bazlı)** | Tüm Fazlar | Her PR yalnızca kendi `T-XXX` satırını `Done` yapar (ortak sayaç yok) |
 | `docs/handoff/` | **ORTAK (Görev Başına Yeni Dosya)** | Tüm Fazlar | Her görev yalnızca kendi yeni `docs/handoff/T-XXX.md` dosyasını oluşturur (0 çakışma) |
 
 ## 2. Çakışma Önleme Kuralları
 
 1. **Karşı Dizine Dokunma Yasağı:** Dev A'nın bir PR'ı `crates/ink-doc/` veya `apple/InkForgeApp/PDF/` altında dosya değiştiremez; Dev B'nin bir PR'ı `crates/ink-math/` veya `apple/InkForgeApp/Metal/` altında dosya değiştiremez. `.github/workflows/pr-guard.yml` her PR'da bu kuralı otomatik denetler.
+   - **Tek istisna `integration/TXXX-*` dalıdır:** iki geliştiricinin yazdığı parçaları uygulamada birbirine bağlamak için iki tarafın uygulama dosyalarına ve `apple/InkForgeApp/{InkForgeApp.swift,App/}`, `apple/project.yml` dosyalarına dokunabilir. Sözleşme, Cargo, talimat ve playbook dosyalarına dokunamaz. Yeni özellik yazmak için kullanılmaz; her iki geliştirici onaylar.
 2. **Sözleşme Önce Gelir (Contract-First):** İki taraf arasında yeni bir alan, enum varyantı veya FFI fonksiyonu gerekiyorsa:
    - Önce küçük, izole bir `contract/TXXX-...` PR'ı ile `docs/CONTRACTS.md` + `crates/ink-contracts/` güncellenir.
    - Hem İmran (`@imran-1453`) hem Süleyman (`@Suleyman-k`) açıkça onaylayıp `main`'e merge ettikten sonra her iki taraf kendi dalını `main` üzerine rebase edip paralel geliştirmeye devam eder.
@@ -60,4 +62,5 @@ description: Strict zero-collision directory and task ownership map for Dev A (�
 6. **Görev Numaralandırma Sabitliği:**
    - **Dev A (İmran / `@imran-1453`):** `T-001` .. `T-023` (23 görev)
    - **Dev B (Süleyman / `@Suleyman-k`):** `T-024` .. `T-042` (19 görev)
-   - Toplam: **42 görev** (`docs/TASKBOARD.md` ile birebir eşleşir).
+   - **Ortak:** `T-043` (uygulamayı birleştirme; Dev A yürütür, iki geliştirici onaylar)
+   - Toplam: **43 görev** (`docs/TASKBOARD.md` ile birebir eşleşir).

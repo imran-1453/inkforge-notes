@@ -61,6 +61,15 @@ jobs:
       - name: Run workspace unit & property tests
         run: cargo test --locked --workspace
 
+      # The pen lab window code is behind the `gui` feature, which the workspace commands skip.
+      - name: Lint & test the Windows pen lab window (ink-sandbox gui)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p ink-sandbox --features gui --all-targets -- -D warnings
+          cargo test --locked -p ink-sandbox --features gui
+
       - name: Verify release panic=unwind FFI catch_unwind barrier
         run: cargo test --locked --release -p ink-ffi
 
