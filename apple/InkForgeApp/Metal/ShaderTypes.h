@@ -58,7 +58,7 @@ struct StrokeStyleUniforms {
 // a plain float4 would align to 16 bytes and move InkVertex::color from offset 24 to 32.
 struct InkRibbonVertex {
     packed_float2 pos;
-    uint rgba_packed; // Premultiplied, display-encoded, red lowest; brush opacity included
+    uint rgba_packed; // Premultiplied, display-encoded, red lowest; includes a pen's opacity
     float edge_dist;  // Exactly -1 or +1 on the two borders of the stroke
     float arc_length;
     uint flags;

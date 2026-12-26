@@ -153,8 +153,8 @@ vertex InstancedStampOut vertex_instanced_stamp(
 {
     StampInstance s = stamps[iid];
     float2 corner = float2(vid & 1u, vid >> 1u) * 2.0 - 1.0;
-    float2 radii = float2(s.size);
-    float2 padded = radii + stamp_padding_px() / uniforms.zoomScale;
+    float2 radii = max(float2(s.size), 1e-3); // Divided by below
+    float2 padded = radii + stamp_padding_px() / max(uniforms.zoomScale, 1e-6);
     float2 scaled = corner * padded;
     float c = cos(s.rotation_rad);
     float n = sin(s.rotation_rad);

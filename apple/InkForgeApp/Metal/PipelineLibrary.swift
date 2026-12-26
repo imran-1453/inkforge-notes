@@ -50,6 +50,7 @@ public struct StrokeStyleUniforms: Sendable, Equatable {
     /// opacities of `ink_tessellate_ribbon_into`, `ink_tessellate_stamps_into` and every pattern
     /// or laser brush. Known Rust bug, to be fixed before T-017: for all other brushes
     /// `ink_tessellate_into` and `ink_stroke_end` ignore it, so a 0.35 highlighter arrives opaque.
+    /// Pencil and watercolour lose it as ribbons too; draw them as stamps.
     public var activeOpacity: Float
     /// Radius of the laser's hot core relative to the stroke; `0` draws a plain stroke.
     public var laserCoreRatio: Float

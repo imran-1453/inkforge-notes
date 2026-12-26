@@ -635,7 +635,7 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
 
 - **Geometri:** Rust açılmış bir üçgen **listesi** yazar (`.triangle`). Kesik ve noktalar ayrı geometridir, lazerin zamanla solması köşe alfasındadır; shader bunları tekrar uygulamaz.
 - **Kenar yumuşatma:** `coverage = saturate((1 - |d|) / |∇d| + 0.5)`. Merkezi tam sınırda olan pikselin gerçek kapsaması yarımdır. Rust `edge_dist = ±1` değerini tam geometri sınırına koyar ve dışarıda pay bırakmaz; rampanın dış yarısı bu yüzden hiç çizilmez.
-  - Bilinen sınır: çizgi ortalama `0.25 px`, kötü konumda yaklaşık `0.6 px` ince görünür. `1 px`'ten ince çizgiler piksel merkezleri arasına denk gelince kaybolur (`0.5 px` çizgi konumların yarısında). Shader bunu kapatamaz; Rust'ın geometriyi kenardan yarım piksel taşırması gerekir.
+  - Bilinen sınır: çizgi ortalama `0.25 px`, kötü konumda yaklaşık `0.6 px` ince görünür. `1 px`'ten ince çizgiler piksel merkezleri arasına denk gelince kaybolur (`0.5 px` çizgi konumların yarısında). Kalın çizgilerin kenarı da gerçek kapsamadan biraz daha basamaklıdır. Shader bunu kapatamaz; Rust'ın geometriyi kenardan yarım piksel taşırması gerekir.
 - **Diskler:** Kapsama türevden değil, bilinen yarıçaptan hesaplanır. Dokusuz damganın geometrisi her yanda yarım piksel büyütülür, böylece rampanın iki yarısı da çizilir.
 - **Renk:** İki köşe tipinde de premultiplied ve ekrana kodlanmış (`byte / 255`). Hedefler sRGB olmayan biçimde olmalıdır (`bgra8Unorm`). Çok renkli damga dokuları da (`texture_slot_and_seed` bit 15) premultiplied'dır.
 - **Damga yolu seçimi:** `InkShader.stamp(radii:zoomScale:textured:)`; `size.x == size.y` ve `2 * size.x * zoomScale <= 511` ise nokta, değilse quad. Bir yığının tamamı, en büyük damgasına göre tek yoldan çizilebilir.
@@ -652,7 +652,7 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
 
   | C-ABI yolu | Desen/lazer fırçaları (teknik, kesikli, lazer) | Diğer fırçalar |
   | :--- | :---: | :---: |
-  | `ink_tessellate_ribbon_into` | evet | evet |
+  | `ink_tessellate_ribbon_into` | evet | evet; kurşun kalem ve suluboya hariç (damga yolunu kullan) |
   | `ink_tessellate_stamps_into` | — | evet (`StampInstance.opacity`) |
   | `ink_tessellate_into`, `ink_stroke_end` | evet | **hayır** |
 
@@ -677,7 +677,7 @@ Shader'lar Xcode derlemesinde (`macos-15` CI) derlenir; testler (`apple/InkForge
   1. `testHighlighterNoAlphaBuildup`: kendini kesen %35 sarı vuruşta kesişim alfası `0.35 ± 0.01` kalır (`0.58` olmaz).
   2. `testDualCompositorNullActiveFastPath`: `texActiveStroke = nil` iken sonuç bit-birebir `texBase`'tir.
   3. `testLargeStampExceeding511PxUsesInstancedQuad`: yarıçap `60 pt`, `zoomScale = 6` durumunda tam `720×720 px` kesilmemiş damga.
-  4. `testRibbonFwidthAAZeroJaggies`: 45° eğik `1.5 px` şeritte kenarlar ara alfa içerir, kalın şeritte ani sıçrama yoktur.
+  4. `testRibbonFwidthAAZeroJaggies`: 45° eğik `1.5 px` şeritte merkez dolu, kenarlar ara alfa içerir.
   5. `testInkVertexConsecutiveTwoVertexStrideParity`: GPU, gerçek başlıktaki `InkVertex` ile art arda iki köşeyi bit-birebir geri verir.
   6. `testRibbonWidthMatchesTruePixelCoverage`: `1.5`, `2` ve `3 px` çizgiler 6 açı ve 8 alt piksel konumunda, piksel ile ideal çizginin ortak alanına göre ölçülür. Ortalama kalınlık `gerçek - 0.25 ± 0.06 px`.
   7. Ek testler: `1 px` altı sınır, birleştirme formülleri, `Screen`, silgi maskesi, damga yönü, disk ve oval damga, fırça uçları, lazer, gerçek Rust geometrisi, yansıma eşliği ve pipeline önbelleği.
