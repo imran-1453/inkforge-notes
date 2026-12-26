@@ -200,11 +200,15 @@ final class TripleBufferRingTests: XCTestCase {
             throw XCTSkip("No Metal GPU device available on host")
         }
 
-        let ring = try TripleBufferRing<InkRibbonVertex>(
-            device: device,
-            initialCapacity: 64,
-            label: "test.deferred.growth"
-        )
+        // `MTLBuffer.contents()` autoreleases its receiver, so every step that touches the buffer
+        // needs its own pool. Otherwise the test's outer pool keeps the buffer alive.
+        let ring = try autoreleasepool {
+            try TripleBufferRing<InkRibbonVertex>(
+                device: device,
+                initialCapacity: 64,
+                label: "test.deferred.growth"
+            )
+        }
         let slot = ring.activeSlotIndex
         weak var weakOriginalBuffer: AnyObject?
 
@@ -225,10 +229,12 @@ final class TripleBufferRingTests: XCTestCase {
 
         // Retired buffer MUST remain strongly retained until GPU completion releases the slot.
         XCTAssertEqual(ring.retiredBufferCount(forSlot: slot), 1)
-        XCTAssertNotNil(
-            weakOriginalBuffer,
-            "Retired MTLBuffer must stay alive before releaseRetiredBuffers(forSlot:)"
-        )
+        autoreleasepool {
+            XCTAssertNotNil(
+                weakOriginalBuffer,
+                "Retired MTLBuffer must stay alive before releaseRetiredBuffers(forSlot:)"
+            )
+        }
 
         autoreleasepool {
             ring.releaseRetiredBuffers(forSlot: slot)
