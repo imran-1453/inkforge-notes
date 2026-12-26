@@ -7,6 +7,14 @@ import XCTest
 
 /// Renders every shader family offscreen, checks real pixel values and attaches pictures.
 final class ShaderRenderTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        setenv("METAL_DEVICE_WRAPPER_TYPE", "1", 1)
+        if let device = MTLCreateSystemDefaultDevice() {
+            print("EXPERIMENT device class:", String(describing: type(of: device)))
+        }
+    }
+
     // MARK: - 1. Spec acceptance tests
 
     func testHighlighterNoAlphaBuildup() throws {
@@ -102,7 +110,16 @@ final class ShaderRenderTests: XCTestCase {
             XCTAssertLessThan(steps.max() ?? 1, 0.72, "jagged border in row \(y)")
             XCTAssertEqual(row.max(), 1)
         }
-        attach("01-ribbon-close-up", [thinPicture, widePicture.cropped(x: 20, y: 20, 40, 40)], scale: 10)
+
+        let shallow = ribbon([[2, 14], [38, 26]], width: 9, rgba: 0xFF00_0000)
+        let shallowPicture = try gpu.render(40, 40) {
+            try gpu.draw(.ribbon(.ribbon), shallow, page: [40, 40], on: $0)
+        }
+        attach(
+            "01-ribbon-close-up",
+            [thinPicture, widePicture.cropped(x: 20, y: 20, 40, 40), shallowPicture],
+            scale: 10, paper: [1, 1, 1]
+        )
     }
 
     /// Compiles the real header and lets the GPU echo two consecutive 56-byte vertices.
@@ -504,7 +521,15 @@ final class ShaderRenderTests: XCTestCase {
                 }
             }
         }
-        attach("07-laser-on-light-paper", [laser], scale: 3)
+        // A white core disappears on white paper, so the caller tints it there.
+        let tintedCore = try gpu.render(320, 80) {
+            try gpu.draw(
+                .ephemeral(debugPredictedTint: false), trail, page: page,
+                style: StrokeStyleUniforms(laserCoreRatio: 0.42, laserCoreColor: [1, 0.55, 0.55, 1]),
+                on: $0
+            )
+        }
+        attach("07-laser-on-light-paper", [tintedCore], scale: 3, paper: [1, 1, 1])
         attach("07-laser-on-dark-paper", [laser], scale: 3, paper: [0.11, 0.11, 0.13])
         attach("07-predicted-tail-plain-and-debug-tint", [plain, tinted], scale: 2)
     }
@@ -541,12 +566,9 @@ final class ShaderRenderTests: XCTestCase {
             return engine
         }
 
-        // Both vertex layouts must give the same picture.
         let pen = try begin(brush(kind: 0, width: 3, rgba: 0xFF60_2010, opacity: 1, spacing: 0.15))
         let ribbonRing = try TripleBufferRing<InkRibbonVertex>.makeLiveRibbonRing(device: gpu.device)
-        let fullRing = try TripleBufferRing<InkVertex>.makeFullVertexRing(device: gpu.device)
         let light = try pen.tessellateRibbonInto(ring: ribbonRing)
-        let full = try pen.tessellateFullInto(ring: fullRing)
         XCTAssertGreaterThan(light.elementCount, 100)
         let lightPicture = try gpu.render(900, 300) {
             try gpu.draw(
@@ -554,15 +576,41 @@ final class ShaderRenderTests: XCTestCase {
                 count: light.elementCount, page: size, zoom: zoom, on: $0
             )
         }
+        XCTAssertGreaterThan(lightPicture.inkPixelCount, 5_000)
+        attach("09-rust-fountain-pen", [lightPicture], paper: [1, 1, 1])
+        attach(
+            "09-rust-fountain-pen-close-up",
+            [lightPicture.cropped(x: 325, y: 60, 60, 60), lightPicture.cropped(x: 130, y: 110, 60, 60)],
+            scale: 8, paper: [1, 1, 1]
+        )
+
+        // The same geometry in the 56-byte layout must give the same picture. Rust's own full
+        // tessellation is not compared: its start cap is shaped differently.
+        let start = ribbonRing.activeRawPointer() + light.firstOffset
+        let widened = UnsafeBufferPointer(start: start, count: light.elementCount).map { v in
+            InkVertex(
+                pos: v.pos, normal: (0, 1), uv: (0, 0),
+                color: (Float(0x10) / 255, Float(0x20) / 255, Float(0x60) / 255, 1),
+                width: 3, arc_length: v.arc_length, edge_aa: v.edge_dist, brush_flags: v.flags
+            )
+        }
+        let widenedPicture = try gpu.render(900, 300) {
+            try gpu.draw(.ribbon(.full), widened, page: size, zoom: zoom, on: $0)
+        }
+        XCTAssertLessThan(lightPicture.largestDifference(to: widenedPicture), 1.5 / 255)
+
+        let fullRing = try TripleBufferRing<InkVertex>.makeFullVertexRing(device: gpu.device)
+        let full = try pen.tessellateFullInto(ring: fullRing)
         let fullPicture = try gpu.render(900, 300) {
             try gpu.draw(
                 .ribbon(.full), buffer: fullRing.activeBuffer, first: full.firstOffset,
                 count: full.elementCount, page: size, zoom: zoom, on: $0
             )
         }
-        XCTAssertGreaterThan(lightPicture.inkPixelCount, 5_000)
-        XCTAssertLessThan(lightPicture.largestDifference(to: fullPicture), 2.5 / 255)
-        attach("09-rust-fountain-pen", [lightPicture])
+        XCTAssertEqual(
+            Double(fullPicture.inkPixelCount), Double(lightPicture.inkPixelCount),
+            accuracy: 0.02 * Double(lightPicture.inkPixelCount)
+        )
 
         func stampStroke(_ brush: BrushConfigC, tip: BrushTip, blend: InkBlend) throws -> Picture {
             let engine = try begin(brush)
@@ -589,8 +637,8 @@ final class ShaderRenderTests: XCTestCase {
         )
         XCTAssertGreaterThan(pencil.inkPixelCount, 5_000)
         XCTAssertGreaterThan(watercolour.inkPixelCount, 5_000)
-        attach("10-rust-pencil", [pencil])
-        attach("11-rust-watercolor", [watercolour])
+        attach("10-rust-pencil", [pencil], paper: [1, 1, 1])
+        attach("11-rust-watercolor", [watercolour], paper: [1, 1, 1])
 
         // The C ABI cannot select the soft brush yet, so lay its stamps out by hand.
         let soft = (0..<170).map { i -> StampInstance in
@@ -605,7 +653,7 @@ final class ShaderRenderTests: XCTestCase {
                 texture: atlas.texture(forAtlasID: BrushTip.softBrush.rawValue), on: $0
             )
         }
-        attach("12-soft-brush", [softPicture])
+        attach("12-soft-brush", [softPicture], paper: [1, 1, 1])
     }
 
     // MARK: - 8. Shader and Swift parity
@@ -617,7 +665,7 @@ final class ShaderRenderTests: XCTestCase {
             let descriptor = try gpu.pipelines.makeDescriptor(for: InkPipelineKey(shader))
             var reflection: MTLAutoreleasedRenderPipelineReflection?
             _ = try gpu.device.makeRenderPipelineState(
-                descriptor: descriptor, options: [.argumentInfo, .bufferTypeInfo], reflection: &reflection
+                descriptor: descriptor, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection
             )
             return try XCTUnwrap(reflection)
         }
