@@ -58,7 +58,7 @@
 
 | ID | Faz | Görev Başlığı | Sprint | Bağımlılık | Crate / Hedef Dizin | Çıkış Kriteri (Özet) | Durum | PR |
 |---|---|---|---|---|---|---|---|---|
-| `T-013` | **Faz 1** | Sıfır-Kopya `extern "C"` C-ABI Tam Uygulama, `cbindgen` & `InkCore.xcframework` Paketleme | S4 | `T-006`, `T-007`, `T-011` | `crates/ink-ffi/src/hot_path.rs`, `scripts/` | Tüm sıcak-yol C-ABI (`ink_stroke_begin`/`end` + `StrokeNotActive` + `catch_unwind`), R*-Tree hidrasyon & split drain, `macos-15` `.xcframework`, 16 KB Android hazırlığı | `Todo` | — |
+| `T-013` | **Faz 1** | Sıfır-Kopya `extern "C"` C-ABI Tam Uygulama, `cbindgen` & `InkCore.xcframework` Paketleme | S4 | `T-006`, `T-007`, `T-011` | `crates/ink-ffi/src/hot_path.rs`, `scripts/` | Tüm sıcak-yol C-ABI (`ink_stroke_begin`/`end` + `StrokeNotActive` + `catch_unwind`), R*-Tree hidrasyon & split drain, `macos-15` `.xcframework`, 16 KB Android hazırlığı | `Done` | `feat/imran-T013-c-abi-xcframework` |
 | `T-014` | **Faz 1** | Apple Silicon Üçlü Tamponlu `.storageModeShared` `MTLBuffer` Halkası | S4 | `T-013` | `apple/InkForgeApp/Metal/` | `DispatchSemaphore(value: 3)`, sıfır `memcpy` Rust doğrudan yazımı, `< 5 ns` FFI profili | `Todo` | — |
 | `T-015` | **Faz 1** | Metal 3 Shader Paketi (Şerit AA, Instanced Damga `half4`, Çift-Doku Porter-Duff, Lazer) | S4 | `T-014` | `apple/InkForgeApp/Metal/` | `fwidth` AA şerit, `[[instance_id]]` `half4`, `texBase+texActiveStroke` (0 alfa yığılması + `is_null_texture`) | `Todo` | — |
 | `T-016` | **Faz 2** | 0-CPU OKLab / HSV Akıllı Gece Modu Shader'ı & Prosedürel Kağıt Shader'ı | S4 | `T-015` | `apple/InkForgeApp/Metal/` | Ton-koruyucu OKLab ters çevirme (`isBitmapAllBlack` koruması) + keskin GPU prosedürel ızgara/çizgi/porte | `Todo` | — |
