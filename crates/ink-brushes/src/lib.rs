@@ -39,8 +39,9 @@ pub use scribble::{
     DEFAULT_MIN_REVERSAL_ANGLE_DEG, DEFAULT_MIN_TURNS, DEFAULT_MIN_TURN_REACH_PT,
 };
 pub use shape::{
-    rebuild_shape_from_anchor, recognize_shape, AnchorKind, HoldDetectorConfig, HoldStillDetector,
-    RecognizedShape, ReplaceStrokeWithShape, ShapeAnchor, ShapeKind, ShapeRecognizerOptions,
+    rebuild_shape_from_anchor, recognize_shape, shape_from_drag, AnchorKind, HoldDetectorConfig,
+    HoldStillDetector, RecognizedShape, ReplaceStrokeWithShape, ShapeAnchor, ShapeKind,
+    ShapeRecognizerOptions,
 };
 pub use tape::{
     MaskingTapeEntity, TapeCodecError, TapeDrawMode, TapeGeometry, TapeId, TapePatternKind,

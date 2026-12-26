@@ -63,15 +63,17 @@ pub fn append_ribbon_mesh_to_egui(
 use egui::{Event, PointerButton, TouchId, Vec2};
 use ink_brushes::{
     BrushDescriptor, BrushEngine, BrushKind, BrushRenderOutput, MaskingTapeEntity, RecognizedShape,
-    TapeDrawMode, TapeGeometry, TapeId, TapeStudyController,
+    ShapeKind, TapeDrawMode, TapeGeometry, TapeId, TapeStudyController, UnderlinePattern,
 };
 use ink_contracts::{RawTouchSample, StrokePoint};
 use ink_eraser::{
-    AffineTransform2D, EntityKind, EraserConfig, EraserEngine, EraserMode, IndexedEntity,
-    LassoEngine, LassoSelectionConfig, PageSpatialIndex, SlicedPolygonShape,
+    AffineTransform2D, EntityKind, EraserConfig, EraserMode, IndexedEntity, LassoEngine,
+    LassoSelectionConfig, PageSpatialIndex,
 };
 use ink_math::{TouchInputKind, TouchPhase};
 use std::{sync::Arc, time::Instant};
+
+use crate::mesh_clip::{self, ConvexRing};
 
 /// A contact stays captured by its original pane until release, even across the A/B divider.
 #[derive(Debug, Default)]
@@ -84,6 +86,12 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    /// Last mouse or hovering pen position in screen coordinates.
+    #[must_use]
+    pub fn hover(&self) -> Option<Pos2> {
+        self.hover
+    }
+
     pub fn cancel(&mut self, samples: &mut Vec<RawTouchSample>) {
         self.pan = None;
         if self.contact.take().is_some() {
@@ -375,6 +383,49 @@ pub fn render(
     points: &[StrokePoint],
     seed: u64,
 ) -> Result<Mesh, String> {
+    render_points(brush, desc, points, seed, false)
+}
+
+/// Renders an ideal shape with straight edges, sharp corners and one constant width.
+pub fn render_shape(
+    brush: &mut BrushEngine,
+    desc: &BrushDescriptor,
+    shape: &RecognizedShape,
+    seed: u64,
+) -> Result<Mesh, String> {
+    let mesh = render_points(brush, desc, &shape.render_points(), seed, true)?;
+    let has_corners = !matches!(
+        shape.kind,
+        ShapeKind::Arc | ShapeKind::Circle | ShapeKind::Ellipse | ShapeKind::Heart
+    );
+    // Ribbon joins overlap, which shows up as dark dots in translucent ink.
+    if has_corners
+        && desc.kind == BrushKind::Highlighter
+        && desc.underline_pattern == UnderlinePattern::Single
+    {
+        if let (Some(vertex), Some(first)) = (mesh.vertices.first(), shape.snapped_points.first()) {
+            let corners: Vec<_> = shape
+                .snapped_points
+                .iter()
+                .map(|p| egui::pos2(p.x, p.y))
+                .collect();
+            return Ok(mesh_clip::flat_polyline(
+                &corners,
+                first.width,
+                vertex.color,
+            ));
+        }
+    }
+    Ok(mesh)
+}
+
+fn render_points(
+    brush: &mut BrushEngine,
+    desc: &BrushDescriptor,
+    points: &[StrokePoint],
+    seed: u64,
+    baked: bool,
+) -> Result<Mesh, String> {
     if points.is_empty() {
         return Ok(Mesh::default());
     }
@@ -386,12 +437,17 @@ pub fn render(
         }
         return Ok(ribbon(&v, &i));
     }
-    let mut mesh = match brush.render_stroke(desc, points, seed) {
+    let output = if baked {
+        brush.render_persisted_stroke(desc, points, seed)
+    } else {
+        brush.render_stroke(desc, points, seed)
+    };
+    let mut mesh = match output {
         Ok(output) => brush_mesh(&output),
         Err(ink_brushes::BrushRenderError::BufferTooSmall) if points.len() > 2 => {
             let mid = points.len() / 2;
-            let mut left = render(brush, desc, &points[..=mid], seed)?;
-            left.append(render(brush, desc, &points[mid..], seed)?);
+            let mut left = render_points(brush, desc, &points[..=mid], seed, baked)?;
+            left.append(render_points(brush, desc, &points[mid..], seed, baked)?);
             left
         }
         Err(e) => return Err(format!("Brush: {e:?}")),
@@ -408,51 +464,10 @@ pub fn render(
     Ok(mesh)
 }
 
-// i_overlay returns simple outer/inner rings. Each horizontal slab between two
-// consecutive vertex heights contains only linear, non-crossing boundary segments.
-// Pairing sorted edges implements even-odd fill, including holes and concavities.
-fn polygon_mesh(shapes: &[SlicedPolygonShape], color: Color32) -> Mesh {
-    let mut mesh = Mesh::default();
-    for shape in shapes {
-        let mut edges = Vec::new();
-        let mut rows = Vec::new();
-        for ring in std::iter::once(&shape.outer).chain(&shape.holes) {
-            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                rows.push(a[1]);
-                if a[1].total_cmp(&b[1]).is_ne() {
-                    edges.push((a, b));
-                }
-            }
-        }
-        rows.sort_by(f32::total_cmp);
-        rows.dedup();
-        let mut spans = Vec::new();
-        for pair in rows.windows(2) {
-            let (top, bottom) = (pair[0], pair[1]);
-            spans.clear();
-            for &(a, b) in &edges {
-                if a[1].min(b[1]) > top || a[1].max(b[1]) < bottom {
-                    continue;
-                }
-                let x = |y| a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]));
-                spans.push([x(top), x(bottom)]);
-            }
-            spans.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
-            for span in spans.as_chunks::<2>().0 {
-                let base = mesh.vertices.len() as u32;
-                for edge in span {
-                    mesh.colored_vertex(egui::pos2(edge[0], top), color);
-                    mesh.colored_vertex(egui::pos2(edge[1], bottom), color);
-                }
-                mesh.add_triangle(base, base + 1, base + 2);
-                mesh.add_triangle(base + 1, base + 2, base + 3);
-            }
-        }
-    }
-    mesh
-}
+/// Specks smaller than this are erased together with the ink around them.
+const MIN_PIECE_AREA_PT2: f32 = 0.25;
 
-/// Finished meshes remain in page coordinates. Background edits share unchanged strokes.
+/// Finished meshes remain in page coordinates. Undo snapshots share unchanged strokes.
 #[derive(Debug, Clone)]
 pub struct Mark {
     pub id: u64,
@@ -461,7 +476,6 @@ pub struct Mark {
     pub desc: BrushDescriptor,
     pub shape: Option<RecognizedShape>,
     pub revealed: bool,
-    cut: Option<Vec<SlicedPolygonShape>>,
 }
 
 impl Mark {
@@ -472,24 +486,42 @@ impl Mark {
             _ => EntityKind::Handwriting,
         }
     }
-    fn polygons(&self) -> Vec<SlicedPolygonShape> {
-        if let Some(shapes) = &self.cut {
-            return shapes.clone();
+    /// Distributes the erased `mesh` over the surviving centerline pieces.
+    fn split(
+        &self,
+        mesh: Mesh,
+        radius: f32,
+        (hit, mut pieces): (bool, Vec<Vec<StrokePoint>>),
+    ) -> Vec<Self> {
+        let is_box = self.kind() == EntityKind::Tape && self.desc.tape_mode == 2;
+        let half_width = self.points.iter().fold(0_f32, |w, p| w.max(p.width)) * 0.5;
+        // A box has no centerline. An eraser thinner than the stroke can swallow the centerline
+        // and still leave ink on both sides.
+        if is_box || !hit || (pieces.is_empty() && radius < half_width) {
+            pieces = vec![self.points.clone()];
         }
-        if self.kind() == EntityKind::Tape && self.desc.tape_mode == 2 {
-            let r = self.mesh.calc_bounds();
-            return vec![SlicedPolygonShape {
-                outer: ink_eraser::boxed_rect_to_polygon(r.min.into(), r.max.into()).to_vec(),
-                holes: vec![],
-            }];
-        }
-        ink_eraser::stroke_points_to_ribbon_polygon(&self.points)
+        let meshes = if pieces.len() == 1 {
+            vec![mesh]
+        } else {
+            mesh_clip::partition(&mesh, &pieces)
+        };
+        meshes
             .into_iter()
+            .zip(pieces)
+            .filter(|(mesh, _)| mesh_clip::ink_area(mesh) >= MIN_PIECE_AREA_PT2)
+            .map(|(mesh, points)| Self {
+                id: 0,
+                mesh,
+                points,
+                desc: self.desc.clone(),
+                shape: None,
+                revealed: self.revealed,
+            })
             .collect()
     }
 
     fn index(&self, index: &mut PageSpatialIndex) {
-        if self.cut.is_some() || self.kind() == EntityKind::Tape {
+        if self.kind() == EntityKind::Tape {
             let r = self.mesh.calc_bounds();
             index.insert(IndexedEntity::new(
                 self.id,
@@ -522,13 +554,15 @@ impl Scene {
         desc: BrushDescriptor,
         points: &[StrokePoint],
         shape: Option<RecognizedShape>,
-    ) {
+    ) -> Option<u64> {
         if mesh.indices.is_empty() {
-            return;
+            return None;
         }
         self.next += 1;
         let mut points = points.to_vec();
-        if desc.kind == BrushKind::MaskingTape {
+        if shape.is_some() {
+            // Shape points are already final.
+        } else if desc.kind == BrushKind::MaskingTape {
             if desc.tape_mode == 1 && points.len() > 2 {
                 let end = points[points.len() - 1];
                 points.truncate(1);
@@ -557,10 +591,20 @@ impl Scene {
             desc,
             shape,
             revealed: false,
-            cut: None,
         };
         mark.index(&mut self.index);
         self.marks.push(Arc::new(mark));
+        self.selection.clear();
+        Some(self.next)
+    }
+
+    /// Replaces the page content, for undo, redo and clear. IDs are never reused.
+    pub fn restore(&mut self, marks: Vec<Arc<Mark>>) {
+        self.index = PageSpatialIndex::default();
+        for mark in &marks {
+            mark.index(&mut self.index);
+        }
+        self.marks = marks;
         self.selection.clear();
     }
     pub fn remove(&mut self, ids: &[u64]) {
@@ -574,7 +618,7 @@ impl Scene {
         self.selection = LassoEngine::select_entities(&self.index, path, cfg, |id| {
             self.marks
                 .iter()
-                .find(|m| m.id == id && m.kind() != EntityKind::Tape && m.cut.is_none())
+                .find(|m| m.id == id && m.kind() != EntityKind::Tape)
                 .map(|m| m.points.as_slice())
         })
         .selected_ids;
@@ -605,15 +649,6 @@ impl Scene {
             for v in &mut m.mesh.vertices {
                 v.pos = transform(v.pos.into()).into();
             }
-            for shape in m.cut.iter_mut().flatten() {
-                for pt in shape
-                    .outer
-                    .iter_mut()
-                    .chain(shape.holes.iter_mut().flatten())
-                {
-                    *pt = transform(*pt);
-                }
-            }
             self.index.remove_by_id(m.id);
             m.index(&mut self.index);
         }
@@ -629,8 +664,8 @@ impl Scene {
             let mark = Arc::make_mut(mark);
             if let Some(shape) = &mark.shape {
                 let next = ink_brushes::rebuild_shape_from_anchor(shape, anchor, page);
-                mark.mesh = render(brush, &mark.desc, &next.snapped_points, id)?;
-                mark.points.clone_from(&next.snapped_points);
+                mark.mesh = render_shape(brush, &mark.desc, &next, id)?;
+                mark.points = next.render_points();
                 mark.shape = Some(next);
                 self.index.remove_by_id(id);
                 mark.index(&mut self.index);
@@ -639,35 +674,108 @@ impl Scene {
         Ok(())
     }
 
-    /// Must run off the UI thread. Each pass clips the previous result, never the original ribbon.
-    pub fn erase(&mut self, cfg: EraserConfig, path: &[[f32; 2]]) {
-        let eraser = EraserEngine::new(cfg);
-        for pair in path.windows(2) {
-            let lookup = |id| self.marks.iter().find(|m| m.id == id).map(|m| m.polygons());
-            let hits = if cfg.mode == EraserMode::Lasso {
-                eraser.erase_lasso_area(&self.index, path, lookup)
-            } else {
-                eraser.erase_precision_capsule(&self.index, pair[0], pair[1], cfg.radius_pt, lookup)
+    /// Erases along one pointer movement. Called for every movement, so ink disappears live.
+    pub fn erase_segment(&mut self, cfg: EraserConfig, from: [f32; 2], to: [f32; 2]) {
+        let radius = cfg.radius_pt;
+        let capsule = ink_eraser::build_eraser_capsule(from, to, radius);
+        let Some(ring) = ConvexRing::new(&capsule) else {
+            return;
+        };
+        let hits = self.index.query_capsule(from, to, radius);
+        self.erase_region(cfg, &hits, &[ring], radius, |points| {
+            ink_eraser::slice_stroke_points_by_capsule(points, from, to, radius)
+        });
+    }
+
+    /// Erases everything inside a freehand loop.
+    pub fn erase_loop(&mut self, cfg: EraserConfig, path: &[[f32; 2]]) {
+        let region = mesh_clip::loop_region(path);
+        let bounds = Rect::from_points(&path.iter().copied().map(Pos2::from).collect::<Vec<_>>());
+        if region.is_empty() || !bounds.is_finite() {
+            return;
+        }
+        let hits = self.index.query_aabb(bounds.min.into(), bounds.max.into());
+        self.erase_region(cfg, &hits, &region, f32::INFINITY, |points| {
+            split_points_by_loop(points, path)
+        });
+    }
+
+    fn erase_region(
+        &mut self,
+        cfg: EraserConfig,
+        hits: &[IndexedEntity],
+        region: &[ConvexRing],
+        radius: f32,
+        split: impl Fn(&[StrokePoint]) -> (bool, Vec<Vec<StrokePoint>>),
+    ) {
+        let mut ids: Vec<u64> = hits
+            .iter()
+            .filter(|e| cfg.filter.allows(e.kind))
+            .map(|e| e.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let Some(at) = self.marks.iter().position(|m| m.id == id) else {
+                continue;
             };
-            for hit in hits {
-                let id = hit.stroke_id;
-                if cfg.mode == EraserMode::Stroke || hit.remaining_shapes.is_empty() {
-                    self.remove(&[id]);
-                } else if let Some(m) = self.marks.iter_mut().find(|m| m.id == id) {
-                    let m = Arc::make_mut(m);
-                    let color = unpack(m.desc.color_rgba8).gamma_multiply(m.desc.opacity);
-                    m.mesh = polygon_mesh(&hit.remaining_shapes, color);
-                    m.cut = Some(hit.remaining_shapes);
-                    m.shape = None;
-                    self.index.remove_by_id(id);
-                    m.index(&mut self.index);
-                }
+            let mark = &self.marks[at];
+            let Some(mesh) = mesh_clip::subtract(&mark.mesh, region) else {
+                continue;
+            };
+            let rest = if cfg.mode == EraserMode::Stroke {
+                Vec::new()
+            } else {
+                mark.split(mesh, radius, split(&mark.points))
+            };
+            self.index.remove_by_id(id);
+            self.selection.retain(|&s| s != id);
+            let mut rest = rest;
+            for piece in &mut rest {
+                self.next += 1;
+                piece.id = self.next;
+                piece.index(&mut self.index);
             }
-            if cfg.mode == EraserMode::Lasso {
-                break;
-            }
+            // Pieces keep the original stacking position.
+            self.marks.splice(at..=at, rest.into_iter().map(Arc::new));
         }
     }
+}
+
+/// Keeps the parts of a centerline outside a freehand loop.
+fn split_points_by_loop(
+    points: &[StrokePoint],
+    path: &[[f32; 2]],
+) -> (bool, Vec<Vec<StrokePoint>>) {
+    const STEP_PT: f32 = 1.;
+    let mut pieces = vec![Vec::new()];
+    let mut hit = false;
+    let mut visit = |point: StrokePoint| {
+        if ink_eraser::point_in_polygon_even_odd([point.x, point.y], path) {
+            hit = true;
+            pieces.push(Vec::new());
+        } else if let Some(piece) = pieces.last_mut() {
+            piece.push(point);
+        }
+    };
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let steps = ((b.x - a.x).hypot(b.y - a.y) / STEP_PT).ceil().max(1.);
+        for i in 0..steps as u32 {
+            let t = i as f32 / steps;
+            visit(StrokePoint {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+                width: a.width + (b.width - a.width) * t,
+                ..a
+            });
+        }
+    }
+    if let Some(&last) = points.last() {
+        visit(last);
+    }
+    pieces.retain(|p| !p.is_empty());
+    (hit, pieces)
 }
 
 #[cfg(test)]
@@ -751,47 +859,115 @@ mod interaction_tests {
         assert_eq!(samples[2].phase, ink_math::TouchPhase::Ended as u8);
         assert!(samples[2].timestamp_sec > samples[1].timestamp_sec);
     }
-    #[test]
-    fn polygon_eraser_removes_center_and_preserves_sides_and_tape_filter() {
+
+    fn scene_with(kind: BrushKind, points: &[StrokePoint]) -> Scene {
         let mut scene = Scene::default();
-        let points = [0., 50., 100.].map(|x| StrokePoint {
+        let desc = BrushDescriptor::preset(kind);
+        let mesh = render(&mut BrushEngine::new(), &desc, points, 1).unwrap();
+        scene.add(mesh, desc, points, None);
+        scene
+    }
+    fn horizontal(width: f32) -> [StrokePoint; 3] {
+        [0., 50., 100.].map(|x| StrokePoint {
             x,
             y: 20.,
-            width: 8.,
+            width,
+            force: 0.65,
+            ..Default::default()
+        })
+    }
+    fn eraser(mode: EraserMode) -> EraserConfig {
+        EraserConfig {
+            mode,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn precision_eraser_splits_a_stroke_into_independent_pieces() {
+        for kind in [
+            BrushKind::Ballpoint,
+            BrushKind::GraphitePencil,
+            BrushKind::Highlighter,
+        ] {
+            let mut scene = scene_with(kind, &horizontal(8.));
+            let color = scene.marks[0].mesh.vertices[0].color;
+            scene.erase_segment(eraser(EraserMode::Precision), [50., 0.], [50., 40.]);
+            assert_eq!(scene.marks.len(), 2, "{kind:?}");
+            let [left, right] = [0, 1].map(|i| scene.marks[i].mesh.calc_bounds());
+            assert!(left.right() <= 38.1 && right.left() >= 61.9, "{kind:?}");
+            assert_eq!(scene.marks[0].mesh.vertices[0].color, color, "{kind:?}");
+            // Each half reacts on its own.
+            scene.erase_segment(eraser(EraserMode::Stroke), [80., 0.], [80., 40.]);
+            assert_eq!(scene.marks.len(), 1, "{kind:?}");
+            assert!(scene.marks[0].mesh.calc_bounds().right() <= 38.1);
+        }
+    }
+    #[test]
+    fn stroke_eraser_needs_contact_and_tapes_are_protected() {
+        let diagonal = [0., 50., 100.].map(|x| StrokePoint {
+            x,
+            y: x,
+            width: 4.,
             force: 0.65,
             ..Default::default()
         });
-        for kind in [BrushKind::Ballpoint, BrushKind::MaskingTape] {
-            let desc = BrushDescriptor::preset(kind);
-            let mesh = render(&mut BrushEngine::new(), &desc, &points, 1).unwrap();
-            scene.add(mesh, desc, &points, None);
-        }
-        scene.erase(EraserConfig::default(), &[[50., 0.], [50., 40.]]);
+        let mut scene = scene_with(BrushKind::Ballpoint, &diagonal);
+        // Inside the bounding box, but away from the ink.
+        scene.erase_segment(eraser(EraserMode::Stroke), [80., 20.], [90., 20.]);
+        assert_eq!(scene.marks.len(), 1);
+        scene.erase_segment(eraser(EraserMode::Stroke), [50., 50.], [50., 50.]);
+        assert!(scene.marks.is_empty());
+        assert_eq!(scene.index.iter().count(), 0);
+
+        let mut scene = scene_with(BrushKind::MaskingTape, &horizontal(8.));
+        let mut cfg = eraser(EraserMode::Precision);
+        scene.erase_segment(cfg, [50., 0.], [50., 40.]);
+        assert_eq!(scene.marks.len(), 1);
+        cfg.filter.erase_masking_tapes = true;
+        scene.erase_segment(cfg, [50., 0.], [50., 40.]);
         assert_eq!(scene.marks.len(), 2);
-        assert_eq!(scene.marks[0].cut.as_ref().unwrap().len(), 2);
-        assert!(scene.marks[0].mesh.is_valid());
-        assert!(scene.marks[1].cut.is_none());
     }
     #[test]
-    fn polygon_mesh_excludes_holes() {
-        let square = |a, b| vec![[a, a], [b, a], [b, b], [a, b]];
-        let cut = SlicedPolygonShape {
-            outer: square(0., 10.),
-            holes: vec![square(3., 7.)],
-        };
-        let mesh = polygon_mesh(&[cut], Color32::RED);
-        let area: f32 = mesh
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|tri| {
-                let p = |i: usize| mesh.vertices[tri[i] as usize].pos;
-                let a = p(1) - p(0);
-                let b = p(2) - p(0);
-                (a.x * b.y - a.y * b.x).abs() * 0.5
-            })
-            .sum();
-        assert_eq!(area, 84.);
+    fn loop_eraser_cuts_only_the_enclosed_ink() {
+        let mut scene = scene_with(BrushKind::Ballpoint, &horizontal(8.));
+        let path = [[30., 0.], [60., 0.], [60., 40.], [30., 40.]];
+        scene.erase_loop(eraser(EraserMode::Lasso), &path);
+        assert_eq!(scene.marks.len(), 2);
+        assert!(scene.marks[0].mesh.calc_bounds().right() <= 30.1);
+        assert!(scene.marks[1].mesh.calc_bounds().left() >= 59.9);
+    }
+    #[test]
+    fn thin_eraser_leaves_both_sides_of_a_wide_stroke() {
+        let mut scene = scene_with(BrushKind::Highlighter, &horizontal(40.));
+        let mut cfg = eraser(EraserMode::Precision);
+        cfg.radius_pt = 4.;
+        scene.erase_segment(cfg, [-30., 20.], [130., 20.]);
+        assert_eq!(scene.marks.len(), 1);
+        let bounds = scene.marks[0].mesh.calc_bounds();
+        assert!(bounds.top() < 15. && bounds.bottom() > 25.);
+    }
+    #[test]
+    fn rendered_square_keeps_straight_edges() {
+        let square = ink_brushes::shape_from_drag(
+            ink_brushes::ShapeKind::Square,
+            [10., 10.],
+            [110., 110.],
+            2.,
+            false,
+        )
+        .unwrap();
+        for kind in [
+            BrushKind::Fountain,
+            BrushKind::Ballpoint,
+            BrushKind::Highlighter,
+            BrushKind::DashedPen,
+        ] {
+            let desc = BrushDescriptor::preset(kind);
+            let mesh = render_shape(&mut BrushEngine::new(), &desc, &square, 1).unwrap();
+            let bounds = mesh.calc_bounds();
+            let outside = Rect::from_min_max(egui::pos2(8.5, 8.5), egui::pos2(111.5, 111.5));
+            assert!(outside.contains_rect(bounds), "{kind:?}: {bounds:?}");
+        }
     }
 }
