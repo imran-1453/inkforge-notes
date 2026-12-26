@@ -1,10 +1,52 @@
 {
-  "default_swarm_model": "gemini-4-neon-high",
+  "policy_version": 2,
+  "default_swarm_model": "gemini-helium-high",
+  "deep_architecture_model": "gemini-4-neon-high",
   "fallback_on_quota": "coordinator-default",
+  "routing_rules": {
+    "gemini-4-neon-high": "Karmaşık yazılım mimarisi, ortak sözleşme/ABI (docs/CONTRACTS.md, ink-contracts, unsafe extern \"C\"), Metal 3 shader/senkronizasyon, kriptografi, CRDT yakınsama ve derin hata ayıklama (systematic-debugging).",
+    "gemini-helium-high": "Yüksek hacimli günlük kodlama, paralel alt ajan (impl-*) görevleri, UI/SwiftUI ekranları, test/dokümantasyon/script üretimi, mekanik doğrulama ve handoff-releaser kapanışları (yarı maliyet, ~2× hız)."
+  },
   "enforced_roles": [
     "impl-*",
+    "impl-arch-*",
+    "debug-*",
     "code-verifier",
     "handoff-releaser",
     "pr-reviewer"
-  ]
+  ],
+  "role_models": {
+    "coordinator": "gemini-4-neon-high",
+    "coordinator-sync": "gemini-helium-high",
+    "impl-*": "gemini-helium-high",
+    "impl-arch-*": "gemini-4-neon-high",
+    "debug-*": "gemini-4-neon-high",
+    "code-verifier": "gemini-4-neon-high",
+    "handoff-releaser": "gemini-helium-high",
+    "pr-reviewer": "gemini-4-neon-high"
+  },
+  "skill_models": {
+    "swarm-task-execution": "gemini-4-neon-high",
+    "systematic-debugging": "gemini-4-neon-high",
+    "pr-review": "gemini-4-neon-high",
+    "test-driven-development": "gemini-helium-high",
+    "verification-before-completion": "gemini-helium-high",
+    "swarm-handoff-sync": "gemini-helium-high"
+  },
+  "task_tiers": {
+    "gemini-4-neon-high": {
+      "description": "Mimari çekirdek, C-ABI/unsafe, shader/senkron, kripto, CRDT, OOM kalkanı ve CAS motoru görevleri (bu görevlerde de yardımcı test/script/handoff alt ajanları gemini-helium-high çalışır).",
+      "dev_a": ["T-013", "T-014", "T-015", "T-016", "T-018"],
+      "dev_b": ["T-028", "T-029", "T-033", "T-034", "T-035", "T-041"]
+    },
+    "gemini-helium-high": {
+      "description": "Yüksek hacimli günlük kodlama, paralel UI/köprü/export/test/entegrasyon görevleri (derin bug veya sözleşme/unsafe eskalasyonunda ilgili alt ajan gemini-4-neon-high'a yükseltilir).",
+      "dev_a": ["T-017", "T-019", "T-020", "T-021", "T-022", "T-023"],
+      "dev_b": ["T-030", "T-031", "T-032", "T-036", "T-037", "T-038", "T-039", "T-040", "T-042"]
+    }
+  },
+  "escalation_policy": {
+    "trigger": "Aynı varsayımla 2 başarısız düzeltme, systematic-debugging yüklenmesi, NaN/UB/race-condition, C-ABI/unsafe veya crates/ink-contracts/ dokunuşu.",
+    "target_model": "gemini-4-neon-high"
+  }
 }
