@@ -433,6 +433,28 @@ pub unsafe extern "C" fn ink_page_upsert_stroke(
     point_count: usize,
 ) -> InkFfiStatus;
 
+/// Render a stored ribbon as an expanded triangle list.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_render_ribbon_into(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    out_verts: *mut InkRibbonVertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64;
+
+/// Render stored stamp instances using the original stroke seed.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_render_stamps_into(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    out_stamps: *mut StampInstance,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64;
+
 /// Undo/Redo ve CRDT Tombstone sonrası vuruşu R*-Tree indeksinden kaldırır.
 #[no_mangle]
 pub unsafe extern "C" fn ink_page_remove_stroke(
@@ -463,6 +485,19 @@ pub unsafe extern "C" fn ink_eraser_drain_splits(
 4. **`BufferTooSmall (-2)` büyüt-ve-yinele garantisi:** `ink_tessellate_into`, `ink_tessellate_ribbon_into` veya `ink_stroke_end` çağrısında `out_cap` yetersizse bekleyen örnekler ve aktif vuruş durumu korunur; çağıran taraf yalnızca `ink_get_last_error(eng) == BufferTooSmall` (veya doğrudan `BufferTooSmall`) döndüğünde daha büyük tamponla aynı çağrıyı güvenle yineleyebilir.
 5. **Temiz iptal (`ink_stroke_cancel`) ve tamamen hatadan-dönebilir ön-tahsis:** `ink_stroke_cancel` yalnızca aktif vuruşun bekleyen örneklerini, canlı noktalarını ve son zaman damgasını sıfırlar (böylece sonraki vuruş `timestamp_sec = 0.0` ile temiz başlayabilir); son onaylı vuruş yeni bir `ink_stroke_end` tamamlanana kadar `ink_stroke_export_points` içinde korunur. `ink_engine_create`, `max_vertex_capacity` ve `max_stamp_capacity` değerlerini ABI üst sınırına (`min(u32::MAX, isize::MAX / size_of::<T>())`) karşı doğrular, tüm sıcak-yol vektörlerini `try_reserve_exact` ile ön-ayırır ve `InkEngine` nesnesinin kendisini de `std::alloc::alloc` ile hatadan dönebilir biçimde tahsis eder (OOM durumunda süreç sonlandırılmaz, `null` döner; sıcak yolda sıfır heap büyümesi). Tam basınç/kalınlık/3B-RDP/fırça motoru ve bağımsız vuruş nokta kapasitesi `T-013` kapsamında genişletilecektir.
 
+### 3.2. Kayıtlı vuruşu yeniden çizme (T-043)
+
+`ink_page_upsert_stroke` etkin sayfadaki vuruşu saklar ve uzamsal dizini günceller. Çizim için çağıran, fırçaya uygun `ink_page_render_*_into` girişine aynı `(lo, hi)` çiftini verir. Motor saklanan fırça ve noktalarla `BrushEngine::render_persisted_stroke` çağırır. Canlı çizimdeki `ink_stroke_begin` ile aynı `u64` tohumu kullanır.
+
+```rust
+let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
+```
+
+- Açık vuruş gerekmez. Tahmin eklenmez, kayıtlı genişliklere ve konumlara yeniden filtre veya hizalama uygulanmaz. Canlı vuruş, bekleyen örnekler, son dışa aktarılan noktalar ve sayfa dizini değişmez. Bulunmayan kimlik, lazer veya yanlış çıktı türü `InvalidArgument` verir.
+- §2.7 ve §3 geçerlidir. Çağıran motor erişimini sıralar. Çıktı işaretçisi null olamaz ve `out_cap` **eleman** yazılabilecek hizalı bir alanı göstermelidir. Bayt uzunluğu taşamaz ve `isize::MAX` sınırını aşamaz. `out_patch` null olabilir, verilirse hizalı ve yazılabilir olmalıdır. Çıktılar birbirleriyle veya motor belleğiyle örtüşemez. Motor yalnız önceden ayrılmış alanı kullanır. Heap tahsisi, kilit, disk ve UniFFI çağrısı yoktur.
+- Başarıda dönüş `(0_u64 << 32) | written_count` ve `last_error = Ok` olur. Yalnız ilk `written_count` eleman yazılır. İsteğe bağlı yama iki kimlik parçasını, `first_vertex_offset = 0` değerini ve çıktının `dirty_min/dirty_max` sınırlarını taşır. Şeritte `vertex_count = frozen_vertex_count = written_count`, `stamp_count = 0` olur. Damgada `stamp_count = written_count`, iki köşe sayısı sıfırdır.
+- Kapasite ve paketlenebilir `u32` sayaçlar yazmadan önce denetlenir. Yetersiz `out_cap` durumunda kısmi çıktı veya yama yazılmaz. `BufferTooSmall` sonrasında aynı kimlikle daha büyük tampon kullanılabilir. Hatalar `u64::MAX` döndürür, geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
+
 ---
 
 ## 4. Soğuk Yol `UniFFI` Şemaları (`crates/ink-ffi/src/cold_path.rs`)
@@ -480,8 +515,42 @@ pub struct DocumentMetaRecord {
     pub page_count: u32,
     pub stroke_count: u64,
     pub is_vault_encrypted: bool,
+    pub is_favorite: bool,
+    pub trashed_at_ms: Option<i64>,
     pub created_unix_ms: i64,
     pub updated_unix_ms: i64,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct FolderMetaRecord {
+    pub folder_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub order_key: String,
+    pub color_hex: String,
+    pub icon_name: String,
+    pub trashed_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct StrokePointRecord {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub force: f32,
+    pub tilt_packed: u32,
+    pub dt_micros: u32,
+}
+
+#[derive(Debug, Clone)] // uniffi::Record
+pub struct PageStrokeRecord {
+    pub stroke_id_lo: u64,
+    pub stroke_id_hi: u64,
+    pub layer_id: u32,
+    pub brush_blob: Vec<u8>,
+    pub created_at_ms: i64,
+    pub shape_flags: u8,
+    pub points: Vec<StrokePointRecord>,
 }
 
 #[derive(Debug, Clone)] // uniffi::Record
@@ -532,9 +601,12 @@ pub struct SearchHitRecord {
 ```rust
 /// Belge, katman, undo ve CRDT oturumu (uniffi::Object — Send + Sync).
 pub trait DocumentSessionApi: Send + Sync {
-    fn open_document(&self, path: String) -> Result<DocumentMetaRecord, InkCoreError>;
+    fn create_document(&self, title: String, folder_id: Option<String>) -> Result<DocumentMetaRecord, InkCoreError>;
+    fn open_document(&self, doc_id: String) -> Result<DocumentMetaRecord, InkCoreError>;
     fn save_document_atomic(&self, doc_id: String) -> Result<u64, InkCoreError>;
     fn list_pages(&self, doc_id: String) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+    fn read_page_strokes(&self, doc_id: String, page_id: String) -> Result<Vec<PageStrokeRecord>, InkCoreError>;
+    fn write_page_strokes(&self, doc_id: String, page_id: String, strokes: Vec<PageStrokeRecord>) -> Result<(), InkCoreError>;
     fn reorder_page(&self, page_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
     fn manage_layer(&self, page_id: String, op_json: String) -> Result<Vec<LayerSpecRecord>, InkCoreError>;
     fn undo_scoped(&self, doc_id: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
@@ -542,6 +614,21 @@ pub trait DocumentSessionApi: Send + Sync {
     fn search_fts5(&self, query: String, limit: u32) -> Result<Vec<SearchHitRecord>, InkCoreError>;
     fn export_crdt_delta(&self, doc_id: String, since_vv_bytes: Vec<u8>) -> Result<Vec<u8>, InkCoreError>;
     fn apply_crdt_delta(&self, doc_id: String, delta_bytes: Vec<u8>) -> Result<u32, InkCoreError>;
+}
+
+/// Workspace metadata operations backed by StorageEngine.
+pub trait WorkspaceStoreApi: Send + Sync {
+    fn list_folders(&self, include_trashed: bool) -> Result<Vec<FolderMetaRecord>, InkCoreError>;
+    fn list_documents(&self, include_trashed: bool) -> Result<Vec<DocumentMetaRecord>, InkCoreError>;
+    fn create_folder(&self, name: String, parent_id: Option<String>, color_hex: String) -> Result<FolderMetaRecord, InkCoreError>;
+    fn soft_delete_folder(&self, folder_id: String) -> Result<(), InkCoreError>;
+    fn reorder_folder(&self, folder_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
+    fn update_title(&self, doc_id: String, new_title: String) -> Result<(), InkCoreError>;
+    fn move_documents_batch(&self, doc_ids: Vec<String>, target_folder_id: Option<String>) -> Result<u64, InkCoreError>;
+    fn reorder_document(&self, doc_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
+    fn set_favorite(&self, doc_id: String, is_favorite: bool) -> Result<(), InkCoreError>;
+    fn soft_delete_document(&self, doc_id: String) -> Result<(), InkCoreError>;
+    fn restore_document(&self, doc_id: String) -> Result<(), InkCoreError>;
 }
 
 /// Platform (Swift CKSyncEngine / HTTP / Android WorkManager) bulut taşıyıcısı (uniffi::CallbackInterface).
@@ -564,6 +651,32 @@ pub struct RemoteObjectMeta {
     pub updated_unix_ms: i64,
 }
 ```
+
+### 4.3. Çalışma alanı ve belge oturumu (T-043)
+
+`DocumentSessionApi` ve `WorkspaceStoreApi` aynı çalışma alanının `meta.sqlite` veritabanına `StorageEngine` üzerinden erişir. Swift dosya yolu veya SQL sorgusu göndermez. Zamanlar Unix milisaniyesidir. §7'deki `InkCoreError` köprüde aynı alanlarla `ColdCoreError` olur.
+
+**Çalışma alanı**
+
+- `include_trashed = false` yalnız etkin kayıtları, `true` etkin ve çöp kutusundaki kayıtları birlikte döndürür. `trashed_at_ms = None` etkin kaydı belirtir. Köprü, `list_folders` ile kökten başlayıp alt klasörleri de toplar. `list_documents` bütün klasörleri kapsar ve istenirse `list_trashed_documents` sonuçlarını ekler. Her kimlik bir kez döner. Listeleme çizimleri çözmez. `stroke_count` depodaki sayfa sayaçlarının toplamıdır.
+- `create_folder` kimliği ve sıra anahtarını üretir. `parent_id = None` kökü belirtir. `soft_delete_folder` klasörü, alt klasörlerini ve belgelerini tek işlemde çöpe taşır. Alt ağaçta kilitli belge varsa işlem değişiklik yapmadan `InvalidArgument` döndürür. `FolderRow` bağımsız bir klasör kilidi içermez.
+- Sıralama çağrıları komşu `order_key` değerlerinden yeni LexoRank anahtarını üretip döndürür. Eksik komşu ilgili uçtur. Klasörler aynı üst klasör içinde sıralanır. `move_documents_batch` belgeleri tek işlemde taşır, eşleşen satır sayısını döndürür. Hedef `None` ise köke taşır.
+- `update_title` boş adı reddeder. `set_favorite` verilen durumu yazar. Çöp zamanını depo belirler. `restore_document` yalnız ilgili belgenin çöp zamanını temizler. Çalışma alanındaki ad, klasör ve sıra için geçerli değerler depodan gelir. Açık oturum sonraki kayıtta eski alanları bunların üzerine yazamaz.
+
+**Belge ve sayfa**
+
+1. `create_document` yeni kimlikle boş bir `<doc_id>.lnote` hedefi ayırır, var olan hedefi asla kullanmaz. `LnotePackager::create_empty` ile tek A4 sayfası (`ISO_A4_PT`) ve boş `layer-1` oluşturur. Belge ve ilk sayfa depoya kaydedilince açık oturumun üstverisini döndürür. `open_document` yolu `StorageEngine::get_document(doc_id)` sonucundaki `package_rel_path` ile çalışma alanı içinde çözer. Manifest, basenote ve depo kimlikleri eşleşmelidir. İlk sayfa kimliği `list_pages` ile alınır.
+2. Okuma ve yazma açık belgede `page_order` üyeliğini doğrular. `read_page_strokes` varsa oturumdaki son yazımı, yoksa etkin neslin `PageRecord.layers` sırasını ve her katmanın `stroke_chunk` içindeki sırayı kullanır. Boş sayfa `[]` döndürür. Katman kimliği yalnız `layer-<u32>` biçiminde kabul edilir. Ondalık ASCII rakamları kullanılır, `0` dışında başta sıfır olamaz. Geçersiz veya yinelenen katman kimliği `CorruptPackage` olur.
+3. `write_page_strokes` bütün listeyi doğrulayıp tek seferde oturumdaki sayfa vuruşlarının yerine koyar. `[]` çizimleri temizler. Katmanlar, sayfa üstverisi ve diğer sayfalar korunur. Katman içinde giriş sırası geçerlidir. §2.6 uyarınca 16 baytlık kimliğin ilk 8 baytı `stroke_id_hi`, son 8 baytı `stroke_id_lo` değeridir. İkisi de big-endian'dır. C çağrılarında önce `lo` verilir.
+4. `created_at_ms` ve `shape_flags` kayıttan alınır. Aynı sayfa ve vuruş kimliği için önceki `author_replica` korunur. Nokta sayısı aynıysa `point_opacities` korunur, değiştiyse eski dizi atılır. Önceki kayıt gerekirse diskten okunur. Yeni vuruşta `author_replica = 0` ve `point_opacities = None` kullanılır. §5.4'te opaklık kanalı açıksa `None` kodlanırken her nokta `255` olur. Kanalı olmayan fırça için bu sütun yazılmaz.
+5. Vuruş başında kimlik, katman ve fırça saklanır. `ink_stroke_end` sonrasında `ink_stroke_export_points` yalnız son tamamlanmış noktaları verir. Çağıran bu noktaları sonraki vuruş bitmeden alır, sayfanın tam listesini arka planda yazar. Yeniden açılışta §5.5 ile fırça çözülür, `ink_page_upsert_stroke` ve §3.2 ile çizim yapılır. 240 Hz döngüsü bu UniFFI arayüzlerini çağırmaz.
+
+**Atomik kayıt ve hatalar**
+
+- Aynı belgenin işlemleri sıralanır. Açılışta ve her kayıttan önce `open_manifest` ile §5.2 kapısı kontrol edilir. `UnsupportedMinReader { required, current }` durumunda belge açılmaz, boş paket oluşturulmaz ve hiçbir veri üzerine yazılmaz. Eksik veya bozuk paket de yeniden oluşturulmaz.
+- `write_page_strokes` diske yazmaz. `save_document_atomic` değişen katmanları §5.4 ile kodlar ve `LayerRecord.stroke_chunk` ile `stroke_count` alanlarını günceller. `LnotePackager::save_dirty_pages` değişmez parçaları, değişen sayfaları ve basenote'u yazdıktan sonra `manifest.lnm` dosyasını atomik değiştirir. Kesinti bu geçişten önce eski, sonra yeni nesli görünür kılar. Fırça için ikinci kayıt kaynağı kullanılmaz.
+- Sonuç doğrulandıktan ve depo sayaçları güncellendikten sonra yöntem etkin nesil numarasını (`u64`) döndürür. **Her başarılı kayıtta oturum sayfa vuruşlarını bellekten bırakır.** Oturum açık kalır, sonraki okuma veriyi paketten yükler. Hata olursa bekleyen değişiklikler korunur. Manifest geçişinden sonraki hatada yeniden denemeden önce etkin nesil okunur ve depo onunla uzlaştırılır.
+- Geçersiz istek, açık olmayan belge, belgeye ait olmayan sayfa, sayfada bulunmayan katmana yazma, yinelenen vuruş kimliği, geçersiz fırça, lazer (`brush_kind = 8`), sonlu olmayan veya codec aralığı dışındaki giriş `InvalidArgument` verir. Bozuk disk verisi, eksik parça, tutarsız kimlik veya codec hatası `CorruptPackage` verir. Çözülen vuruş sayısı katman, sayfa ve belge sayaçlarıyla ilgili kapsamda karşılaştırılır. Fark `IntegrityMismatch`, disk veya SQLite hatası `StorageIo`, bellek bütçesi aşımı `OomBudgetExceeded` verir.
 
 ---
 
@@ -646,7 +759,7 @@ pub struct BaseNoteMeta {
 }
 ```
 
-### 5.4. Kompakt Binary Stroke Codec (`INKS` v1 & `INKB` v1 — `crates/ink-doc/src/codec.rs`)
+### 5.4. Kompakt Binary Stroke Codec (`INKS` v1 ve `INKB` v1/v2 — `crates/ink-doc/src/codec/`)
 Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) `force`, `altitude`, `azimuth`, `roll` kanallarını atlayarak **`%40–50` disk ve senkronizasyon tasarrufu** sağlar. Tüm okuyucu ve yazıcılar aşağıdaki tek kanonik bayt-ofset düzenine uyar (`T-025` / Spec 05 ile %100 bit-birebir):
 
 #### A. Tekil Vuruş Akışı (`INKS` v1 — `StrokeOpKind::Add::codec_points_zst` ve `encode_stroke_points_inks`)
@@ -665,16 +778,36 @@ Vektör kalemlerde (genişlik zaten `width` içinde pişirilmiş olduğu için) 
 - **Sabit Altın İkili Vektör (1 Nokta: `x=1.00, y=2.00, w=0.50, dt=0`, `channel_mask = WIDTH | AUDIO_OFFSET = 0x21`):**
   `49 4E 4B 53 01 21 01 C8 01 90 03 64 00`
 
-#### B. Çoklu Vuruş Katman Yığını Zarfı (`INKB` v1 — 10 Baytlık Sabit Başlık, `b"INKS"` ile Asla Çakışmaz)
+#### B. Katman başına çoklu vuruş zarfı (`INKB` v1 ve v2)
+
+T-043 yazıcısı yeni ve değişen vuruş parçalarını **v2** yazar. Okuyucu **v1 ve v2** kabul eder. Değişmeyen v1 parçaları yerinde kalabilir. `INKS` v1, v1 bayt düzeni ve mevcut altın test vektörleri değişmez.
 
 | Ofset | Boyut / Kodlama | Alan | Açıklama / Kural |
 |---|---|---|---|
 | `0..4` | `4 B` | `magic` | Sabit `b"INKB"` (`49 4E 4B 42`) |
-| `4` | `1 B` | `batch_version` | `0x01` |
+| `4` | `1 B` | `batch_version` | `0x01` (v1) veya `0x02` (v2). Diğer değerler `UnsupportedVersion` verir. |
 | `5` | `1 B` | `reserved` | `0x00` zorunlu (sıfır değilse `UnsupportedVersion`) |
 | `6..10` | `4 B` (`u32` LE) | `stroke_count` | Vuruş sayısı (`<= 250_000` OOM DoS sınırı) |
-| `10..` | `stroke_count` adet kayıt | Vuruş girdileri | `id (16 B BE)`, `brush (1 B)`, `shape_flags (1 B)`, `color_rgba8 (4 B LE premul)`, `base_width_c01 (varint u32)`, `created_at_ms (ZigZag varint i64)`, `author_replica (varint u64)`, `inks_len (varint u32)`, ardından kanonik ham `INKS` v1 baytları |
+| `10..` | `stroke_count` adet kayıt | Vuruş girdileri | Aşağıdaki alanlar sırayla, dolgu olmadan yazılır. Her girdi aynı `batch_version` değerine uyar. |
 | Dış Zarf | **Zstd (seviye 3)** | `chunks/<sha256>.zst` | `content_checksum = true` (xxHash64 çerçeve doğrulaması + chunk SHA-256), azami açılmış boyut tavanı `64 MiB` |
+
+| Sıra | Alan | Kodlama |
+|---|---|---|
+| 1 | `id` | 16 B, §2.6 big-endian `hi` ardından `lo` |
+| 2 | `brush`, `shape_flags` | 1 B + 1 B |
+| 3 | `color_rgba8` | 4 B LE, önceden alfa ile çarpılmış RGBA8 |
+| 4 | `base_width_c01` | `varint u32`, 0,01 pt biriminde |
+| 5 | `created_at_ms`, `author_replica` | `ZigZag varint i64` ardından `varint u64` |
+| 6 | `brush_blob` | **Yalnız v2**, tam 49 B, §5.5 v1. Uzunluk öneki yoktur. V1 doğrudan 7. alana geçer. |
+| 7 | `inks_len`, `inks` | `varint u32` ardından tam `inks_len` bayt ham `INKS` v1. Uzunluk yalnız nokta akışını kapsar. |
+
+**Fırçanın okunması ve doğrulanması**
+
+- **V2** için `decode_brush_blob` ile çözülen `BrushConfigC` tam fırçayı verir. Yazıcı `brush`, `color_rgba8` ve `base_width_c01` değerlerini sırasıyla `brush_kind`, `rgba_packed` ve `quantize_width(base_width)` üzerinden üretir. Okuyucu ilk iki değeri birebir, genişliği aynı nicemleme ile karşılaştırır. Fırça değerleri sonlu ve geçerli olmalı, temel genişlik `0..=512` pt aralığında kalmalıdır. Çelişki varsa veya blob eksik ya da geçersizse okuyucu tüm parçayı `CorruptPackage` ile reddeder. V1 varsayılanlarına geçilmez. Tutarsız yazma girdisi `InvalidArgument` ile reddedilir.
+- **V1** için köprü `BrushKind::from_c_brush_kind(brush)` ile `ink_brushes` ailesini seçer. `BrushDescriptor::preset(kind).to_brush_config_c()` sonucunda `rgba_packed` alanını `color_rgba8`, `base_width` alanını `dequantize_width(base_width_c01)` ile değiştirir ve §5.5 ile kodlar. Eski kayıtta bulunmayan ayarlar bu aile varsayılanlarından gelir. Bilinmeyen tür ve lazer diskte `CorruptPackage` verir.
+- **Noktalar** her iki sürümde `ChannelMask::for_brush` ile kodlanır. Yeniden açılışta nokta sırası, sayısı ve `dt_micros` korunur. Konum ve genişlik 0,01 pt, saklanan basınç `u16` hassasiyetindedir. Saklanmayan basınç ve eğim bileşenleri sıfırdır. §4.3'teki opaklık kuralı geçerlidir.
+- **Paket kapısı** ilk v2 parçasıyla aynı atomik manifest geçişinde `minReader` değerini 3'e yükseltir. `format = "lnote-packageV2"` ve `formatVersion = 2` kalır. T-043 okuyucusu seviye 3'ü destekler. Yalnız v1 içeren eski paketler mevcut kapılarıyla okunur. Sonraki kayıt, yalnız üstveri güncellemesi ve kurtarma kapıyı düşüremez. Seviye 2 okuyucusu §5.2 uyarınca v2 içeren paketi `UnsupportedMinReader` ile reddeder.
+- **Parça deposu** özetini ham `INKB` baytlarından hesaplar. `save_dirty_pages` ham veriyi alır ve parça deposu Zstd çerçevesini bir kez uygular. `encode_strokes_zstd` çıktısı yeniden sıkıştırılmaz. Okumada boyut, özet, sürüm, adet ve uzunluk denetimleri iki sürüm için de geçerlidir.
 
 ### 5.5. Kanonik `brush_blob` v1 İkili Formatı (`49 B` — `crates/ink-contracts/src/lib.rs`)
 CRDT `StrokeOpKind::Add` ve `.lnote` depolama katmanında taşınan `brush_blob: Vec<u8>` kesinlikle aşağıdaki **49 baytlık** deterministik little-endian şemaya uyar (`encode_brush_blob` / `decode_brush_blob`):
