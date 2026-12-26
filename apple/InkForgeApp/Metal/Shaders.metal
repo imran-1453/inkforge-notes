@@ -11,12 +11,13 @@ constant bool kDebugPredictedTint [[function_constant(kConstDebugPredictedTint)]
 
 constexpr sampler kLinearSampler(filter::linear, mip_filter::linear, address::clamp_to_edge);
 
-// Coverage of a shape whose border lies at distance == 1. The geometry stops exactly there, so
-// the one-pixel ramp lies fully inside; a shape thinner than two pixels never reaches 1 and
-// fades out instead of flickering.
-static float inner_edge_coverage(float distance) {
-    float perPixel = length(float2(dfdx(distance), dfdy(distance)));
-    return saturate((1.0 - abs(distance)) / max(perPixel, 1e-6));
+// Pixel coverage of a ribbon whose borders lie at edge_dist == -1 and +1: one half for a pixel
+// centred on a border. The geometry ends exactly there, so the outer half of the ramp is never
+// drawn: a ribbon loses 0.25 px of width on average, and one thinner than a pixel leaves gaps
+// where it passes between pixel centres. Only a wider strip from Rust can fix that.
+static float ribbon_coverage(float edgeDist) {
+    float perPixel = length(float2(dfdx(edgeDist), dfdy(edgeDist)));
+    return saturate((1.0 - abs(edgeDist)) / max(perPixel, 1e-6) + 0.5);
 }
 
 // MARK: - Ribbons
@@ -55,7 +56,7 @@ vertex RibbonOut vertex_stroke_full(
 
 // Dashes and dots arrive as separate geometry, so there is no pattern to apply here.
 fragment half4 fragment_stroke_ribbon(RibbonOut in [[stage_in]]) {
-    return in.color * half(inner_edge_coverage(in.edgeDist));
+    return in.color * half(ribbon_coverage(in.edgeDist));
 }
 
 // MARK: - Stamps
@@ -67,9 +68,25 @@ static half4 shade_stamp(half4 texel, half4 color, half opacity, uint slotAndSee
     return color * (texel.a * opacity);
 }
 
+// Pixel coverage of an ellipse; `local` is 1 on its border. Uses the known radii: derivatives
+// over a 2x2 block are too coarse for stamps of a few pixels. Exact distance for circles.
+static float disc_coverage(float2 local, float2 radiusPx) {
+    float r = max(length(local), 1e-3);
+    float perPixel = max(length(local / radiusPx), 1e-3 / max(radiusPx.x, radiusPx.y)) / r;
+    return saturate((1.0 - r) / perPixel + 0.5);
+}
+
+// Discs get half a pixel of extra geometry on every side for the outer half of their ramp.
+// A texture must keep its exact size.
+static float stamp_padding_px() {
+    return kHasTexture ? 0.0 : 0.5;
+}
+
 struct PointStampOut {
     float4 position [[position]];
     float pointSize [[point_size]];
+    float radiusPx [[flat]];
+    float squarePerDisc [[flat]]; // Point square / disc, above 1 because of the padding
     half4 color [[flat]];
     half opacity [[flat]];
     float2 rotation [[flat]]; // (cos, sin)
@@ -90,7 +107,10 @@ vertex PointStampOut vertex_point_stamp(
 
     PointStampOut out;
     out.position = uniforms.viewProjection * float4(float2(s.center), 0.0, 1.0);
-    out.pointSize = clamp(diameter, 2.0f, INK_MAX_POINT_SIZE);
+    diameter = clamp(diameter, 2.0f, INK_MAX_POINT_SIZE);
+    out.radiusPx = diameter * 0.5;
+    out.pointSize = min(diameter + 2.0 * stamp_padding_px(), INK_MAX_POINT_SIZE);
+    out.squarePerDisc = out.pointSize / diameter;
     out.color = unpack_unorm4x8_to_half(s.rgba_packed);
     out.opacity = half(s.opacity * visible * visible);
     out.rotation = float2(cos(s.rotation_rad), sin(s.rotation_rad));
@@ -105,7 +125,8 @@ fragment half4 fragment_point_stamp(
 {
     float2 local = pointCoord * 2.0 - 1.0;
     if (!kHasTexture) {
-        return in.color * (half(inner_edge_coverage(length(local))) * in.opacity);
+        half coverage = half(disc_coverage(local * in.squarePerDisc, float2(in.radiusPx)));
+        return in.color * (coverage * in.opacity);
     }
     // Inverse of the rotation in vertex_instanced_stamp: from the page back to the tip.
     float2 turned = float2( local.x * in.rotation.x + local.y * in.rotation.y,
@@ -116,7 +137,8 @@ fragment half4 fragment_point_stamp(
 
 struct InstancedStampOut {
     float4 position [[position]];
-    float2 local; // [-1, 1] across the stamp
+    float2 local; // [-1, 1] across the stamp, slightly more on a disc's padding
+    float2 radiusPx [[flat]];
     half4 color [[flat]];
     half opacity [[flat]];
     uint slotAndSeed [[flat]];
@@ -131,14 +153,17 @@ vertex InstancedStampOut vertex_instanced_stamp(
 {
     StampInstance s = stamps[iid];
     float2 corner = float2(vid & 1u, vid >> 1u) * 2.0 - 1.0;
-    float2 scaled = corner * float2(s.size);
+    float2 radii = float2(s.size);
+    float2 padded = radii + stamp_padding_px() / uniforms.zoomScale;
+    float2 scaled = corner * padded;
     float c = cos(s.rotation_rad);
     float n = sin(s.rotation_rad);
     float2 rotated = float2(scaled.x * c - scaled.y * n, scaled.x * n + scaled.y * c);
 
     InstancedStampOut out;
     out.position = uniforms.viewProjection * float4(float2(s.center) + rotated, 0.0, 1.0);
-    out.local = corner;
+    out.local = corner * padded / radii;
+    out.radiusPx = radii * uniforms.zoomScale;
     out.color = unpack_unorm4x8_to_half(s.rgba_packed);
     out.opacity = half(s.opacity);
     out.slotAndSeed = s.texture_slot_and_seed;
@@ -150,7 +175,7 @@ fragment half4 fragment_instanced_stamp(
     texture2d<half> brushTex [[texture(kTexBrush), function_constant(kHasTexture)]])
 {
     if (!kHasTexture) {
-        return in.color * (half(inner_edge_coverage(length(in.local))) * in.opacity);
+        return in.color * (half(disc_coverage(in.local, in.radiusPx)) * in.opacity);
     }
     half4 texel = brushTex.sample(kLinearSampler, in.local * 0.5 + 0.5);
     return shade_stamp(texel, in.color, in.opacity, in.slotAndSeed);
@@ -208,7 +233,7 @@ fragment half4 fragment_ephemeral_overlay(
     RibbonOut in [[stage_in]],
     constant StrokeStyleUniforms& style [[buffer(kBufStyle)]])
 {
-    half coverage = half(inner_edge_coverage(in.edgeDist));
+    half coverage = half(ribbon_coverage(in.edgeDist));
     if (kDebugPredictedTint) {
         return half4(0.0h, 0.64h, 0.75h, 0.75h) * coverage;
     }

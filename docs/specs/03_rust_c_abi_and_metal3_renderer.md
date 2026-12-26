@@ -634,7 +634,9 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
 #### B. Shader Kuralları (Rust çıktısına göre doğrulanmış)
 
 - **Geometri:** Rust açılmış bir üçgen **listesi** yazar (`.triangle`). Kesik ve noktalar ayrı geometridir, lazerin zamanla solması köşe alfasındadır; shader bunları tekrar uygulamaz.
-- **Kenar yumuşatma:** Rust `edge_dist = ±1` değerini tam geometri sınırına koyar ve dışarıda pay bırakmaz. Bu yüzden rampa bütünüyle içeridedir: `coverage = saturate((1 - |d|) / |∇d|)`, yani sınıra piksel cinsinden uzaklık. `2 px`'ten ince çizgiler tam opaklığa ulaşmaz, inceldikçe solar. Yan etkisi: her çizgi iki kenardan toplam yaklaşık `1 px` daha ince görünür.
+- **Kenar yumuşatma:** `coverage = saturate((1 - |d|) / |∇d| + 0.5)`. Merkezi tam sınırda olan pikselin gerçek kapsaması yarımdır. Rust `edge_dist = ±1` değerini tam geometri sınırına koyar ve dışarıda pay bırakmaz; rampanın dış yarısı bu yüzden hiç çizilmez.
+  - Bilinen sınır: çizgi ortalama `0.25 px`, kötü konumda yaklaşık `0.6 px` ince görünür. `1 px`'ten ince çizgiler piksel merkezleri arasına denk gelince kaybolur (`0.5 px` çizgi konumların yarısında). Shader bunu kapatamaz; Rust'ın geometriyi kenardan yarım piksel taşırması gerekir.
+- **Diskler:** Kapsama türevden değil, bilinen yarıçaptan hesaplanır. Dokusuz damganın geometrisi her yanda yarım piksel büyütülür, böylece rampanın iki yarısı da çizilir.
 - **Renk:** İki köşe tipinde de premultiplied ve ekrana kodlanmış (`byte / 255`). Hedefler sRGB olmayan biçimde olmalıdır (`bgra8Unorm`). Çok renkli damga dokuları da (`texture_slot_and_seed` bit 15) premultiplied'dır.
 - **Damga yolu seçimi:** `InkShader.stamp(radii:zoomScale:textured:)`; `size.x == size.y` ve `2 * size.x * zoomScale <= 511` ise nokta, değilse quad. Bir yığının tamamı, en büyük damgasına göre tek yoldan çizilebilir.
 - **Damga yönü:** Pozitif `rotation_rad`, y ekseni aşağı bakan sayfada saat yönüdür. Quad geometriyi `R(θ)` ile, nokta-sprite doku koordinatını `R(-θ)` ile döndürür; resim 511 px geçişinde dönmez.
@@ -645,7 +647,16 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
   - `Screen`: `s + b - s*b`
   - `Erase`: `b*(1 - s.a)` (alfa dahil)
 - **Fosforlu kalemin `Automatic` modu** shader'da yoktur: çağıran açık kâğıtta `Multiply`, koyu kâğıtta `Screen` seçer.
-- **`activeOpacity`:** Rust fırça opaklığını köşe ve damgalara zaten işler, bu yüzden normal mürekkepte `1` kalır.
+- **`activeOpacity`:** Bütün aktif vuruşa ek opaklıktır, normalde `1`. `BrushConfigC.opacity` buraya yazılmaz.
+- **Fırça opaklığı hangi yolda uygulanıyor?**
+
+  | C-ABI yolu | Desen/lazer fırçaları (teknik, kesikli, lazer) | Diğer fırçalar |
+  | :--- | :---: | :---: |
+  | `ink_tessellate_ribbon_into` | evet | evet |
+  | `ink_tessellate_stamps_into` | — | evet (`StampInstance.opacity`) |
+  | `ink_tessellate_into`, `ink_stroke_end` | evet | **hayır** |
+
+  Son satır bilinen bir Rust hatasıdır: `%35` fosforlu kalem bu yoldan alfa `1.0` ile gelir ve vuruş bitince opaklaşır. Aynı yol şeridi de baştan sona farklı kalınlıkta üretir (`3 pt` tükenmez kalem yaklaşık `4.2 pt`). `T-017`'den önce Rust'ta düzeltilmelidir; shader'da telafi edilmez.
 
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 
@@ -668,7 +679,8 @@ Shader'lar Xcode derlemesinde (`macos-15` CI) derlenir; testler (`apple/InkForge
   3. `testLargeStampExceeding511PxUsesInstancedQuad`: yarıçap `60 pt`, `zoomScale = 6` durumunda tam `720×720 px` kesilmemiş damga.
   4. `testRibbonFwidthAAZeroJaggies`: 45° eğik `1.5 px` şeritte kenarlar ara alfa içerir, kalın şeritte ani sıçrama yoktur.
   5. `testInkVertexConsecutiveTwoVertexStrideParity`: GPU, gerçek başlıktaki `InkVertex` ile art arda iki köşeyi bit-birebir geri verir.
-  6. Ek testler: kenar rampası, birleştirme formülleri, `Screen`, silgi maskesi, damga yönü, disk ve oval damga, fırça uçları, lazer, gerçek Rust geometrisi, yansıma eşliği ve pipeline önbelleği.
+  6. `testRibbonWidthMatchesTruePixelCoverage`: `1.5`, `2` ve `3 px` çizgiler 6 açı ve 8 alt piksel konumunda, piksel ile ideal çizginin ortak alanına göre ölçülür. Ortalama kalınlık `gerçek - 0.25 ± 0.06 px`.
+  7. Ek testler: `1 px` altı sınır, birleştirme formülleri, `Screen`, silgi maskesi, damga yönü, disk ve oval damga, fırça uçları, lazer, gerçek Rust geometrisi, yansıma eşliği ve pipeline önbelleği.
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
 - **YAPMA:** Aktif vuruş yokken boş bir 2732×2048 doku bağlama; `nil` bağla. Aksi hâlde gereksiz bant genişliği ve 20 MB VRAM gider.

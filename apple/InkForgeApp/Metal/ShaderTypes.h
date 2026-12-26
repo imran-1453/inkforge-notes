@@ -48,7 +48,7 @@ struct FrameUniforms {
 };
 
 struct StrokeStyleUniforms {
-    float activeOpacity;  // Extra opacity of the whole active stroke; 1 when Rust baked it in
+    float activeOpacity;  // Extra opacity of the whole active stroke, normally 1
     float laserCoreRatio; // Hot core radius / stroke radius; 0 draws a plain stroke
     float2 reserved;
     float4 laserCoreColor; // Premultiplied
@@ -58,7 +58,7 @@ struct StrokeStyleUniforms {
 // a plain float4 would align to 16 bytes and move InkVertex::color from offset 24 to 32.
 struct InkRibbonVertex {
     packed_float2 pos;
-    uint rgba_packed; // Premultiplied, display-encoded, red in the lowest byte
+    uint rgba_packed; // Premultiplied, display-encoded, red lowest; brush opacity included
     float edge_dist;  // Exactly -1 or +1 on the two borders of the stroke
     float arc_length;
     uint flags;
@@ -68,7 +68,9 @@ struct InkVertex {
     packed_float2 pos;
     packed_float2 normal;
     packed_float2 uv;
-    packed_float4 color; // Premultiplied, display-encoded
+    // Premultiplied, display-encoded. Known Rust bug: brush opacity is missing here unless the
+    // stroke is a pattern or laser brush (see StrokeStyleUniforms in PipelineLibrary.swift).
+    packed_float4 color;
     float width;
     float arc_length;
     float edge_aa; // Same meaning as InkRibbonVertex::edge_dist
