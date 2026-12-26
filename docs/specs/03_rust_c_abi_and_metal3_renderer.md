@@ -662,7 +662,7 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
 `1 = kurşun kalem`, `2 = suluboya`, `3 = yumuşak fırça`. `128×128` `a8Unorm`, `8×8`'e kadar mip, uç başına yaklaşık `22 KB`. Başlangıçta sabit tohumlu gürültüyle üretilir; depoda görsel dosyası yoktur. Suluboyada koyu kenar halkası bilerek yoktur: üst üste binen damgalar zincir gibi görünür.
 
 ### 5. Test Planı & Kabul Kriterleri
-Shader'lar Xcode derlemesinde (`macos-15` CI) derlenir; testler (`apple/InkForgeTests/DevA/ShaderRenderTests.swift`) ekran dışı çizip pikselleri okur ve her aile için PNG ekler.
+Shader'lar Xcode derlemesinde (`macos-15` CI) derlenir; testler (`apple/InkForgeTests/DevA/ShaderRenderTests.swift`) Metal API doğrulaması açıkken ekran dışı çizip pikselleri okur ve her aile için PNG ekler.
   1. `testHighlighterNoAlphaBuildup`: kendini kesen %35 sarı vuruşta kesişim alfası `0.35 ± 0.01` kalır (`0.58` olmaz).
   2. `testDualCompositorNullActiveFastPath`: `texActiveStroke = nil` iken sonuç bit-birebir `texBase`'tir.
   3. `testLargeStampExceeding511PxUsesInstancedQuad`: yarıçap `60 pt`, `zoomScale = 6` durumunda tam `720×720 px` kesilmemiş damga.

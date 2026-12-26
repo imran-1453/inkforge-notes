@@ -9,10 +9,9 @@ import XCTest
 final class ShaderRenderTests: XCTestCase {
     override class func setUp() {
         super.setUp()
+        // Metal API validation: a wrong or missing binding stops the test run instead of drawing
+        // garbage. Takes effect when set before the process creates its first device.
         setenv("METAL_DEVICE_WRAPPER_TYPE", "1", 1)
-        if let device = MTLCreateSystemDefaultDevice() {
-            print("EXPERIMENT device class:", String(describing: type(of: device)))
-        }
     }
 
     // MARK: - 1. Spec acceptance tests
