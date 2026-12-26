@@ -1,0 +1,4 @@
+module InkCoreFFI {
+    header "ink_core.h"
+    export *
+}

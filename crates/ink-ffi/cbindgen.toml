@@ -4,6 +4,7 @@ autogen_warning = "/* Generated automatically by cbindgen — DO NOT EDIT MANUAL
 pragma_once = true
 cpp_compat = true
 tab_width = 4
+sys_includes = ["stddef.h"]
 
 [parse]
 parse_deps = true
@@ -22,4 +23,17 @@ include = [
     "EraserSplitDescriptorC",
     "InkFfiStatus",
     "InkEngine",
+]
+exclude = [
+    "ANDROID_ELF_PAGE_ALIGNMENT",
+    "PACKED_ERROR_SENTINEL",
+    "Java_com_inkforge_core_InkNativeBridge_nativeAbiVersion",
+    "Java_com_inkforge_core_InkNativeBridge_nativeCreateEngine",
+    "Java_com_inkforge_core_InkNativeBridge_nativeDestroyEngine",
+    "Java_com_inkforge_core_InkNativeBridge_nativeGetLastError",
+    "Java_com_inkforge_core_InkNativeBridge_nativeStrokeCancel",
+    "Java_com_inkforge_core_InkNativeBridge_nativeClearPredicted",
+    "Java_com_inkforge_core_InkNativeBridge_nativePageClear",
+    "Java_com_inkforge_core_InkNativeBridge_nativePageRemoveStroke",
+    "Java_com_inkforge_core_InkNativeBridge_nativeUpdateForce",
 ]
