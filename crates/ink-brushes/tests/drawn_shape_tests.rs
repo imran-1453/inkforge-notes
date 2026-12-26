@@ -10,8 +10,8 @@ use core::hint::black_box;
 use std::time::Instant;
 
 use ink_brushes::{
-    rebuild_shape_from_anchor, recognize_shape, AnchorKind, HoldDetectorConfig, HoldStillDetector,
-    RecognizedShape, ReplaceStrokeWithShape, ShapeKind, ShapeRecognizerOptions,
+    rebuild_shape_from_anchor, recognize_shape, shape_from_drag, AnchorKind, HoldDetectorConfig,
+    HoldStillDetector, RecognizedShape, ReplaceStrokeWithShape, ShapeKind, ShapeRecognizerOptions,
 };
 use ink_contracts::StrokePoint;
 use proptest::prelude::*;
@@ -1087,4 +1087,79 @@ mod drawn_shape {
             "recognize_shape median latency {median_us:.2} us exceeded budget {budget_us:.0} us"
         );
     }
+}
+
+/// Hand-drawn closed shapes rarely meet exactly: the end stops short, overshoots or crosses.
+#[test]
+fn open_and_overshooting_seams_still_close() {
+    let square = [(0.0, 0.0), (120.0, 0.0), (120.0, 120.0), (0.0, 120.0)];
+    let triangle = [(60.0, 0.0), (120.0, 110.0), (0.0, 110.0)];
+    let ends = [
+        (9.0, 7.0),
+        (-9.0, 6.0),
+        (8.0, -10.0),
+        (-7.0, -9.0),
+        (0.0, -14.0),
+    ];
+    for (verts, expected) in [
+        (&square[..], ShapeKind::Square),
+        (&triangle[..], ShapeKind::Triangle),
+    ] {
+        for (seed, (dx, dy)) in ends.into_iter().enumerate() {
+            let mut path = verts.to_vec();
+            path.push((verts[0].0 + dx, verts[0].1 + dy));
+            let points = sample_noisy_polyline(&path, 24, 1.0, 2.5, seed as u64 + 1);
+            let shape = recognize_shape(&points, ShapeRecognizerOptions::default());
+            assert_eq!(
+                shape.map(|s| s.kind),
+                Some(expected),
+                "end offset ({dx}, {dy})"
+            );
+        }
+    }
+}
+
+#[test]
+fn drag_builds_each_supported_shape() {
+    let drag = |kind, end, constrain| shape_from_drag(kind, [100.0, 100.0], end, 2.0, constrain);
+    for (kind, constrained, closed) in [
+        (ShapeKind::Line, ShapeKind::Line, false),
+        (ShapeKind::Arrow, ShapeKind::Arrow, false),
+        (ShapeKind::Rectangle, ShapeKind::Square, true),
+        (ShapeKind::Ellipse, ShapeKind::Circle, true),
+        (ShapeKind::Triangle, ShapeKind::Triangle, true),
+        (ShapeKind::Pentagon, ShapeKind::Pentagon, true),
+        (ShapeKind::Hexagon, ShapeKind::Hexagon, true),
+        (ShapeKind::Star, ShapeKind::Star, true),
+    ] {
+        // Drags work in every direction.
+        for end in [[180.0, 150.0], [20.0, 150.0], [180.0, 50.0], [20.0, 50.0]] {
+            assert_valid_shape(&drag(kind, end, false).unwrap(), kind, closed);
+            assert_valid_shape(&drag(kind, end, true).unwrap(), constrained, closed);
+        }
+        assert!(drag(kind, [101.0, 101.0], false).is_none(), "tap");
+        assert!(drag(kind, [f32::NAN, 5.0], false).is_none());
+    }
+    assert!(drag(ShapeKind::Heart, [180.0, 150.0], false).is_none());
+
+    let flat = drag(ShapeKind::Line, [200.0, 104.0], true).unwrap();
+    assert!((flat.snapped_points[1].y - 100.0).abs() < 1e-3);
+}
+
+#[test]
+fn render_points_keep_vertices_and_guard_corners() {
+    let square = shape_from_drag(ShapeKind::Square, [0.0, 0.0], [50.0, 50.0], 2.0, false).unwrap();
+    let points = square.render_points();
+    assert_eq!(points.len(), 13);
+    for corner in &square.snapped_points {
+        assert!(points.contains(corner));
+    }
+    // Every point stays on the ideal outline.
+    for p in &points {
+        let on_x = p.x.abs() < 1e-4 || (p.x - 50.0).abs() < 1e-4;
+        let on_y = p.y.abs() < 1e-4 || (p.y - 50.0).abs() < 1e-4;
+        assert!(on_x || on_y);
+    }
+    let circle = shape_from_drag(ShapeKind::Circle, [0.0, 0.0], [50.0, 50.0], 2.0, false).unwrap();
+    assert_eq!(circle.render_points(), circle.snapped_points);
 }

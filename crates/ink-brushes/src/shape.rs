@@ -32,6 +32,16 @@ const DEFAULT_STROKE_WIDTH_PT: f32 = 2.0;
 /// Number of sampled contour segments emitted for smooth closed primitives (`Circle`, `Ellipse`, `Heart`).
 const SMOOTH_CLOSED_SAMPLES: usize = 64;
 
+/// Number of resampled segments at each end of a closed contour searched for a seam crossing.
+const SEAM_SEARCH_LEN: usize = 9;
+
+/// Distance in page points between a polygon corner and its [`RecognizedShape::render_points`]
+/// guard points.
+const CORNER_GUARD_PT: f64 = 0.25;
+
+/// Minimum drag extent in page points accepted by [`shape_from_drag`]; rejects accidental taps.
+const MIN_DRAG_EXTENT_PT: f64 = 4.0;
+
 /// Golden-ratio inner/outer radius factor for an idealized 5-pointed pentagram (`sin(18°) / sin(54°)`).
 const PENTAGRAM_INNER_RATIO: f64 = 0.381_966_011_250_105_1;
 
@@ -110,6 +120,40 @@ pub struct RecognizedShape {
     pub anchors: Vec<ShapeAnchor>,
     /// Closed polygon outline suitable for auto-fill rendering (`Some` for closed shapes).
     pub fill_polygon: Option<Vec<[f32; 2]>>,
+}
+
+impl RecognizedShape {
+    /// Returns [`Self::snapped_points`] with guard points inserted next to every corner, ready
+    /// for [`crate::BrushEngine::render_persisted_stroke`].
+    ///
+    /// Ribbon brushes fit a Catmull-Rom centerline through their input. Passing the bare vertices
+    /// of a polygon makes that curve bulge outwards between corners, so a square renders as a
+    /// pillow. The guard points confine the turn to [`CORNER_GUARD_PT`] around each vertex and
+    /// keep the edges straight. Smooth shapes are returned unchanged.
+    #[must_use]
+    pub fn render_points(&self) -> Vec<StrokePoint> {
+        if matches!(
+            self.kind,
+            ShapeKind::Arc | ShapeKind::Circle | ShapeKind::Ellipse | ShapeKind::Heart
+        ) {
+            return self.snapped_points.clone();
+        }
+        let mut out = Vec::with_capacity(self.snapped_points.len() * 3);
+        for pair in self.snapped_points.windows(2) {
+            let [a, b] = pair else { continue };
+            let from = Vec2::new(f64::from(a.x), f64::from(a.y));
+            let to = Vec2::new(f64::from(b.x), f64::from(b.y));
+            let len = from.dist(to);
+            out.push(*a);
+            if len > 1e-6 && len.is_finite() {
+                let step = to.sub(from).scale(CORNER_GUARD_PT.min(0.25 * len) / len);
+                out.push(stroke_point(from.add(step), a.width));
+                out.push(stroke_point(to.sub(step), b.width));
+            }
+        }
+        out.extend(self.snapped_points.last().copied());
+        out
+    }
 }
 
 /// Atomic Undo-ready payload replacing a raw hand-drawn stroke with a [`RecognizedShape`].
@@ -859,6 +903,40 @@ fn segments_proper_intersect(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> Option<V
     } else {
         None
     }
+}
+
+/// Repairs the seam of a hand-drawn closed contour whose ends overlap or do not quite meet.
+///
+/// Ends that cross near the seam are cut at the crossing. Any remaining gap is distributed
+/// linearly along the whole contour, which moves each point by at most half the gap. Without this,
+/// an overshoot counts as a self-crossing and a gap reads as an extra short polygon side.
+fn close_seam(pts: &[Vec2; RESAMPLE_LEN]) -> [Vec2; RESAMPLE_LEN] {
+    let mut out = *pts;
+    'search: for head in 0..SEAM_SEARCH_LEN {
+        for tail in ((RESAMPLE_LEN - 1 - SEAM_SEARCH_LEN)..(RESAMPLE_LEN - 1)).rev() {
+            let hit = segments_proper_intersect(
+                pt_at(pts, head),
+                pt_at(pts, head + 1),
+                pt_at(pts, tail),
+                pt_at(pts, tail + 1),
+            );
+            if let Some(hit) = hit {
+                let mut trimmed = *pts;
+                set_pt(&mut trimmed, head, hit);
+                set_pt(&mut trimmed, tail + 1, hit);
+                if let Some(slice) = trimmed.get(head..=(tail + 1)) {
+                    out = resample_vec2_slice(slice);
+                }
+                break 'search;
+            }
+        }
+    }
+    let gap = pt_at(&out, RESAMPLE_LEN - 1).sub(pt_at(&out, 0));
+    for (i, p) in out.iter_mut().enumerate() {
+        let t = (i as f64) / ((RESAMPLE_LEN - 1) as f64);
+        *p = p.sub(gap.scale(t - 0.5));
+    }
+    out
 }
 
 fn classify_closed_and_trim(
@@ -2548,7 +2626,7 @@ fn classify_quad(
     let rect_w = f64::midpoint(s0, s2);
     let rect_h = f64::midpoint(s1, s3);
     let is_square = max_side > 1e-6
-        && (min_side / max_side) >= 0.85
+        && (min_side / max_side) >= 0.75
         && (rect_w.min(rect_h) / rect_w.max(rect_h).max(1e-6)) >= 0.85;
 
     let v0 = pt_at(verts, 0);
@@ -2852,7 +2930,9 @@ pub fn recognize_shape(
         if closed_diag < MIN_BBOX_DIAG_PT {
             return None;
         }
-        recognize_closed_shape(&closed_pts, closed_diag, width, opts)
+        // Try the repaired seam first; fall back to the raw contour for shapes it does not suit.
+        recognize_closed_shape(&close_seam(&closed_pts), closed_diag, width, opts)
+            .or_else(|| recognize_closed_shape(&closed_pts, closed_diag, width, opts))
     } else {
         let diag = bbox.diag();
         let smooth = smooth_open(&smooth_open(&resampled));
@@ -2862,6 +2942,124 @@ pub fn recognize_shape(
     };
 
     candidate.filter(|shape| shape.confidence >= MIN_CONFIDENCE)
+}
+
+// ============================================================================
+// Explicit Shape Tool (`shape_from_drag`)
+// ============================================================================
+
+/// Builds an ideal shape from a press-drag-release gesture spanning `start` to `end`.
+///
+/// Closed shapes fill the dragged box. `constrain` (usually the Shift key) forces equal sides, and
+/// snaps [`ShapeKind::Line`] and [`ShapeKind::Arrow`] to `15°` steps. [`ShapeKind::Square`],
+/// [`ShapeKind::Circle`] and the regular polygons are always constrained.
+///
+/// Returns `None` for non-finite input, drags too small to be intentional, and kinds that have no
+/// box construction ([`ShapeKind::Arc`], [`ShapeKind::Quadrilateral`], [`ShapeKind::Heart`]).
+#[must_use]
+pub fn shape_from_drag(
+    kind: ShapeKind,
+    start: [f32; 2],
+    end: [f32; 2],
+    width: f32,
+    constrain: bool,
+) -> Option<RecognizedShape> {
+    let from = Vec2::from_f32(start)?;
+    let to = Vec2::from_f32(end)?;
+    let delta = to.sub(from);
+    if delta.x.abs().max(delta.y.abs()) < MIN_DRAG_EXTENT_PT {
+        return None;
+    }
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        DEFAULT_STROKE_WIDTH_PT
+    };
+
+    if matches!(kind, ShapeKind::Line | ShapeKind::Arrow) {
+        let to = if constrain {
+            let step = PI / 12.0;
+            let angle = (det_atan2_f64(delta.y, delta.x) / step).round() * step;
+            from.add(Vec2::new(det_cos_f64(angle), det_sin_f64(angle)).scale(delta.len()))
+        } else {
+            to
+        };
+        return Some(if kind == ShapeKind::Line {
+            build_line(from, to, width, 1.0)
+        } else {
+            build_arrow(from, to, 0.22 * from.dist(to), width, 1.0)
+        });
+    }
+
+    let equal_sides = constrain
+        || matches!(
+            kind,
+            ShapeKind::Square
+                | ShapeKind::Circle
+                | ShapeKind::Pentagon
+                | ShapeKind::Hexagon
+                | ShapeKind::Star
+        );
+    let extent = if equal_sides {
+        let side = delta.x.abs().max(delta.y.abs());
+        Vec2::new(side.copysign(delta.x), side.copysign(delta.y))
+    } else {
+        delta
+    };
+    if extent.x.abs() < 1.0 || extent.y.abs() < 1.0 {
+        return None;
+    }
+    let opposite = from.add(extent);
+    let min = Vec2::new(from.x.min(opposite.x), from.y.min(opposite.y));
+    let max = Vec2::new(from.x.max(opposite.x), from.y.max(opposite.y));
+    let center = min.add(max).scale(0.5);
+    let half = max.sub(min).scale(0.5);
+
+    match kind {
+        ShapeKind::Square | ShapeKind::Rectangle => {
+            let kind = if equal_sides {
+                ShapeKind::Square
+            } else {
+                ShapeKind::Rectangle
+            };
+            let verts = [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)];
+            Some(build_polygon(kind, &verts, width, 1.0))
+        }
+        ShapeKind::Triangle => {
+            let verts = [Vec2::new(center.x, min.y), max, Vec2::new(min.x, max.y)];
+            Some(build_polygon(kind, &verts, width, 1.0))
+        }
+        ShapeKind::Circle | ShapeKind::Ellipse => Some(if equal_sides {
+            build_circle(center, half.x, width, 1.0)
+        } else if half.x >= half.y {
+            build_ellipse(center, half.x, half.y, 0.0, width, 1.0)
+        } else {
+            build_ellipse(center, half.y, half.x, FRAC_PI_2, width, 1.0)
+        }),
+        ShapeKind::Pentagon | ShapeKind::Hexagon => {
+            let sides = if kind == ShapeKind::Pentagon { 5 } else { 6 };
+            let mut verts = [Vec2::default(); 6];
+            for i in 0..sides {
+                let theta = TAU * (i as f64) / (sides as f64) - FRAC_PI_2;
+                let dir = Vec2::new(det_cos_f64(theta), det_sin_f64(theta));
+                set_pt(&mut verts, i, center.add(dir.scale(half.x)));
+            }
+            Some(build_polygon(kind, verts.get(..sides)?, width, 1.0))
+        }
+        ShapeKind::Star => Some(build_star(
+            center,
+            half.x,
+            half.x * PENTAGRAM_INNER_RATIO,
+            -FRAC_PI_2,
+            width,
+            1.0,
+        )),
+        ShapeKind::Line
+        | ShapeKind::Arrow
+        | ShapeKind::Arc
+        | ShapeKind::Quadrilateral
+        | ShapeKind::Heart => None,
+    }
 }
 
 // ============================================================================

@@ -3,7 +3,7 @@
 use egui::{Color32, Context, Mesh, Rect, RichText, Stroke, Ui};
 use ink_brushes::{
     BrushEngine, BrushKind, HoldStillDetector, PolylineInkScene, RecognizedShape, ScribbleDetector,
-    ScribbleMetrics,
+    ScribbleMetrics, ShapeKind,
 };
 use ink_eraser::{EraserConfig, EraserMode, LassoGeometryMode, LassoSelectionConfig};
 use ink_math::{
@@ -17,7 +17,9 @@ use std::{
 };
 
 use crate::{
-    canvas_widget::{brush_mesh, draw_mesh, render, CanvasCamera, Pointer, Scene},
+    canvas_widget::{
+        brush_mesh, draw_mesh, render, render_shape, CanvasCamera, Mark, Pointer, Scene,
+    },
     inspector_panel::{brush_selector, Inspector},
     overlays::DebugOverlayFlags,
     replay::{Engine, ReplayController},
@@ -42,8 +44,74 @@ pub enum SandboxTab {
 enum Tool {
     #[default]
     Ink,
+    Shape,
     Eraser,
     Lasso,
+}
+
+impl Tool {
+    /// Tools that lay down ink with the selected brush.
+    fn draws(self) -> bool {
+        matches!(self, Self::Ink | Self::Shape)
+    }
+}
+
+/// Shape tool choices. `None` recognizes a freehand sketch when the pen lifts.
+const SHAPES: [(Option<ShapeKind>, &str); 9] = [
+    (None, "Auto"),
+    (Some(ShapeKind::Line), "Line"),
+    (Some(ShapeKind::Arrow), "Arrow"),
+    (Some(ShapeKind::Rectangle), "Rectangle"),
+    (Some(ShapeKind::Ellipse), "Ellipse"),
+    (Some(ShapeKind::Triangle), "Triangle"),
+    (Some(ShapeKind::Pentagon), "Pentagon"),
+    (Some(ShapeKind::Hexagon), "Hexagon"),
+    (Some(ShapeKind::Star), "Star"),
+];
+
+/// Pointer movement in page points that triggers the next live eraser cut.
+const ERASER_STEP_PT: f32 = 0.5;
+
+/// Page snapshots. Unchanged strokes are shared, so a snapshot only costs one pointer per stroke.
+#[derive(Default)]
+struct History {
+    current: Vec<Arc<Mark>>,
+    undo: Vec<Vec<Arc<Mark>>>,
+    redo: Vec<Vec<Arc<Mark>>>,
+}
+
+impl History {
+    const LIMIT: usize = 200;
+
+    /// Records a step if any stroke was added, removed or modified since the last call.
+    fn record(&mut self, marks: &[Arc<Mark>]) {
+        let same = self.current.len() == marks.len()
+            && self
+                .current
+                .iter()
+                .zip(marks)
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        if same {
+            return;
+        }
+        if self.undo.len() == Self::LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo
+            .push(std::mem::replace(&mut self.current, marks.to_vec()));
+        self.redo.clear();
+    }
+
+    fn step(&mut self, back: bool) -> Option<Vec<Arc<Mark>>> {
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        let marks = from.pop()?;
+        to.push(std::mem::replace(&mut self.current, marks.clone()));
+        Some(marks)
+    }
 }
 
 fn recording(samples: &[RawTouchSample]) -> StrokeRecording {
@@ -119,10 +187,15 @@ impl Lane {
         if self.revision == Some(self.engine.revision) {
             return Ok(());
         }
-        let points = shape.map_or_else(|| self.engine.points(), |s| &s.snapped_points);
         let desc = &self.settings.brush;
-        let whole = shape.is_some()
-            || desc.horizontal_lock
+        if let Some(shape) = shape {
+            self.mesh = render_shape(brush, desc, shape, 1)?;
+            self.frozen = FrozenPrefix::default();
+            self.revision = Some(self.engine.revision);
+            return Ok(());
+        }
+        let points = self.engine.points();
+        let whole = desc.horizontal_lock
             || desc.straight_line_snap
             || desc.kind == BrushKind::LaserPointer
             || (desc.kind == BrushKind::MaskingTape && desc.tape_mode != 0);
@@ -200,7 +273,12 @@ struct LabTools {
     path: Vec<[f32; 2]>,
     hold: HoldStillDetector,
     snap: bool,
+    shape_kind: Option<ShapeKind>,
+    constrain: bool,
+    start: [f32; 2],
     shape: Option<RecognizedShape>,
+    /// The shape whose handles are shown and can be dragged.
+    active_shape: Option<u64>,
     anchor: Option<(u64, u8)>,
     scribble: bool,
     metrics: ScribbleMetrics,
@@ -221,7 +299,11 @@ impl Default for LabTools {
             path: Vec::new(),
             hold: HoldStillDetector::new(ink_brushes::HoldDetectorConfig::default()),
             snap: true,
+            shape_kind: None,
+            constrain: false,
+            start: [0.; 2],
             shape: None,
+            active_shape: None,
             anchor: None,
             scribble: false,
             metrics: ScribbleMetrics::default(),
@@ -238,7 +320,7 @@ pub struct SandboxApp {
     inspect_b: bool,
     brush: BrushEngine,
     scene: Scene,
-    edit: Option<JoinHandle<Scene>>,
+    history: History,
     replay: ReplayController,
     bench: BenchMatrix,
     camera: CanvasCamera,
@@ -273,7 +355,7 @@ impl SandboxApp {
             inspect_b: false,
             brush: BrushEngine::new(),
             scene: Scene::default(),
-            edit: None,
+            history: History::default(),
             replay: ReplayController::default(),
             bench: BenchMatrix::default(),
             camera: CanvasCamera::default(),
@@ -319,14 +401,6 @@ impl SandboxApp {
     }
 
     fn poll(&mut self) {
-        if self.edit.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(job) = self.edit.take() {
-                match job.join() {
-                    Ok(scene) => self.scene = scene,
-                    Err(_) => self.status = "Geometry edit failed. Page preserved.".into(),
-                }
-            }
-        }
         if self.saving.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(job) = self.saving.take() {
                 self.status = match job.join() {
@@ -367,6 +441,7 @@ impl SandboxApp {
         ui.horizontal_wrapped(|ui| {
             if self.is_page() {
                 ui.selectable_value(&mut self.tools.tool, Tool::Ink, "Pen");
+                ui.selectable_value(&mut self.tools.tool, Tool::Shape, "Shapes");
                 ui.selectable_value(&mut self.tools.tool, Tool::Eraser, "Eraser");
                 ui.selectable_value(&mut self.tools.tool, Tool::Lasso, "Lasso");
                 ui.separator();
@@ -377,7 +452,9 @@ impl SandboxApp {
                 &mut self.a
             };
             if brush_selector(ui, &mut selected.settings) {
-                self.tools.tool = Tool::Ink;
+                if !self.tools.tool.draws() {
+                    self.tools.tool = Tool::Ink;
+                }
                 reset = true;
             }
             ui.separator();
@@ -388,33 +465,32 @@ impl SandboxApp {
                 self.camera = CanvasCamera::default();
             }
             if self.is_page() {
-                ui.add_enabled_ui(self.edit.is_none(), |ui| {
-                    if ui.button("Clear").clicked() {
-                        self.scene = Scene::default();
-                        self.last.clear();
-                        self.brush.reset();
-                        reset = true;
-                    }
-                    if self
-                        .scene
-                        .marks
-                        .iter()
-                        .any(|m| m.desc.kind == BrushKind::MaskingTape)
-                    {
-                        for (label, reveal) in [("All hidden", false), ("All display", true)] {
-                            if ui.button(label).clicked() {
-                                for mark in self
-                                    .scene
-                                    .marks
-                                    .iter_mut()
-                                    .filter(|m| m.desc.kind == BrushKind::MaskingTape)
-                                {
-                                    Arc::make_mut(mark).revealed = reveal;
-                                }
+                self.history_ui(ui);
+                if ui.button("Clear").clicked() {
+                    self.scene.restore(Vec::new());
+                    self.last.clear();
+                    self.brush.reset();
+                    reset = true;
+                }
+                if self
+                    .scene
+                    .marks
+                    .iter()
+                    .any(|m| m.desc.kind == BrushKind::MaskingTape)
+                {
+                    for (label, reveal) in [("All hidden", false), ("All display", true)] {
+                        if ui.button(label).clicked() {
+                            for mark in self
+                                .scene
+                                .marks
+                                .iter_mut()
+                                .filter(|m| m.desc.kind == BrushKind::MaskingTape)
+                            {
+                                Arc::make_mut(mark).revealed = reveal;
                             }
                         }
                     }
-                });
+                }
             }
             if !self.is_replay()
                 && ui
@@ -432,12 +508,62 @@ impl SandboxApp {
         reset
     }
 
+    fn history_ui(&mut self, ui: &mut Ui) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+        const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+        const REDO_SHIFT: KeyboardShortcut =
+            KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+        // Half-finished gestures are not part of the history yet.
+        let idle = !self.drawing && self.tools.anchor.is_none();
+        let undo = ui
+            .add_enabled(
+                idle && !self.history.undo.is_empty(),
+                egui::Button::new("Undo"),
+            )
+            .on_hover_text("Ctrl+Z")
+            .clicked();
+        let redo = ui
+            .add_enabled(
+                idle && !self.history.redo.is_empty(),
+                egui::Button::new("Redo"),
+            )
+            .on_hover_text("Ctrl+Y")
+            .clicked();
+        // Shift is ignored by the plain shortcut, so test the longer one first.
+        let (redo_key, undo_key) = ui.input_mut(|i| {
+            (
+                i.consume_shortcut(&REDO_SHIFT) || i.consume_shortcut(&REDO),
+                i.consume_shortcut(&UNDO),
+            )
+        });
+        let (undo, redo) = (undo || undo_key, redo || redo_key);
+        if idle && (undo || redo) {
+            if let Some(marks) = self.history.step(undo) {
+                self.scene.restore(marks);
+                self.tools.active_shape = None;
+            }
+        }
+    }
+
     fn tools_ui(&mut self, ui: &mut Ui) {
         let t = &mut self.tools;
         match t.tool {
             Tool::Ink => {
                 ui.checkbox(&mut t.snap, "Hold to snap  ·  450 ms");
                 ui.checkbox(&mut t.scribble, "Scribble to erase");
+            }
+            Tool::Shape => {
+                ui.horizontal_wrapped(|ui| {
+                    for (kind, label) in SHAPES {
+                        ui.selectable_value(&mut t.shape_kind, kind, label);
+                    }
+                });
+                ui.small(if t.shape_kind.is_none() {
+                    "Sketch a shape. It is cleaned up when you lift the pen."
+                } else {
+                    "Drag to draw. Shift: equal sides or 15° steps."
+                });
             }
             Tool::Eraser => {
                 ui.horizontal(|ui| {
@@ -477,23 +603,20 @@ impl SandboxApp {
                     ui.checkbox(&mut mask.text_boxes, "Text");
                     ui.checkbox(&mut mask.masking_tapes, "Tape");
                 });
-                ui.add_enabled_ui(
-                    !self.scene.selection.is_empty() && self.edit.is_none(),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            for (label, angle, scale) in [
-                                ("−15°", -15_f32, 1.),
-                                ("+15°", 15., 1.),
-                                ("−10%", 0., 0.9),
-                                ("+10%", 0., 1.1),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    self.scene.transform(angle.to_radians(), scale);
-                                }
+                ui.add_enabled_ui(!self.scene.selection.is_empty(), |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, angle, scale) in [
+                            ("−15°", -15_f32, 1.),
+                            ("+15°", 15., 1.),
+                            ("−10%", 0., 0.9),
+                            ("+10%", 0., 1.1),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.scene.transform(angle.to_radians(), scale);
                             }
-                        });
-                    },
-                );
+                        }
+                    });
+                });
             }
         }
         let shape = t
@@ -541,18 +664,21 @@ impl SandboxApp {
         self.tools.hold.reset();
         self.tools.shape = None;
         self.tools.metrics = ScribbleMetrics::default();
-        if self.is_page() && self.tools.tool == Tool::Ink {
-            self.tools.anchor = self.scene.marks.iter().rev().find_map(|mark| {
-                mark.shape
-                    .as_ref()?
+        self.tools.start = pos;
+        if self.is_page() && self.tools.tool != Tool::Eraser {
+            self.tools.anchor = self.editable_shape().and_then(|(id, shape)| {
+                shape
                     .anchors
                     .iter()
                     .find(|a| egui::Pos2::from(a.pos).distance(pos.into()) * self.camera.zoom < 9.)
-                    .map(|a| (mark.id, a.id))
+                    .map(|a| (id, a.id))
             });
             if self.tools.anchor.is_some() {
                 return;
             }
+        }
+        self.tools.active_shape = None;
+        if self.is_page() && self.tools.tool == Tool::Ink {
             self.tools.ink.clear();
             for mark in &self.scene.marks {
                 self.tools
@@ -563,21 +689,71 @@ impl SandboxApp {
         self.drawing = true;
     }
 
-    fn finish_edit(&mut self) {
-        let mut scene = self.scene.clone();
+    /// The one shape showing handles: the last one drawn, or a shape selected on its own.
+    fn editable_shape(&self) -> Option<(u64, &RecognizedShape)> {
+        let id = match (self.tools.tool, self.scene.selection.as_slice()) {
+            (Tool::Lasso, &[id]) => id,
+            _ => self.tools.active_shape?,
+        };
+        let mark = self.scene.marks.iter().find(|m| m.id == id)?;
+        Some((id, mark.shape.as_ref()?))
+    }
+
+    /// Handles one eraser or lasso sample. The brush-like erasers cut on every movement.
+    fn edit_sample(&mut self, pos: [f32; 2], end: bool) {
         let t = &mut self.tools;
-        let erase = t.tool == Tool::Eraser;
-        let (eraser, lasso, path) = (t.eraser, t.lasso, std::mem::take(&mut t.path));
-        self.edit = Some(std::thread::spawn(move || {
-            if erase {
-                scene.erase(eraser, &path);
-            } else {
-                scene.select(lasso, &path);
+        if t.tool == Tool::Eraser && t.eraser.mode != EraserMode::Lasso {
+            let last = t.path.last().copied();
+            let from = last.unwrap_or(pos);
+            let moved = egui::Pos2::from(from).distance(pos.into());
+            if last.is_none() || moved >= ERASER_STEP_PT || (end && moved > 0.) {
+                self.scene.erase_segment(t.eraser, from, pos);
+                t.path = vec![pos];
             }
-            scene
-        }));
-        if erase && eraser.auto_deselect_after_use {
+        } else {
+            t.path.push(pos);
+        }
+        if !end {
+            return;
+        }
+        self.drawing = false;
+        let path = std::mem::take(&mut t.path);
+        if t.tool == Tool::Lasso {
+            self.scene.select(t.lasso, &path);
+            return;
+        }
+        if t.eraser.mode == EraserMode::Lasso {
+            self.scene.erase_loop(t.eraser, &path);
+        }
+        if t.eraser.auto_deselect_after_use {
             t.tool = Tool::Ink;
+        }
+    }
+
+    fn recognize(&self) -> Option<RecognizedShape> {
+        ink_brushes::recognize_shape(
+            &self.a.engine.smoothed,
+            ink_brushes::ShapeRecognizerOptions::default(),
+        )
+    }
+
+    /// Updates the ideal shape for the shape tool.
+    fn shape_sample(&mut self, pos: [f32; 2], end: bool) {
+        if let Some(kind) = self.tools.shape_kind {
+            self.tools.shape = ink_brushes::shape_from_drag(
+                kind,
+                self.tools.start,
+                pos,
+                self.a.settings.brush.base_width_pt,
+                self.tools.constrain,
+            );
+            self.a.revision = None;
+        } else if end && self.tools.shape.is_none() {
+            self.tools.shape = self.recognize();
+            self.a.revision = None;
+            if self.tools.shape.is_none() {
+                self.status = "No shape recognized. Kept as drawn.".into();
+            }
         }
     }
 
@@ -608,22 +784,28 @@ impl SandboxApp {
         self.last.clone_from(&self.a.engine.raw);
         if !self.is_page()
             || self.a.settings.brush.kind == BrushKind::LaserPointer
-            || self.diagnose(true)
+            || (self.tools.shape.is_none() && self.tools.tool == Tool::Ink && self.diagnose(true))
         {
             return Ok(());
         }
-        self.a.refresh(&mut self.brush, self.tools.shape.as_ref())?;
-        let points = self
-            .tools
-            .shape
-            .as_ref()
-            .map_or_else(|| self.a.engine.points(), |s| &s.snapped_points);
-        self.scene.add(
+        let shape = self.tools.shape.take();
+        if self.tools.tool == Tool::Shape && self.tools.shape_kind.is_some() && shape.is_none() {
+            // A tap, not a drag.
+            return Ok(());
+        }
+        self.a.refresh(&mut self.brush, shape.as_ref())?;
+        let points = shape.as_ref().map_or_else(
+            || self.a.engine.points().to_vec(),
+            RecognizedShape::render_points,
+        );
+        let is_shape = shape.is_some();
+        let id = self.scene.add(
             std::mem::take(&mut self.a.mesh),
             self.a.settings.brush.clone(),
-            points,
-            self.tools.shape.clone(),
+            &points,
+            shape,
         );
+        self.tools.active_shape = id.filter(|_| is_shape);
         self.a.frozen = FrozenPrefix::default();
         self.a.revision = None;
         Ok(())
@@ -632,9 +814,6 @@ impl SandboxApp {
     fn sample(&mut self, sample: RawTouchSample) -> Result<(), String> {
         let pos = [sample.x, sample.y];
         let end = sample.phase == TouchPhase::Ended as u8;
-        if self.edit.is_some() {
-            return Ok(());
-        }
         if sample.phase == TouchPhase::Cancelled as u8 {
             let event = RecordedEvent::Touch { sample };
             self.a.engine.feed(&event)?;
@@ -658,12 +837,8 @@ impl SandboxApp {
         if !self.drawing {
             return Ok(());
         }
-        if self.is_page() && self.tools.tool != Tool::Ink {
-            self.tools.path.push(pos);
-            if end {
-                self.drawing = false;
-                self.finish_edit();
-            }
+        if self.is_page() && !self.tools.tool.draws() {
+            self.edit_sample(pos, end);
             return Ok(());
         }
         let event = RecordedEvent::Touch { sample };
@@ -675,6 +850,9 @@ impl SandboxApp {
             self.brush
                 .push_laser_sample(sample.x, sample.y, self.started.elapsed().as_secs_f64());
         }
+        if self.is_page() && self.tools.tool == Tool::Shape {
+            self.shape_sample(pos, end);
+        }
         if end {
             self.drawing = false;
             self.commit_ink()?;
@@ -683,12 +861,12 @@ impl SandboxApp {
     }
 
     fn hold_tick(&mut self) {
-        if !self.tools.snap
-            || self.tools.shape.is_some()
-            || !self.is_page()
-            || self.tools.tool != Tool::Ink
-            || !self.drawing
-        {
+        let enabled = match self.tools.tool {
+            Tool::Ink => self.tools.snap,
+            Tool::Shape => self.tools.shape_kind.is_none(),
+            Tool::Eraser | Tool::Lasso => false,
+        };
+        if !enabled || self.tools.shape.is_some() || !self.is_page() || !self.drawing {
             return;
         }
         let points = &self.a.engine.smoothed;
@@ -705,10 +883,7 @@ impl SandboxApp {
             .hold
             .update(pos, 0., self.started.elapsed().as_secs_f64(), length)
         {
-            self.tools.shape = ink_brushes::recognize_shape(
-                points,
-                ink_brushes::ShapeRecognizerOptions::default(),
-            );
+            self.tools.shape = self.recognize();
             self.a.revision = None;
         }
     }
@@ -717,6 +892,7 @@ impl SandboxApp {
         let mut samples = Vec::new();
         let blocked = ui.ctx().memory(egui::Memory::any_popup_open);
         ui.input(|i| {
+            self.tools.constrain = i.modifiers.shift;
             self.pointer.collect(
                 &i.events,
                 if blocked { &[] } else { rects },
@@ -751,15 +927,15 @@ impl SandboxApp {
                     Stroke::new(1.5_f32, Color32::from_rgb(21, 140, 161)),
                 );
             }
-            if let Some(shape) = &m.shape {
-                for anchor in &shape.anchors {
-                    p.circle(
-                        project(anchor.pos),
-                        4.,
-                        Color32::WHITE,
-                        Stroke::new(1.5_f32, INK),
-                    );
-                }
+        }
+        if let Some((_, shape)) = self.editable_shape() {
+            for anchor in &shape.anchors {
+                p.circle(
+                    project(anchor.pos),
+                    4.,
+                    Color32::WHITE,
+                    Stroke::new(1.5_f32, INK),
+                );
             }
         }
         if self.flags.show_rtree_aabbs {
@@ -780,13 +956,18 @@ impl SandboxApp {
             } else if t.tool == Tool::Lasso || t.eraser.mode == EraserMode::Lasso {
                 path.push(path[0]);
                 p.add(egui::Shape::line(path, stroke));
-            } else {
+            }
+        }
+        if t.tool == Tool::Eraser && t.eraser.mode != EraserMode::Lasso {
+            let contact = t.path.last().copied().map(project);
+            if let Some(pos) = contact.or_else(|| self.pointer.hover()) {
                 let r = t.eraser.radius_pt * self.camera.zoom;
-                p.circle_stroke(path[path.len() - 1], r, stroke);
-                p.add(egui::Shape::line(
-                    path,
-                    Stroke::new(r * 2., Color32::from_black_alpha(48)),
-                ));
+                p.circle(
+                    pos,
+                    r,
+                    Color32::from_black_alpha(if self.drawing { 28 } else { 10 }),
+                    Stroke::new(1_f32, INK),
+                );
             }
         }
     }
@@ -814,14 +995,14 @@ impl SandboxApp {
             self.paint_page(p, rect);
         }
         if !self.is_page()
-            || (self.drawing && self.tools.tool == Tool::Ink)
+            || (self.drawing && self.tools.tool.draws())
             || lane.settings.brush.kind == BrushKind::LaserPointer
         {
             draw_mesh(p, rect, cam, &lane.mesh, false);
         }
         let mut flags = self.flags;
         // The page index already contains committed strokes.
-        flags.show_rtree_aabbs &= !self.is_page() || (self.drawing && self.tools.tool == Tool::Ink);
+        flags.show_rtree_aabbs &= !self.is_page() || (self.drawing && self.tools.tool.draws());
         flags.paint(p, cam, rect, &lane.engine);
         let hud = if self.flags.show_latency_hud {
             format!(
@@ -903,9 +1084,6 @@ impl SandboxApp {
                     self.pointer.force = None;
                 }
             }
-            if self.edit.is_some() {
-                ui.label("Applying geometry…");
-            }
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
@@ -950,6 +1128,9 @@ impl SandboxApp {
                 self.drawing = false;
                 self.status = e;
             }
+        }
+        if !self.drawing && self.tools.anchor.is_none() {
+            self.history.record(&self.scene.marks);
         }
         // Input invalidates immediately. Timed repaint also drives holds and laser decay.
         ctx.request_repaint_after(FRAME);
@@ -1054,6 +1235,94 @@ mod tests {
         let before = app.scene.index.stroke_aabb(id).unwrap();
         app.scene.transform(0.25, 1.1);
         assert_ne!(before, app.scene.index.stroke_aabb(id).unwrap());
+    }
+
+    fn touch(app: &mut SandboxApp, phase: TouchPhase, x: f32, y: f32) {
+        let index = match phase {
+            TouchPhase::Began => 0,
+            _ => app.a.engine.raw.len(),
+        };
+        app.sample(RawTouchSample {
+            x,
+            y,
+            force: 0.5,
+            phase: phase as u8,
+            zoom_scale: 1.,
+            timestamp_sec: index as f64 / 120.,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eraser_cuts_while_moving_and_keeps_consecutive_swipes() {
+        let mut app = SandboxApp::new(&egui::Context::default());
+        line(&mut app, TouchPhase::Began, 0);
+        for i in 1..60 {
+            line(&mut app, TouchPhase::Moved, i);
+        }
+        line(&mut app, TouchPhase::Ended, 60);
+        app.history.record(&app.scene.marks);
+
+        app.tools.tool = Tool::Eraser;
+        touch(&mut app, TouchPhase::Began, 100., 60.);
+        touch(&mut app, TouchPhase::Moved, 100., 140.);
+        assert_eq!(app.scene.marks.len(), 2, "ink must vanish before pen-up");
+        touch(&mut app, TouchPhase::Ended, 100., 140.);
+        app.history.record(&app.scene.marks);
+        // The next swipe starts at once.
+        touch(&mut app, TouchPhase::Began, 200., 100.);
+        touch(&mut app, TouchPhase::Ended, 200., 200.);
+        assert_eq!(app.scene.marks.len(), 3);
+        app.history.record(&app.scene.marks);
+
+        for expected in [2, 1, 0] {
+            let marks = app.history.step(true).unwrap();
+            app.scene.restore(marks);
+            app.history.record(&app.scene.marks);
+            assert_eq!(app.scene.marks.len(), expected);
+        }
+        assert!(app.history.step(true).is_none());
+        let marks = app.history.step(false).unwrap();
+        assert_eq!(marks.len(), 1);
+    }
+
+    #[test]
+    fn shape_tool_draws_boxes_and_recognizes_sketches() {
+        let mut app = SandboxApp::new(&egui::Context::default());
+        app.tools.tool = Tool::Shape;
+        for (kind, _) in SHAPES.into_iter().filter(|(kind, _)| kind.is_some()) {
+            app.tools.shape_kind = kind;
+            let n = app.scene.marks.len();
+            // Starting on a handle of the previous shape would edit that shape instead.
+            let x = 1000. + 200. * n as f32;
+            touch(&mut app, TouchPhase::Began, x, 20.);
+            touch(&mut app, TouchPhase::Moved, x + 40., 50.);
+            touch(&mut app, TouchPhase::Ended, x + 120., 90.);
+            assert_eq!(app.scene.marks.len(), n + 1);
+            assert_eq!(app.scene.marks[n].shape.as_ref().map(|s| s.kind), kind);
+            assert_eq!(app.tools.active_shape, Some(app.scene.marks[n].id));
+        }
+        // A tap away from the handles draws nothing.
+        let n = app.scene.marks.len();
+        touch(&mut app, TouchPhase::Began, 400., 400.);
+        touch(&mut app, TouchPhase::Ended, 400., 400.);
+        assert_eq!(app.scene.marks.len(), n);
+
+        app.tools.shape_kind = None;
+        let corners = [[200., 200.], [320., 204.], [316., 322.], [203., 318.]];
+        touch(&mut app, TouchPhase::Began, 200., 200.);
+        for i in 0..4 {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            for step in 1..=20 {
+                let t = step as f32 / 20.;
+                let at = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
+                touch(&mut app, TouchPhase::Moved, at[0], at[1]);
+            }
+        }
+        touch(&mut app, TouchPhase::Ended, 205., 197.);
+        let shape = app.scene.marks[n].shape.as_ref().unwrap();
+        assert_eq!(shape.kind, ShapeKind::Square);
     }
 
     #[test]

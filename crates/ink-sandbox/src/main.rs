@@ -6,6 +6,8 @@ pub mod canvas_widget;
 #[cfg(any(test, feature = "gui"))]
 pub mod inspector_panel;
 #[cfg(any(test, feature = "gui"))]
+pub mod mesh_clip;
+#[cfg(any(test, feature = "gui"))]
 pub mod overlays;
 #[cfg(any(test, feature = "gui"))]
 pub mod replay;
