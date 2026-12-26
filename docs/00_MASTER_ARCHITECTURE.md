@@ -2,7 +2,7 @@
 
 > **Durum:** Onaylı Temiz-Oda (*Clean-Room*) Referans Mimarisi (v1.0)  
 > **Hedef Platform:** Minimum **iPadOS 17.0+** (iPadOS 18+ `UIUpdateLink` 1-kare hızlı yol, iPadOS 26+ `FoundationModels`/`SpeechTranscriber`, iPadOS 27+ `PKStrokeRecognizer` aşamalı zenginleştirme; Apple Silicon M1–M4 / A10–A17+) • Android 15–16 Hazır (`16 KB` ELF `PT_LOAD` + `CanvasRenderBackend`)  
-> **Geliştirici Ekibi:** **Dev A (İmran / `@imran-1453`)** & **Dev B (Süleyman / `@Suleyman-k`)** — Her ikisi de **Windows PC + Antigravity (`/swarm`, model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
+> **Geliştirici Ekibi:** **Dev A (İmran / `@imran-1453`)** & **Dev B (Süleyman / `@Suleyman-k`)** — Her ikisi de **Windows PC + AI ajanları (Antigravity, Claude Code veya Codex; model: [`.agents/model-policy.json`](../.agents/model-policy.json))**  
 > **Bağlı Sözleşme & Görev Belgeleri:** [`CONTRACTS.md`](./CONTRACTS.md) • [`TASKBOARD.md`](./TASKBOARD.md) • [`09_ui_ux_design_system.md`](./specs/09_ui_ux_design_system.md) • [`AGENTS.md`](../AGENTS.md)
 
 ---
@@ -158,8 +158,8 @@ Her iki geliştirici (**İmran / `@imran-1453`** ve **Süleyman / `@Suleyman-k`*
 ```mermaid
 flowchart LR
     subgraph WIN["2× Windows PC (%75-80 Günlük Geliştirme)"]
-        A["Dev A: İmran (Windows + Antigravity /swarm)\nink-math, ink-brushes, ink-eraser, ink-ffi, ink-sandbox"]
-        B["Dev B: Süleyman (Windows + Antigravity /swarm)\nink-doc, ink-storage, ink-crdt, ink-sync, ink-study"]
+        A["Dev A: İmran (Windows + /swarm)\nink-math, ink-brushes, ink-eraser, ink-ffi, ink-sandbox"]
+        B["Dev B: Süleyman (Windows + /swarm)\nink-doc, ink-storage, ink-crdt, ink-sync, ink-study"]
         LAB["cargo run -p ink-sandbox\n1.5 sn'de Windows Canlı Tuval & 240 Hz CSV Replay"]
         A --> LAB
     end
@@ -233,11 +233,11 @@ flowchart LR
 
 ## 7. 3-Fazlı Mühendislik Yol Haritası (`Faz 1 MVP` / `Faz 2 Pro v1.0` / `Faz 3 Ekosistem v2.0`)
 
-Tüm **42 görev (`T-001`..`T-042`)**, paket boyutu tavanı ve UI/UX yüzeyleri 3 kademeli teslimat fazına ayrılmıştır (**`23 + 12 + 7 = 42`**):
+Tüm **43 görev (`T-001`..`T-043`)**, paket boyutu tavanı ve UI/UX yüzeyleri 3 kademeli teslimat fazına ayrılmıştır (**`24 + 12 + 7 = 43`**):
 
 | Faz | Zaman & Paket Tavanı | Görev Sayısı | Dev A (İmran) | Dev B (Süleyman) | Çıkış Kapısı (Exit Gate) |
 |---|---|---:|---|---|---|
-| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`23`** (`18` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020` | `T-024`..`T-028` | Gerçek iPad `<= 8.33 ms` 1-kare çizim, `ink-math` `< 60 µs/sample`, `i_overlay` silgi, Windows `ink-sandbox`, `.lnote`/Undo/SQLite/FTS5/Kasa, `< 25 MB` paket |
+| **Faz 1: Çekirdek MVP** | Hf 1–8 · **`< 25 MB`** | **`24`** (`19` / `5`) | `T-001`..`T-007`, `T-009`..`T-015`, `T-017`..`T-020`, ortak `T-043` | `T-024`..`T-028` | Uygulamada not oluştur, çiz, kapat, yeniden aç (`T-043`), gerçek iPad `<= 8.33 ms` 1-kare çizim, `ink-math` `< 60 µs/sample`, `i_overlay` silgi, Windows `ink-sandbox`, `.lnote`/Undo/SQLite/FTS5/Kasa, `< 25 MB` paket |
 | **Faz 2: Pro Tablet v1.0** | Hf 9–18 · **`< 45 MB`** | **`12`** (`4` / `8`) | `T-016`, `T-021`, `T-022`, `T-023` | `T-029`..`T-032`, `T-034`, `T-035`, `T-039`, `T-041` | OKLab Gece Modu, Katmanlar, 4-Yönlü Split/Multi-Window/PiP, PDF + %100 çevrimdışı Office→PDF + `256 KiB` Export, `CKSyncEngine`/WebDAV delta sync, TR `1.08f` OCR/FTS5, CAS, `< 45 MB` TestFlight RC |
 | **Faz 3: Ekosistem v2.0** *(AI, Ses, Çalışma & CRDT)* | Hf 19–30 · **On-Demand** | **`7`** (`1` / `6`) | `T-008` | `T-033`, `T-036`, `T-037`, `T-038`, `T-040`, `T-042` | Maskeleme Bandı çalışma modu, Rust HLC+OR-Set CRDT (canlı işbirliği + Undo), 900 s ses/Live Activity, cihaz içi STT, 4-katmanlı `AI Pen`/RAG, 6-aşamalı Feynman & FSRS-5/Anki `.apkg` |
 

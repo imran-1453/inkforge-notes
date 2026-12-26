@@ -54,11 +54,23 @@ jobs:
 
           is_shared_infra_file() {
             case "$1" in
-              Cargo.toml|Cargo.lock|.cargo/*|.github/*|.agents/*|AGENTS.md|\
+              Cargo.toml|Cargo.lock|.cargo/*|.github/*|.agents/*|.claude/*|.codex/*|AGENTS.md|CLAUDE.md|\
               tools/validate_tasks.py|\
               crates/ink-ffi/Cargo.toml|crates/ink-ffi/src/lib.rs|crates/ink-ffi/src/bin/*|\
               apple/project.yml|apple/InkForgeApp/Info.plist|\
               apple/InkForgeApp/InkForgeApp.entitlements|apple/InkForgeApp/InkForgeApp.swift|\
+              apple/InkForgeApp/App/*|apple/InkForgeUITests/*|\
+              apple/InkForgeTests/InkForgeSmokeTests.swift)
+                return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          # Shared files an `integration/*` branch needs to connect both developers' work.
+          is_app_wiring_file() {
+            case "$1" in
+              apple/project.yml|apple/InkForgeApp/Info.plist|apple/InkForgeApp/InkForgeApp.swift|\
+              apple/InkForgeApp/App/*|apple/InkForgeUITests/*|\
               apple/InkForgeTests/InkForgeSmokeTests.swift)
                 return 0 ;;
               *) return 1 ;;
@@ -170,19 +182,37 @@ jobs:
                   ERRORS=$((ERRORS + 1))
                 fi
                 ;;
+              integration/*)
+                # Joins both developers' app code (e.g. T-043). Needs both approvals.
+                if is_contract_file "$file"; then
+                  echo "::error::Contract file '${file}' must be modified on a 'contract/*' branch (got '${HEAD_REF}')."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                if is_shared_infra_file "$file" && ! is_app_wiring_file "$file"; then
+                  echo "::error::Integration branch '${HEAD_REF}' cannot modify shared infra file '${file}'. Open an isolated 'infra/*' PR instead."
+                  ERRORS=$((ERRORS + 1))
+                fi
+                case "$file" in
+                  docs/playbooks/*)
+                    echo "::error::Integration branch '${HEAD_REF}' cannot modify playbook '${file}'."
+                    ERRORS=$((ERRORS + 1))
+                    ;;
+                esac
+                ;;
               infra/*)
                 if is_contract_file "$file"; then
                   echo "::error::Contract file '${file}' must be modified on a 'contract/*' branch (got '${HEAD_REF}')."
                   ERRORS=$((ERRORS + 1))
                 fi
-                if is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
+                # Playbooks are allowed here: validate_tasks.py checks them against TASKBOARD.md in the same PR.
+                if [[ "$file" != docs/playbooks/* ]] && { is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; }; then
                   echo "::error::Infra isolation violation: 'infra/*' branch '${HEAD_REF}' cannot mix app/crate implementation file '${file}'."
                   ERRORS=$((ERRORS + 1))
                 fi
                 ;;
               *)
                 if is_contract_file "$file" || is_shared_infra_file "$file" || is_dev_a_exclusive "$file" || is_dev_b_exclusive "$file"; then
-                  echo "::error::Unrecognized branch '${HEAD_REF}' modified protected file '${file}'. Use 'feat/imran-*', 'fix/imran-*', 'feat/suleyman-*', 'fix/suleyman-*', 'contract/*', or 'infra/*'."
+                  echo "::error::Unrecognized branch '${HEAD_REF}' modified protected file '${file}'. Use 'feat/imran-*', 'fix/imran-*', 'feat/suleyman-*', 'fix/suleyman-*', 'contract/*', 'infra/*', or 'integration/*'."
                   ERRORS=$((ERRORS + 1))
                 fi
                 ;;
@@ -194,3 +224,18 @@ jobs:
             exit 1
           fi
           echo "PR ownership & contract guard passed."
+
+      - name: Warn when the PR is too large to review
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          LIMIT=1500
+          ADDED=$(git diff --no-renames --numstat "origin/${BASE_REF}...HEAD" -- \
+            . ':(exclude)Cargo.lock' ':(exclude)docs/**' \
+            | awk '$1 != "-" { n += $1 } END { print n + 0 }')
+          echo "Added code lines (without docs and Cargo.lock): ${ADDED}"
+          if [ "${ADDED}" -gt "${LIMIT}" ]; then
+            echo "::warning::This PR adds ${ADDED} code lines (guideline: ${LIMIT}). Split it, or list the files to read first in the PR description."
+          fi

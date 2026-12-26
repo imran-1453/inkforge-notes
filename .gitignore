@@ -98,6 +98,11 @@ temp/
 *.swo
 *~
 
+# --- AI tools: personal, machine-local settings ---
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+
 # --- OS Junk (Windows & macOS) ---
 .DS_Store
 .AppleDouble

@@ -16,7 +16,10 @@
 /.cargo/                                     @imran-1453 @Suleyman-k
 /.github/                                    @imran-1453 @Suleyman-k
 /.agents/                                    @imran-1453 @Suleyman-k
+/.claude/                                    @imran-1453 @Suleyman-k
+/.codex/                                     @imran-1453 @Suleyman-k
 /AGENTS.md                                   @imran-1453 @Suleyman-k
+/CLAUDE.md                                   @imran-1453 @Suleyman-k
 /tools/validate_tasks.py                     @imran-1453 @Suleyman-k
 /crates/ink-ffi/Cargo.toml                   @imran-1453 @Suleyman-k
 /crates/ink-ffi/src/lib.rs                   @imran-1453 @Suleyman-k
@@ -26,6 +29,8 @@
 /apple/InkForgeApp/InkForgeApp.entitlements  @imran-1453 @Suleyman-k
 /apple/InkForgeApp/InkForgeApp.swift         @imran-1453 @Suleyman-k
 /apple/InkForgeTests/InkForgeSmokeTests.swift @imran-1453 @Suleyman-k
+/apple/InkForgeApp/App/                      @imran-1453 @Suleyman-k
+/apple/InkForgeUITests/                      @imran-1453 @Suleyman-k
 
 # --- Dev A (İmran): 240 Hz Ink Engine, Metal 3 Renderer, Touch/HUD/Export ---
 /crates/ink-math/                            @imran-1453

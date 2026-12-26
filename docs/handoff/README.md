@@ -17,6 +17,8 @@
   - `path/to/file.rs`
 - **Yeni Kamuya Açık API / Fonksiyonlar & Çağrı Örneği:**
   - `ink_crate::MyType::new(...)` — <ne işe yarar ve nasıl çağrılır>
+- **Uygulamaya Bağlantı:** <`BAĞLANDI`: kullanıcı nereden erişiyor | `BAĞLANMADI`: hangi parça açıkta, hangi `T-XXX` bağlayacak>
+- **Ekranda Deneme:** <ne açıldı, hangi adımlar denendi, ne görüldü | ekranı yok: neden>
 - **Sözleşme / API Etkisi:** <Yok | izole `contract/*` PR ile `docs/CONTRACTS.md` §X güncellendi>
 - **Doğrulama Kanıtı (Gerçek Komut Çıktısı):**
   - `cargo fmt --all -- --check` -> PASS
@@ -26,3 +28,14 @@
 - **Karşı Geliştirici (`@Suleyman-k` / `@imran-1453`) İçin Sonraki Adım:**
   - <Hangi görevin kilidinin açıldığı ve dikkat edilmesi gereken kesin noktalar>
 ```
+
+---
+
+## CI'ın Denetlediği İki Satır
+
+`tools/validate_tasks.py`, `Done` yapılan her yeni görevin devir dosyasında şunları arar; biri eksikse PR'ın `Rust Check` kontrolü kırmızı olur:
+
+- **`Uygulamaya Bağlantı`** satırı `BAĞLANDI` veya `BAĞLANMADI` ile başlar. `BAĞLANMADI` ise bağlayacak görevi (`T-XXX`) adıyla yazar.
+- **`Ekranda Deneme`** satırı doludur. "Denenmedi" yazan görev `Done` olamaz. "Ekranı yok" yalnızca kullanıcının görmediği işlerde kabul edilir.
+
+Kuraldan önce biten `T-001`..`T-014` ve `T-024`..`T-027` dosyaları değişmez; onlara bakılmaz. `T-027`'nin açıkta kalan ekran bağlantısını `T-043` kapatır.

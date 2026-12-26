@@ -3,13 +3,15 @@
 
 Pure Python standard library (zero external dependencies, zero network/GitHub calls).
 Verifies:
-  1. Exact 42 canonical tasks (T-001..T-042) with exact phase totals (23/12/7).
+  1. Exact 43 canonical tasks (T-001..T-043) with exact phase totals (24/12/7).
   2. Valid statuses (Todo/Done), valid dependency targets, and phase ordering (dep.phase <= task.phase).
   3. DFS cycle detection (0 cycles).
   4. 100% dependency and phase parity across docs/TASKBOARD.md,
      docs/playbooks/DEV_A_IMRAN_PLAYBOOK.md, docs/playbooks/DEV_B_SULEYMAN_PLAYBOOK.md,
      and docs/specs/05..08*.md.
-  5. --next A / --next B offline recommender with per-developer phase ordering
+  5. Every newly finished task has docs/handoff/T-XXX.md that states how the feature is
+     reached inside the app and what was tried on screen.
+  6. --next A / --next B offline recommender with per-developer phase ordering
      WITHOUT any global phase lock (each developer finishes their own lowest open
      phase first, then flows straight into their next phase — e.g. Dev B moves from
      Faz 1 into Faz 2 after T-024..T-028 without waiting for Dev A's Faz 1 tasks,
@@ -28,13 +30,23 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 TASK_ID_RE = re.compile(r"T-\d{3}")
 PHASE_RE = re.compile(r"Faz\s+(\d)")
-EXPECTED_IDS: Set[str] = {f"T-{i:03d}" for i in range(1, 43)}
+EXPECTED_IDS: Set[str] = {f"T-{i:03d}" for i in range(1, 44)}
 EXPECTED_PHASE_TOTALS: Dict[int, Tuple[int, int, int]] = {
     # phase: (total, dev_a, dev_b)
-    1: (23, 18, 5),
+    1: (24, 19, 5),
     2: (12, 4, 8),
     3: (7, 1, 6),
 }
+# Shared tasks that join both developers' work on an `integration/*` branch.
+# They are listed in Dev A's playbook and need both developers' approval.
+INTEGRATION_TASKS: Set[str] = {"T-043"}
+# Finished before the on-screen rule existed; their handoff files are immutable.
+HANDOFF_RULE_EXEMPT: Set[str] = {
+    *(f"T-{i:03d}" for i in range(1, 15)),
+    *(f"T-{i:03d}" for i in range(24, 28)),
+}
+CONNECTION_LABEL = "- **Uygulamaya Bağlantı:**"
+SCREEN_LABEL = "- **Ekranda Deneme:**"
 
 
 @dataclass(frozen=True)
@@ -44,9 +56,12 @@ class TaskRecord:
     deps: Tuple[str, ...]
     status: str
     owner: str
+    area: str = ""
 
 
 def owner_of(task_id: str) -> str:
+    if task_id in INTEGRATION_TASKS:
+        return "A"
     num = int(task_id.split("-")[1])
     return "A" if num <= 23 else "B"
 
@@ -98,6 +113,7 @@ def parse_taskboard(path: Path, errors: List[str]) -> Dict[str, TaskRecord]:
             deps=deps,
             status=status_col,
             owner=owner_of(task_id),
+            area=cols[5],
         )
 
     missing = sorted(EXPECTED_IDS - set(tasks))
@@ -305,6 +321,53 @@ def validate_graph_rules(tasks: Dict[str, TaskRecord], errors: List[str]) -> Lis
     return cycles
 
 
+def handoff_field(text: str, label: str) -> Optional[str]:
+    """Return the text after `label`, or None if the line is missing."""
+    for line in text.splitlines():
+        if line.startswith(label):
+            return line[len(label):].strip().replace("`", "")
+    return None
+
+
+def has_screen(task: TaskRecord) -> bool:
+    """Tasks that change something the user sees. Metal/ alone is renderer plumbing."""
+    dirs = re.findall(r"apple/InkForgeApp/(\w*)", task.area)
+    return any(d != "Metal" for d in dirs) or "crates/ink-sandbox" in task.area
+
+
+def validate_handoffs(root: Path, tasks: Dict[str, TaskRecord], errors: List[str]) -> int:
+    checked = 0
+    for tid in sorted(tasks):
+        task = tasks[tid]
+        if task.status != "Done" or tid in HANDOFF_RULE_EXEMPT:
+            continue
+        checked += 1
+        path = root / "docs" / "handoff" / f"{tid}.md"
+        if not path.exists():
+            errors.append(f"{tid} is Done but docs/handoff/{tid}.md is missing")
+            continue
+        text = read_text(path)
+
+        connection = handoff_field(text, CONNECTION_LABEL)
+        if not connection or not re.match(r"(BAĞLANDI|BAĞLANMADI)\b", connection):
+            errors.append(f"{path.name}: '{CONNECTION_LABEL}' must start with BAĞLANDI or BAĞLANMADI")
+        elif connection.startswith("BAĞLANMADI"):
+            if tid in INTEGRATION_TASKS:
+                errors.append(f"{path.name}: {tid} exists to connect the app, so it cannot be BAĞLANMADI")
+            elif not (extract_ids(connection) & set(tasks)) - {tid}:
+                errors.append(f"{path.name}: BAĞLANMADI must name the T-XXX task that will connect it")
+
+        screen = handoff_field(text, SCREEN_LABEL)
+        lowered = (screen or "").lower()
+        if not screen or screen.startswith("<"):
+            errors.append(f"{path.name}: '{SCREEN_LABEL}' is missing or empty")
+        elif "denenmedi" in lowered:
+            errors.append(f"{path.name}: {tid} was not tried on screen, so it cannot be Done")
+        elif lowered.startswith("ekranı yok") and has_screen(task):
+            errors.append(f"{path.name}: {tid} changes what the user sees; describe what was tried on screen")
+    return checked
+
+
 def next_phase_state(
     tasks: Dict[str, TaskRecord],
     role: str,
@@ -398,6 +461,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     cycles = validate_graph_rules(tasks, errors) if tasks else []
     pb_count = validate_playbooks(root, tasks, errors) if tasks else 0
     spec_count = validate_specs(root, tasks, errors) if tasks else 0
+    handoff_count = validate_handoffs(root, tasks, errors) if tasks else 0
 
     if errors:
         print(f"FAIL: {len(errors)} validation error(s) found:")
@@ -443,9 +507,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     ready_a = [t.task_id for t in ready_a_recs] or ([f"WAIT (Faz {phase_a})"] if phase_a else ["ALL_DONE"])
     ready_b = [t.task_id for t in ready_b_recs] or ([f"WAIT (Faz {phase_b})"] if phase_b else ["ALL_DONE"])
     print("PASS: InkForge Notes task validation succeeded (0 errors)")
-    print(f"  - Tasks verified: {len(tasks)}/42 (Faz 1: 23 [18A/5B], Faz 2: 12 [4A/8B], Faz 3: 7 [1A/6B])")
-    print(f"  - Playbook parity: {pb_count}/42 tasks matched (dependencies + phases + owners)")
+    print(f"  - Tasks verified: {len(tasks)}/{len(EXPECTED_IDS)} (Faz 1: 24 [19A/5B], Faz 2: 12 [4A/8B], Faz 3: 7 [1A/6B])")
+    print(f"  - Playbook parity: {pb_count}/{len(EXPECTED_IDS)} tasks matched (dependencies + phases + owners)")
     print(f"  - Spec 05..08 parity: {spec_count}/19 Dev B tasks matched")
+    print(f"  - Handoff on-screen/connection lines: {handoff_count} newly finished tasks checked")
     print(f"  - DFS cycle check: {len(cycles)} cycles detected")
     print(f"  - Unblocked next (per-dev phase order, no global phase lock): Dev A -> {ready_a} | Dev B -> {ready_b}")
     return 0

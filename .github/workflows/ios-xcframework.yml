@@ -204,7 +204,7 @@ jobs:
             build/uniffi/ink_ffi.swift
           retention-days: 14
 
-      - name: Generate Xcode project via XcodeGen, build iPadOS shell & run ABI smoke tests
+      - name: Generate Xcode project via XcodeGen, build iPadOS shell & run all iPad tests
         run: |
           set -euo pipefail
           mkdir -p apple/Frameworks
@@ -215,6 +215,7 @@ jobs:
             -project apple/InkForgeApp.xcodeproj \
             -scheme InkForgeApp \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO
 
           SIM_UDID=$(python3 -c '
@@ -229,13 +230,48 @@ jobs:
                       sys.exit(0)
           sys.exit(1)
           ')
-          echo "Running InkForgeSmokeTests on iPad Simulator UDID: ${SIM_UDID}"
+          echo "SIM_UDID=${SIM_UDID}" >> "$GITHUB_ENV"
+          echo "Running all InkForgeApp scheme tests on iPad Simulator UDID: ${SIM_UDID}"
           xcodebuild test \
             -project apple/InkForgeApp.xcodeproj \
             -scheme InkForgeApp \
             -destination "id=${SIM_UDID}" \
-            -only-testing:InkForgeTests/InkForgeSmokeTests \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/InkForgeTests.xcresult \
             CODE_SIGNING_ALLOWED=NO
+
+      # Neither developer has a Mac at hand: these pictures are how they see the iPad app.
+      - name: Open the app & take a screenshot
+        run: |
+          set -euo pipefail
+          mkdir -p build/screenshots
+          xcrun simctl bootstatus "${SIM_UDID}" -b
+          xcrun simctl install "${SIM_UDID}" \
+            build/DerivedData/Build/Products/Debug-iphonesimulator/InkForgeApp.app
+          xcrun simctl launch "${SIM_UDID}" com.inkforge.notes
+          sleep 8
+          xcrun simctl io "${SIM_UDID}" screenshot build/screenshots/01-first-screen.png
+          # Fails when the app crashed right after launch.
+          xcrun simctl terminate "${SIM_UDID}" com.inkforge.notes
+
+      - name: Collect screenshots attached by tests
+        if: always()
+        run: |
+          mkdir -p build/screenshots/tests
+          if [ -d build/InkForgeTests.xcresult ]; then
+            xcrun xcresulttool export attachments \
+              --path build/InkForgeTests.xcresult \
+              --output-path build/screenshots/tests || true
+          fi
+
+      - name: Upload iPad screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-screenshots
+          path: build/screenshots
+          if-no-files-found: ignore
+          retention-days: 14
 
   result:
     name: iPad gate

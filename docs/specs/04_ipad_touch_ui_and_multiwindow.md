@@ -12,6 +12,7 @@
 | Görev ID | Başlık | Ana Dizin / Modül | Birincil SLA / Hedef |
 | :--- | :--- | :--- | :--- |
 | **`T-019`** | Doğrudan `UIResponder` `InkTouchView`, `UIUpdateLink` 1-Kare Hattı & Geçici Silgi Tetikleyicisi | `apple/InkForgeApp/Input/InkTouchView.swift` | 240 Hz `coalesced`, `UIUpdateLink` ≤ 8,33 ms (1 kare), `predicted` kalıcı değil, HUD dokunma izolasyonu |
+| **`T-043`** | Ortak: Uygulamayı Birleştirme (aç, not oluştur, çiz, kapat, yeniden aç) | `apple/InkForgeApp/App/` & `InkForgeApp.swift` | Not ve çizim uygulama kapanıp açılınca yerinde |
 | **`T-020`** | `PalmRejectionEngine`, Apple Pencil Pro (`ArcMenuView`), Çift Araç Çubuğu, Çoklu `CustomPenCase`, 10 Yerinde Araç Popup'ı & Renk/Damlalık Sistemi | `apple/InkForgeApp/Input/` & `apple/InkForgeApp/HUD/` | `62/72/82 pt` eşik, `Float`/`TopSticky`, 5 katmanlı `PenBarrelView`, 4-kanallı silgi, `~300pt` popup'lar, `≥ 44×44pt` HIG |
 | **`T-021`** | 4 Viewport/Kaydırma Modu, Sonsuz Tuval (`SketchLocator`), Okuma/Odak Modu, 1-Tık Görünüm & Göz Koruma Popover'ı, `ExtendPage` & `ZoomLock` | `apple/InkForgeApp/Canvas/` & `apple/InkForgeApp/HUD/` | Tekil Metal bağlamıyla 4 mod, `Smart Dark Paper` + Sıcaklık sürgüsü, `"Okuma Modundan Çık"`, `PullToAdd` |
 | **`T-022`** | Çoklu Katman Kompozitörü, Geri Alınabilir `Clear Current Layer` & Hızlı Görünürlük Filtresi | `apple/InkForgeApp/Canvas/LayerStackManager.swift` | 12 Undo/Redo komutu (`Clear Current Layer` dahil), Z-sıralı birleştirme, gizli katman VRAM tahliyesi |
@@ -181,6 +182,36 @@ sequenceDiagram
 - **YAPMA:** Çizim yakalama için `UIPanGestureRecognizer` kullanma — ilk ~10 pt hareket gecikmesi ve `touchesEstimatedPropertiesUpdated` kaybı yaşarsın.
 - **YAPMA:** `UIUpdateLink.requiresContinuousUpdates = true` bırakıp kalem ekranda değilken de 120 Hz çalıştırma — iPad pilini 2 saatte tüketir!
 - **YAPMA:** `touch.location(in:)` kullanma; her zaman alt-piksel hassasiyetli `touch.preciseLocation(in:)` kullan.
+
+---
+
+## `T-043`: Uygulamayı Birleştirme — Aç, Not Oluştur, Çiz, Kapat, Yeniden Aç (Ortak)
+
+### 1. Neden Ayrı Bir Görev?
+Bugün `InkForgeApp.swift` yalnızca `BootstrapDiagnosticsView` gösterir. `WorkspaceRootView` (`T-027`) hiçbir yerden açılmaz, `WorkspaceViewModel` notları bellekte tutar ve örnek veriyle (`defaultNotes()`, `defaultFolders()`) başlar. `cold_path.rs` içinde yalnızca `UiPreferencesStore` vardır; belge açma/kaydetme köprüsü yoktur. Tuval İmran'ın, belge ve çalışma alanı Süleyman'ın dizinindedir; iki tarafı bağlayan dosyalara tek başına hiçbir `feat/*` dalı dokunamaz. Bu görev o boşluğu kapatır.
+
+### 2. Sıra ve Dallar
+1. **`contract/T043-document-session` (önce, çift onay):** `docs/CONTRACTS.md` §4.2 `DocumentSessionApi` belge oluşturma ile sayfa vuruşlarını okuma/yazma işlemlerini tanımlamıyor. Eksik imzaları ekle.
+2. **`integration/T043-app-wiring` (çift onay):** Aşağıdaki dosyalar. Bu dal türü iki geliştiricinin uygulama dosyalarına birlikte dokunabilir; `docs/CONTRACTS.md`, `crates/ink-contracts/`, Cargo dosyaları ve talimat dosyalarına dokunamaz.
+
+### 3. Dosyalar
+| Parça | Dosyalar | İş |
+|---|---|---|
+| Belge köprüsü | `crates/ink-ffi/src/cold_path.rs` | `DocumentSessionApi` için `UniFFI` nesnesi: oluştur, aç, sayfaları listele, sayfa vuruşlarını oku/yaz, kaydet. `ink_doc::LnotePackager` + `ink_doc::codec` + `ink_storage::StorageEngine` kullanılır; ikinci bir dosya biçimi yazılmaz. |
+| Çalışma Alanı verisi | `apple/InkForgeApp/Workspace/WorkspaceViewModel.swift` | Not/klasör oluşturma, silme, adlandırma ve sıralama depoya yazılır; açılışta depodan okunur. Örnek veri yalnızca önizleme ve testte kalır. |
+| Uygulama kabuğu | `apple/InkForgeApp/InkForgeApp.swift`, `apple/InkForgeApp/App/{AppEnvironment.swift, AppDocumentRouter.swift, EditorScreen.swift, EditorSession.swift}` | Açılışta `WorkspaceRootView`; `WorkspaceDocumentRouter` notu `EditorScreen` içinde açar; `EditorScreen` `T-017` tuvalini ve `T-019` `InkTouchView`'ı barındırır. Vuruş bitince, geri dönünce ve uygulama arka plana geçince kaydeder. |
+| Uçtan uca test | `apple/InkForgeUITests/AppFlowUITests.swift`, `apple/project.yml` (UI test hedefi + şema) | Aşağıdaki kabul akışı. Ekran görüntüleri `XCTAttachment` (`lifetime = .keepAlways`) ile eklenir; CI bunları `ipad-screenshots` içine çıkarır. |
+
+- Disk ve SQLite işi ana iş parçacığında çalışmaz. 240 Hz yolu `UniFFI`'ye dokunmaz: vuruş bittikten sonra noktalar `ink_stroke_export_points` ile alınır, açılışta `ink_page_upsert_stroke` ile motora yüklenir.
+- Henüz yazılmamış özelliğe giden düğme (ses, dışa aktarma, birleştirme) gizlenir veya pasif olur; boşa basılan düğme bırakılmaz.
+- Araç çubuğu bu görevin işi değildir (`T-020`). Varsayılan kalem ve geri tuşu yeterlidir.
+
+### 4. Kabul Kriterleri
+1. `testCreateDrawCloseReopenKeepsInk`: temiz kurulumda uygulama Çalışma Alanı ile açılır; not oluşturulur, üzerine çizilir, geri dönülür, uygulama sonlandırılıp yeniden açılır; not listededir ve çizim aynı yerdedir.
+2. Aynı akışın üç ekran görüntüsü (Çalışma Alanı, çizim, yeniden açılış) `ipad-screenshots` CI çıktısındadır ve gerçekten bakılmıştır.
+3. Kaydetme sırasında uygulama kapatılırsa önceki sürüm açılır (`T-024` atomik yazım garantisi korunur).
+4. Bilinmeyen/yeni sürüm belge (`UnsupportedMinReader`) üzerine yazılmaz, kullanıcıya anlaşılır mesaj gösterilir.
+5. Devir dosyasında `Uygulamaya Bağlantı` satırı `BAĞLANDI` ile başlar.
 
 ---
 

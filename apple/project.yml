@@ -71,7 +71,10 @@ targets:
         SWIFT_STRICT_CONCURRENCY: complete
     dependencies:
       - target: InkForgeApp
+      # The app already contains this static library. Linking it again would give the tests
+      # a second copy of every type, so `catch ColdCoreError` could never match.
       - target: InkColdBridge
+        link: false
       - framework: Frameworks/InkCore.xcframework
         embed: false
         link: false
