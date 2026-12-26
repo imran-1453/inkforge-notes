@@ -5,7 +5,7 @@ description: Structured peer PR & internal audit protocol for /swarm code-verifi
 
 # Peer PR Review & Code Audit (`inkforge-notes`)
 
-> **`/swarm` Rolleri & Model:** Bu beceri iki kritik rolde (model: [`.agents/model-policy.json`](../../model-policy.json) -> `default_swarm_model`) zorunlu olarak yüklenir:
+> **`/swarm` Rolleri & Model:** Bu beceri iki kritik rolde (model: [`.agents/model-policy.json`](../../model-policy.json) -> `skill_models["pr-review"]` / `role_models["code-verifier"]` / `role_models["pr-reviewer"]` -> **`gemini-4-neon-high`**) zorunlu olarak yüklenir:
 > 1. **`code-verifier`** — Her `T-001`..`T-042` `/swarm` görevinin 2. katmanında, PR açılmadan önce `impl-*` ajanlarının yazdığı tüm kodu salt-okunur denetlemek için ([`swarm-task-execution`](../swarm-task-execution/SKILL.md)).
 > 2. **`pr-reviewer`** — İmran (`@imran-1453`) veya Süleyman (`@Suleyman-k`) oturum başında açık GitHub PR'ını denetlerken: yerel test + `gh pr checks --watch` doğrular, yapılandırılmış inceleme özetini raporlar ve **insan (geliştirici) açık onayı olmadan ASLA otomatik merge yapmaz** ([`swarm-handoff-sync`](../swarm-handoff-sync/SKILL.md) Bölüm B).
 

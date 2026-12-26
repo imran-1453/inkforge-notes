@@ -5,7 +5,7 @@ description: Evidence-driven 4-phase root-cause debugging for /swarm impl-* and 
 
 # Systematic Debugging (`inkforge-notes`)
 
-> **`/swarm` Rolü & Model:** Herhangi bir test başarısızlığında, sayısal sapmada, `i_overlay` köşe bozulmasında veya FFI/CRDT hatasında **`impl-*` uygulama ajanları** (ve kök neden teşhisinde **`code-verifier`**) bu beceriyi [`.agents/model-policy.json`](../../model-policy.json) (`default_swarm_model`) üzerinde zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md).
+> **`/swarm` Rolü & Model:** Herhangi bir test başarısızlığında, sayısal sapmada, `i_overlay` köşe bozulmasında veya FFI/CRDT hatasında **`debug-*` / `impl-*` uygulama ajanları** (ve kök neden teşhisinde **`code-verifier`**) bu beceriyi [`.agents/model-policy.json`](../../model-policy.json) (`skill_models["systematic-debugging"]` -> **`gemini-4-neon-high`**) üzerinde zorunlu olarak yükler. Üst akış: [`swarm-task-execution`](../swarm-task-execution/SKILL.md).
 >
 > **Demir Kural:** Kök neden somut kanıtla kanıtlanmadan **tek satır düzeltme kodu yazma**. Tahminle yama yapmak zaman ve kota yakar, üstelik `ink-math` / `i_overlay` / `ink-crdt` içinde sessiz regresyon üretir.
 

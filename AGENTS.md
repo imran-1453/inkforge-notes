@@ -9,7 +9,7 @@
 
 - **Proje:** `inkforge-notes` — iPadOS 17.0+ (iPadOS 18+/26+/27+ aşamalı zenginleştirme), Android-hazır, ultra düşük gecikmeli (`<= 8.33 ms`) temiz-oda dijital not alma uygulaması.
 - **Mimari:** **Saf Rust Çekirdek (`crates/*`, ~%75–80 kod)** + **İnce Swift 6 / Metal 3 / SwiftUI iPadOS Kabuğu (`apple/*`, ~%20–25 kod, XcodeGen `apple/project.yml`)**.
-- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran-1453`**, **Dev B: Süleyman / `@Suleyman-k`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm`, varsayılan model [`.agents/model-policy.json`](.agents/model-policy.json) üzerinden okunur) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions (`macos-15`) veya ortak Mac mini üzerinden yürütülür.
+- **Ekip Modeli:** 2 geliştirici (**Dev A: İmran / `@imran-1453`**, **Dev B: Süleyman / `@Suleyman-k`**), ikisi de **Windows PC** ve ayrı Antigravity (`/swarm`, 2-kademeli model politikası [`.agents/model-policy.json`](.agents/model-policy.json) üzerinden okunur: mimari/derin debug/denetim `gemini-4-neon-high`, günlük kodlama/paralel alt ajanlar `gemini-helium-high`) oturumlarıyla paralel çalışır; iOS derlemeleri GitHub Actions (`macos-15`) veya ortak Mac mini üzerinden yürütülür.
 - **Tek Doğruluk Kaynakları (Source of Truth):**
   - Mimari: [`docs/00_MASTER_ARCHITECTURE.md`](docs/00_MASTER_ARCHITECTURE.md)
   - Teknik Sözleşmeler: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
@@ -80,12 +80,15 @@ Bir görevi (`T-XXX`) tamamlayan **her PR** aynı commit/PR içinde şu iki gün
 
 ## 5. Zorunlu `/swarm` Çalışma Modeli ve Beceri Yönlendirme Tablosu
 
-### Tek Doğruluk Kaynaklı Model ve 3 Katmanlı `/swarm` Politikası
-- **Tek Model Politikası Kaynağı:** Varsayılan `/swarm` alt ajan modeli [`.agents/model-policy.json`](.agents/model-policy.json) dosyasındaki **`default_swarm_model`** alanından okunur (güncel değer: `gemini-4-neon-high`; kota durumunda `fallback_on_quota`). Tüm `enforced_roles` (`impl-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) bu politikaya uyar.
+### Tek Doğruluk Kaynaklı 2-Kademeli Model ve 3 Katmanlı `/swarm` Politikası
+- **Tek Model Politikası Kaynağı:** `/swarm` alt ajan modelleri [`.agents/model-policy.json`](.agents/model-policy.json) dosyasından rol ve görev kademesine göre okunur (kota durumunda `fallback_on_quota`):
+  - **`gemini-4-neon-high` (`deep_architecture_model`):** Karmaşık yazılım mimarisi, ortak sözleşme/ABI (`docs/CONTRACTS.md`, `unsafe extern "C"`), Metal 3 shader/senkron, kripto, CRDT, derin hata ayıklama (`debug-*`, `systematic-debugging`) ve derin denetim (`code-verifier`, `pr-reviewer`).
+  - **`gemini-helium-high` (`default_swarm_model`):** Yüksek hacimli günlük kodlama, paralel uygulama alt ajanları (`impl-*`), UI/köprü/test/script işleri ve otomatik kapanış (`handoff-releaser`) — yarı maliyet, ~2× hız.
+  - **Eskalasyon:** `gemini-helium-high` üzerindeki bir alt ajan derin kök neden hatasıyla (`systematic-debugging`, 2 başarısız düzeltme, `NaN`/UB/race) karşılaşırsa `gemini-4-neon-high`'a yükseltilir.
 - **3 Katmanlı Görev Mimarisi:** Her görev şu akışla yürütülür ([`swarm-task-execution/SKILL.md`](.agents/skills/swarm-task-execution/SKILL.md)):
-  1. **2–3 Uygulama Ajanı (`impl-*`):** Sıfır dosya çakışmalı iş bölümüyle TDD kodu + test yazar.
-  2. **1 Salt-Okunur `code-verifier` Ajanı:** Tüm değişen dosyaları `docs/CONTRACTS.md` ve `docs/specs/*.md` karşısında denetler, `cargo fmt` / `clippy -D warnings` / `cargo test` koşar, **0 kusur** olana dek `impl-*` ajanlarından düzeltme ister.
-  3. **1 Otomatik `handoff-releaser` Ajanı:** `code-verifier` `[approved]` dediğinde final testleri koşar, `docs/TASKBOARD.md` (`T-XXX` -> `Done`) + `docs/handoff/T-XXX.md` günceller, açık dosya listesiyle commit+push yapar ve `gh pr create` ile PR açar.
+  1. **2–3 Uygulama Ajanı (`impl-*` / `impl-arch-*`):** Sıfır dosya çakışmalı iş bölümüyle TDD kodu + test yazar (paralel günlük işler `gemini-helium-high`, kritik mimari çekirdek `gemini-4-neon-high`).
+  2. **1 Salt-Okunur `code-verifier` Ajanı (`gemini-4-neon-high`):** Tüm değişen dosyaları `docs/CONTRACTS.md` ve `docs/specs/*.md` karşısında denetler, `cargo fmt` / `clippy -D warnings` / `cargo test` koşar, **0 kusur** olana dek `impl-*` ajanlarından düzeltme ister.
+  3. **1 Otomatik `handoff-releaser` Ajanı (`gemini-helium-high`):** `code-verifier` `[approved]` dediğinde final testleri koşar, `docs/TASKBOARD.md` (`T-XXX` -> `Done`) + `docs/handoff/T-XXX.md` günceller, açık dosya listesiyle commit+push yapar ve `gh pr create` ile PR açar.
 
 ### Antigravity Slash Komutları
 | Komut | Ne Zaman Kullan? |

@@ -11,7 +11,7 @@ description: "End-to-end automated task release (handoff-releaser: final tests, 
 
 ## Bölüm A — Görev Sonu Otomatik Yayın (`handoff-releaser` Ajanı)
 
-- **Yükleyen Rol:** `handoff-releaser` (model: [`.agents/model-policy.json`](../../model-policy.json) -> `default_swarm_model`)
+- **Yükleyen Rol:** `handoff-releaser` (model: [`.agents/model-policy.json`](../../model-policy.json) -> `role_models["handoff-releaser"]` -> `gemini-helium-high`)
 - **Ön Koşul:** `code-verifier` ajanından **`[approved]`** mesajı alınmış olmalıdır. `code-verifier` onayı olmadan bu akış **ASLA** çalıştırılmaz!
 - **Ek Zorunlu Beceri:** [`.agents/skills/verification-before-completion/SKILL.md`](../verification-before-completion/SKILL.md)
 
@@ -103,7 +103,7 @@ Paylaşımlı `docs/HANDOFF_LOG.md` yerine göreve özel yeni **`docs/handoff/T-
 
 2. **Takım Arkadaşının Açık PR'ı Varsa İnceleme (`pr-reviewer` — İnsan Onay Kapısı!):**
    - `gh pr list --state open` çıktısında karşı geliştiricinin (`feat/*`, `fix/*`, `contract/*`) açık PR'ı görünüyorsa:
-   - [`.agents/model-policy.json`](../../model-policy.json) (`default_swarm_model`) ile **`pr-reviewer`** ajanı başlat ve [`.agents/skills/pr-review/SKILL.md`](../pr-review/SKILL.md) becerisini yüklet.
+   - [`.agents/model-policy.json`](../../model-policy.json) (`role_models["pr-reviewer"]` -> `gemini-4-neon-high`) ile **`pr-reviewer`** ajanı başlat ve [`.agents/skills/pr-review/SKILL.md`](../pr-review/SKILL.md) becerisini yüklet.
    - `pr-reviewer` şu kontrolleri yürütür:
      - `gh pr diff <PR_NO>` ve değişen dosyaları `docs/CONTRACTS.md`, `.agents/rules/architecture.md` ve `.agents/rules/ownership.md` karşısında denetler.
      - PR dalını yerel olarak kontrol edip (`gh pr checkout <PR_NO>`) taze `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test --release -p ink-ffi` koşar.

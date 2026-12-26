@@ -5,15 +5,17 @@ description: Mandatory /swarm 3-tier execution blueprint for every inkforge-note
 
 # Swarm Task Execution (`inkforge-notes`)
 
-> **Demir Kural:** `inkforge-notes` deposundaki her `T-001`..`T-042` görevi **`/swarm`** altında, tüm alt ajanlar [`.agents/model-policy.json`](../../model-policy.json) içindeki **`default_swarm_model`** değerine sabitlenmiş olarak, aşağıda tanımlanan **3 katmanlı zorunlu iş akışıyla** yürütülür.
+> **Demir Kural:** `inkforge-notes` deposundaki her `T-001`..`T-042` görevi **`/swarm`** altında, tüm alt ajanlar [`.agents/model-policy.json`](../../model-policy.json) içindeki **2-kademeli rol/görev model politikasına** (`role_models`, `skill_models`, `task_tiers`) göre sabitlenmiş olarak, aşağıda tanımlanan **3 katmanlı zorunlu iş akışıyla** yürütülür.
 
 ---
 
-## 1. Tek Kaynaklı Model Politikası (`.agents/model-policy.json`)
+## 1. Tek Kaynaklı 2-Kademeli Model Politikası (`.agents/model-policy.json`)
 
-- Koordinatör (`coordinator`), [`.agents/model-policy.json`](../../model-policy.json) dosyasını okuyarak `default_swarm_model` değerini alır (varsayılan: `gemini-4-neon-high`; kota/kapasite durumunda `fallback_on_quota`).
-- `enforced_roles` kapsamındaki **her bir alt ajan** (`impl-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) bu modele sabitlenir.
-- Daha düşük akıl yürütme katmanına sahip veya belirsiz modellerle mimari sözleşme (`docs/CONTRACTS.md`), sıcak yol matematiği (`ink-math`/`ink-brushes`/`ink-eraser`), FFI (`ink-ffi`) ya da CRDT/depolama kodu yazmak **yasaktır**.
+- Koordinatör (`coordinator`), [`.agents/model-policy.json`](../../model-policy.json) dosyasını okuyarak her rolü uygun modele sabitler (kota/kapasite durumunda `fallback_on_quota`):
+  - **`gemini-4-neon-high` (`deep_architecture_model`):** Karmaşık yazılım mimarisi (`impl-arch-*`), ortak sözleşmeler (`docs/CONTRACTS.md`), C-ABI/`unsafe`/`ink-ffi`, Metal 3 shader/senkron, kripto, CRDT, derin hata ayıklama (`debug-*`, `systematic-debugging`) ve derin denetim (`code-verifier`, `pr-reviewer`).
+  - **`gemini-helium-high` (`default_swarm_model`):** Yüksek hacimli günlük kodlama, paralel uygulama alt ajanları (`impl-*`), UI/köprü/test/script işleri ve otomatik kapanış (`handoff-releaser`) — yarı maliyet, ~2× hız.
+- `enforced_roles` kapsamındaki (`impl-*`, `impl-arch-*`, `debug-*`, `code-verifier`, `handoff-releaser`, `pr-reviewer`) her alt ajan bu politikaya uyar; `escalation_policy` tetiklendiğinde (2 başarısız düzeltme, `systematic-debugging`, `NaN`/UB/race, `unsafe`/sözleşme dokunuşu) ilgili alt ajan `gemini-4-neon-high`'a yükseltilir.
+- Mimari sözleşme (`docs/CONTRACTS.md`), sıcak yol/FFI (`unsafe extern "C"`) veya CRDT/kripto çekirdeğini düşük kademeli veya belirsiz bir modelle yazmak/onaylamak **yasaktır**.
 
 ---
 
@@ -34,8 +36,8 @@ flowchart LR
     REL -->|"@coordinator [done] + PR URL"| COORD
 ```
 
-### Katman 1 — 2–3 Uzman Uygulama Ajanı (`impl-*`)
-- **Model:** `.agents/model-policy.json` -> `default_swarm_model`
+### Katman 1 — 2–3 Uzman Uygulama Ajanı (`impl-*` / `impl-arch-*`)
+- **Model:** Paralel günlük kodlama / test / UI -> `.agents/model-policy.json` -> `role_models["impl-*"]` (`gemini-helium-high`); kritik mimari, `unsafe`/C-ABI, shader, kripto, CRDT çekirdeği veya derin debug -> `role_models["impl-arch-*"]` / `role_models["debug-*"]` (`gemini-4-neon-high`)
 - **Zorunlu Beceriler:**
   - [`.agents/skills/test-driven-development/SKILL.md`](../test-driven-development/SKILL.md) (her zaman)
   - [`.agents/skills/systematic-debugging/SKILL.md`](../systematic-debugging/SKILL.md) (herhangi bir test/lint/sayısal hata oluştuğunda)
@@ -47,7 +49,7 @@ flowchart LR
   - Kendi modülünü TDD ile bitirip hedefli testlerini yeşil gören her `impl-*` ajanı yalnızca `@code-verifier [ready] <değişen dosyalar + test özeti>` mesajı atar (koordinatörü ara adımlarda etiketlemez).
 
 ### Katman 2 — 1 Adanmış `code-verifier` Ajanı (Salt-Okunur Kalite Denetçisi)
-- **Model:** `.agents/model-policy.json` -> `default_swarm_model`
+- **Model:** `.agents/model-policy.json` -> `role_models["code-verifier"]` (`gemini-4-neon-high`)
 - **Zorunlu Beceriler:**
   - [`.agents/skills/verification-before-completion/SKILL.md`](../verification-before-completion/SKILL.md)
   - [`.agents/skills/pr-review/SKILL.md`](../pr-review/SKILL.md)
@@ -69,7 +71,7 @@ flowchart LR
   - **Onay Devri:** 0 kusur doğrulandığında yalnızca `@handoff-releaser [approved] <doğrulanan komutlar + test sayıları + özet>` mesajıyla 3. katmanı tetikler.
 
 ### Katman 3 — 1 Adanmış `handoff-releaser` Ajanı (Otomatik Kapanış & PR)
-- **Model:** `.agents/model-policy.json` -> `default_swarm_model`
+- **Model:** `.agents/model-policy.json` -> `role_models["handoff-releaser"]` (`gemini-helium-high`)
 - **Zorunlu Beceriler:**
   - [`.agents/skills/swarm-handoff-sync/SKILL.md`](../swarm-handoff-sync/SKILL.md)
   - [`.agents/skills/verification-before-completion/SKILL.md`](../verification-before-completion/SKILL.md)
