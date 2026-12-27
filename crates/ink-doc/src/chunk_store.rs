@@ -51,7 +51,7 @@ pub fn pdf_path(package_dir: &Path, hash: &str) -> Result<PathBuf, DocError> {
 }
 
 /// Compresses `raw_payload` with Zstd level 3 (with xxHash64 frame checksum) and stores it
-/// content-addressed at `chunks/<sha256>.zst`, skipping disk writes if already present.
+/// content-addressed at `chunks/<sha256>.zst`, skipping the write if it is already there intact.
 pub fn put_chunk(package_dir: &Path, raw_payload: &[u8]) -> Result<Sha256Hex, DocError> {
     if raw_payload.len() > MAX_DECOMPRESSED_CHUNK_BYTES {
         return Err(DocError::Io(io::Error::new(
@@ -68,8 +68,8 @@ pub fn put_chunk(package_dir: &Path, raw_payload: &[u8]) -> Result<Sha256Hex, Do
 /// `sha256_hex(raw_payload) == expected_hash`, compresses with Zstd level 3
 /// (`include_checksum(true)`), and writes atomically to `chunks/<expected_hash>.zst`.
 ///
-/// If `chunks/<expected_hash>.zst` already exists on disk, deduplicates immediately without
-/// rewriting the existing file.
+/// An existing file with that name is kept only if it reads back as `raw_payload`; a damaged one
+/// is replaced. Returns once the chunk has been read back from disk.
 pub fn put_chunk_checked(
     package_dir: &Path,
     expected_hash: &str,
@@ -96,13 +96,13 @@ pub fn put_chunk_checked(
     let target = package_dir
         .join("chunks")
         .join(format!("{expected_hash}.zst"));
-    if target.exists() {
+    if target.exists() && read_chunk(package_dir, expected_hash).is_ok() {
         return Ok(());
     }
 
     let compressed = compress_zstd(raw_payload)?;
     atomic_io::write_atomic(&target, &compressed)?;
-    Ok(())
+    read_chunk(package_dir, expected_hash).map(drop)
 }
 
 /// Reads and decompresses `chunks/<hash>.zst`, enforcing the 64 MiB cap and verifying
@@ -270,6 +270,19 @@ mod tests {
 
         let err = read_chunk(dir.path(), &hash).expect_err("tampered chunk must fail");
         assert!(matches!(err, DocError::ChunkChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn put_chunk_replaces_a_damaged_file_with_the_same_name() {
+        let dir = TempDir::new().expect("tempdir");
+        let hash = put_chunk(dir.path(), b"good bytes").expect("put");
+        let path = chunk_path(dir.path(), &hash).expect("path");
+        let good = fs::read(&path).expect("read");
+        for damaged in [&good[..good.len() / 2], b"", b"something else"] {
+            fs::write(&path, damaged).expect("damage");
+            assert_eq!(put_chunk(dir.path(), b"good bytes").expect("repair"), hash);
+            assert_eq!(read_chunk(dir.path(), &hash).expect("read"), b"good bytes");
+        }
     }
 
     #[test]

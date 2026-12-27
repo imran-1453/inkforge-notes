@@ -493,8 +493,6 @@ fn write_generation_and_swap_manifest(
     // Step 2: Immutable content-addressed chunks first.
     for (expected_hash, raw_payload) in new_chunks {
         chunk_store::put_chunk_checked(package_dir, expected_hash, raw_payload)?;
-        // The validated raw bytes must actually be readable at their content address.
-        chunk_store::read_chunk(package_dir, expected_hash)?;
     }
     if options.crash_at == Some(SaveCrashPoint::AfterChunks) {
         return Err(DocError::Io(io::Error::other(

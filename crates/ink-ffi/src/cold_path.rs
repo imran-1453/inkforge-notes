@@ -2024,6 +2024,100 @@ mod tests {
         eprintln!("5000 strokes median {:?}, samples {times:?}", times[2]);
     }
 
+    fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {
+        let page = LnotePackager::load_page(pkg, pid).unwrap();
+        chunk_store::chunk_path(pkg, page.layers[0].stroke_chunk.as_ref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn guard_saving_again_repairs_a_damaged_chunk() {
+        let dir = TestDir::new("repair");
+        let (s, id, pid, a) = pending_note(&dir);
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        s.save_document_atomic(id.clone()).unwrap();
+        let chunk_a = first_chunk(&pkg, &pid);
+
+        let mut b = a.clone();
+        b.stroke_id_lo = 99;
+        s.write_page_strokes(id.clone(), pid.clone(), vec![b])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+
+        // A write that was cut short leaves a file with the right name and half the bytes.
+        let bytes = fs::read(&chunk_a).unwrap();
+        fs::write(&chunk_a, &bytes[..bytes.len() / 2]).unwrap();
+        s.write_page_strokes(id.clone(), pid.clone(), vec![a.clone()])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(first_chunk(&pkg, &pid), chunk_a);
+        assert_eq!(s.pending_page_count(&id), 0);
+        let back = s.read_page_strokes(id, pid).unwrap();
+        assert_eq!(back[0].stroke_id_lo, a.stroke_id_lo);
+    }
+
+    #[test]
+    fn guard_unreadable_chunk_keeps_pending_ink() {
+        let dir = TestDir::new("unreadable");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        let (_, chunks) = {
+            let doc = s.get_open_doc_lock(&id).unwrap();
+            let state = doc.lock().unwrap();
+            build_dirty_pages_and_chunks(&state, 0).unwrap()
+        };
+        // Nothing can be written over a directory, so the chunk can never be read back.
+        let target = chunk_store::chunk_path(&pkg, &chunks[0].0).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        assert_eq!(s.pending_page_count(&id), 1);
+        assert_eq!(
+            s.read_page_strokes(id.clone(), pid.clone()).unwrap(),
+            vec![stroke]
+        );
+        fs::remove_dir(&target).unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(s.pending_page_count(&id), 0);
+        assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    /// Timing probe: `cargo test --release -p ink-ffi -- --ignored --nocapture edit_one_stroke`.
+    #[test]
+    #[ignore = "timing probe, run in release"]
+    fn guard_edit_one_stroke_on_a_full_page_speed() {
+        let dir = TestDir::new("edit_speed");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        let points: Vec<_> = (0..100)
+            .map(|i| StrokePointRecord {
+                x: 10.0 + (i as f32) * 1.37,
+                y: 20.0 + ((i * i) % 97) as f32,
+                dt_micros: i * 4_167,
+                ..stroke.points[0].clone()
+            })
+            .collect();
+        let mut page: Vec<_> = (0..5000)
+            .map(|i| PageStrokeRecord {
+                stroke_id_lo: i,
+                points: points.clone(),
+                ..stroke.clone()
+            })
+            .collect();
+        s.write_page_strokes(id.clone(), pid.clone(), page.clone())
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        let mut times = Vec::new();
+        for i in 0..15 {
+            page[2500].points[50].x = 100.0 + i as f32;
+            let input = page.clone();
+            let start = std::time::Instant::now();
+            s.write_page_strokes(id.clone(), pid.clone(), input)
+                .unwrap();
+            s.save_document_atomic(id.clone()).unwrap();
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("edit 1 of 5000x100: median {:?}, {times:?}", times[7]);
+    }
+
     #[test]
     fn session_releases_pending_memory_after_save_and_continues() {
         let dir = TestDir::new("pending_release");
