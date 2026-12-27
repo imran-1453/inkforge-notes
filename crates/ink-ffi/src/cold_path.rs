@@ -3,10 +3,30 @@
 //! Owned by Dev B (Süleyman). See `docs/CONTRACTS.md` §4 & §8.6 and `docs/specs/05..08`.
 //! Never invoke functions in this module from the 240 Hz drawing/render thread.
 
-use std::sync::{Arc, Mutex};
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::hash::BuildHasher;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use ink_contracts::InkCoreError;
-use ink_storage::{StorageEngine, StorageError};
+use ink_brushes::{BrushDescriptor, BrushKind as EngineBrushKind};
+use ink_contracts::{
+    decode_brush_blob, encode_brush_blob, stroke_id_from_u64_pair, stroke_id_to_u64_pair,
+    BrushConfigC, HlcTimestamp, InkCoreError, StrokePoint, BRUSH_BLOB_V1_LEN,
+};
+use ink_doc::{
+    chunk_store, decode_strokes_inkb, encode_strokes_inkb, BaseNoteMeta, BrushKind as DocBrushKind,
+    CodecError, DocError, DocumentKind, LayerRecord, LnotePackager, PageRecord, StrokeRecord,
+    BRUSH_FLAGS_RESERVED_MASK, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+};
+use ink_storage::{
+    DocumentRow, FolderRow, LexoRank, MetaDatabase, NewDocument, NewFolder, PageRow, SortBy,
+    StorageEngine, StorageError, ISO_A4_PT, LEXO_INITIAL,
+};
+
+const MAX_ABS_COORD_PT: f32 = 1_000_000.0;
+const MAX_WIDTH_PT: f32 = 512.0;
 
 /// Cold-path error contract exported to `Swift` / `Kotlin` via `UniFFI`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -87,6 +107,1231 @@ impl From<StorageError> for ColdCoreError {
     fn from(value: StorageError) -> Self {
         Self::from(InkCoreError::from(value))
     }
+}
+
+impl From<DocError> for ColdCoreError {
+    fn from(value: DocError) -> Self {
+        Self::from(InkCoreError::from(value))
+    }
+}
+
+impl From<CodecError> for ColdCoreError {
+    fn from(value: CodecError) -> Self {
+        Self::from(InkCoreError::from(value))
+    }
+}
+
+/// Workspace document metadata exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentMetaRecord {
+    pub doc_id: String,
+    pub title: String,
+    pub folder_id: Option<String>,
+    pub order_key: String,
+    pub page_count: u32,
+    pub stroke_count: u64,
+    pub is_vault_encrypted: bool,
+    pub is_favorite: bool,
+    pub trashed_at_ms: Option<i64>,
+    pub created_unix_ms: i64,
+    pub updated_unix_ms: i64,
+}
+
+/// Workspace folder metadata exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderMetaRecord {
+    pub folder_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub order_key: String,
+    pub color_hex: String,
+    pub icon_name: String,
+    pub trashed_at_ms: Option<i64>,
+}
+
+/// Persisted stroke point exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StrokePointRecord {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub force: f32,
+    pub tilt_packed: u32,
+    pub dt_micros: u32,
+}
+
+/// Persisted page stroke exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PageStrokeRecord {
+    pub stroke_id_lo: u64,
+    pub stroke_id_hi: u64,
+    pub layer_id: u32,
+    pub brush_blob: Vec<u8>,
+    pub created_at_ms: i64,
+    pub shape_flags: u8,
+    pub points: Vec<StrokePointRecord>,
+}
+
+/// Content-addressed PDF page pointer exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PdfPagePointer {
+    pub pdf_hash: String,
+    pub page_index: u32,
+}
+
+/// Page metadata exported via `UniFFI` (`CONTRACTS.md` §4.1).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PageMetaRecord {
+    pub page_id: String,
+    pub doc_id: String,
+    pub order_key: String,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub rotation_deg: u16,
+    pub template_spec_json: String,
+    pub pdf_pointer: Option<PdfPagePointer>,
+    pub drawing_revision: u64,
+    pub ocr_dirty: bool,
+}
+
+/// Workspace metadata store backed by `<workspace_dir>/meta.sqlite` (`CONTRACTS.md` §4.2–§4.3).
+#[derive(Debug, uniffi::Object)]
+pub struct WorkspaceStore {
+    engine: Mutex<StorageEngine>,
+}
+
+#[uniffi::export]
+#[allow(clippy::needless_pass_by_value)]
+impl WorkspaceStore {
+    /// Opens or initializes `<workspace_dir>/meta.sqlite`.
+    #[uniffi::constructor]
+    pub fn open(workspace_dir: String) -> Result<Arc<Self>, ColdCoreError> {
+        let (_dir, engine) = open_workspace_db(&workspace_dir)?;
+        Ok(Arc::new(Self {
+            engine: Mutex::new(engine),
+        }))
+    }
+
+    pub fn list_folders(
+        &self,
+        include_trashed: bool,
+    ) -> Result<Vec<FolderMetaRecord>, ColdCoreError> {
+        let guard = lock_or_err(&self.engine)?;
+        let mut queue = VecDeque::from([None::<String>]);
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(parent) = queue.pop_front() {
+            for row in guard.list_folders(parent.as_deref(), include_trashed)? {
+                if seen.insert(row.id.clone()) {
+                    queue.push_back(Some(row.id.clone()));
+                    out.push(folder_row_to_meta(row));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_documents(
+        &self,
+        include_trashed: bool,
+    ) -> Result<Vec<DocumentMetaRecord>, ColdCoreError> {
+        let guard = lock_or_err(&self.engine)?;
+        let mut rows = guard.list_documents(None, SortBy::CustomOrderKey, false, false, None)?;
+        if include_trashed {
+            rows.extend(guard.list_trashed_documents()?);
+        }
+        let mut seen = HashSet::with_capacity(rows.len());
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if seen.insert(row.id.clone()) {
+                let strokes = sum_storage_stroke_count(&guard, &row.id)?;
+                let pages = u32::try_from(row.page_count).unwrap_or(0);
+                out.push(make_doc_meta(row, pages, strokes));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn create_folder(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+        color_hex: String,
+    ) -> Result<FolderMetaRecord, ColdCoreError> {
+        if name.trim().is_empty() {
+            return Err(invalid_arg("folder name must not be empty"));
+        }
+        let mut guard = lock_or_err(&self.engine)?;
+        if let Some(ref pid) = parent_id {
+            if guard.get_folder(pid)?.is_none() {
+                return Err(invalid_arg(format!("parent folder not found: '{pid}'")));
+            }
+        }
+        let mut new_folder = NewFolder::new(generate_ulid(), parent_id, name);
+        new_folder.color_hex = color_hex;
+        Ok(folder_row_to_meta(guard.create_folder(&new_folder)?))
+    }
+
+    pub fn soft_delete_folder(&self, folder_id: String) -> Result<(), ColdCoreError> {
+        lock_or_err(&self.engine)?.soft_delete_folder(&folder_id, MetaDatabase::now_unix_ms())?;
+        Ok(())
+    }
+
+    pub fn restore_folder(&self, folder_id: String) -> Result<(), ColdCoreError> {
+        lock_or_err(&self.engine)?.restore_folder(&folder_id, MetaDatabase::now_unix_ms())?;
+        Ok(())
+    }
+
+    pub fn reorder_folder(
+        &self,
+        folder_id: String,
+        prev_order_key: Option<String>,
+        next_order_key: Option<String>,
+    ) -> Result<String, ColdCoreError> {
+        Ok(lock_or_err(&self.engine)?.reorder_folder(
+            &folder_id,
+            prev_order_key.as_deref(),
+            next_order_key.as_deref(),
+        )?)
+    }
+
+    pub fn update_title(&self, doc_id: String, new_title: String) -> Result<(), ColdCoreError> {
+        if new_title.trim().is_empty() {
+            return Err(invalid_arg("document title must not be empty"));
+        }
+        lock_or_err(&self.engine)?.update_title(&doc_id, &new_title)?;
+        Ok(())
+    }
+
+    pub fn move_documents_batch(
+        &self,
+        doc_ids: Vec<String>,
+        target_folder_id: Option<String>,
+    ) -> Result<u64, ColdCoreError> {
+        let moved = lock_or_err(&self.engine)?
+            .move_documents_batch(&doc_ids, target_folder_id.as_deref())?;
+        Ok(moved as u64)
+    }
+
+    pub fn reorder_document(
+        &self,
+        doc_id: String,
+        prev_order_key: Option<String>,
+        next_order_key: Option<String>,
+    ) -> Result<String, ColdCoreError> {
+        Ok(lock_or_err(&self.engine)?.reorder_document(
+            &doc_id,
+            prev_order_key.as_deref(),
+            next_order_key.as_deref(),
+        )?)
+    }
+
+    pub fn set_favorite(&self, doc_id: String, is_favorite: bool) -> Result<(), ColdCoreError> {
+        lock_or_err(&self.engine)?.set_favorite(&doc_id, is_favorite)?;
+        Ok(())
+    }
+
+    pub fn soft_delete_document(&self, doc_id: String) -> Result<(), ColdCoreError> {
+        lock_or_err(&self.engine)?.soft_delete_document(&doc_id, MetaDatabase::now_unix_ms())?;
+        Ok(())
+    }
+
+    pub fn restore_document(&self, doc_id: String) -> Result<(), ColdCoreError> {
+        lock_or_err(&self.engine)?.restore_document(&doc_id, MetaDatabase::now_unix_ms())?;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct OpenDocumentState {
+    package_dir: PathBuf,
+    active_generation: u64,
+    basenote: BaseNoteMeta,
+    pages: HashMap<String, PageRecord>,
+    pending_strokes: HashMap<String, Vec<PageStrokeRecord>>,
+    needs_storage_reconcile: bool,
+}
+
+/// Document persistence session backed by `.lnote` packages and `<workspace_dir>/meta.sqlite`
+/// (`CONTRACTS.md` §4.2–§4.3).
+#[derive(Debug, uniffi::Object)]
+pub struct DocumentSession {
+    workspace_dir: PathBuf,
+    recovery_dir: PathBuf,
+    storage: Mutex<StorageEngine>,
+    sessions: Mutex<HashMap<String, Arc<Mutex<OpenDocumentState>>>>,
+}
+
+#[uniffi::export]
+#[allow(clippy::needless_pass_by_value)]
+impl DocumentSession {
+    /// Opens a `DocumentSession` sharing `<workspace_dir>/meta.sqlite` and `.recovery/`.
+    #[uniffi::constructor]
+    pub fn open(workspace_dir: String) -> Result<Arc<Self>, ColdCoreError> {
+        let (dir, engine) = open_workspace_db(&workspace_dir)?;
+        let recovery_dir = dir.join(".recovery");
+        Ok(Arc::new(Self {
+            workspace_dir: dir,
+            recovery_dir,
+            storage: Mutex::new(engine),
+            sessions: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    pub fn create_document(
+        &self,
+        title: String,
+        folder_id: Option<String>,
+    ) -> Result<DocumentMetaRecord, ColdCoreError> {
+        if title.trim().is_empty() {
+            return Err(invalid_arg("document title must not be empty"));
+        }
+        let (doc_id, rel_path, pkg_dir) = {
+            let guard = lock_or_err(&self.storage)?;
+            if let Some(ref fid) = folder_id {
+                if guard.get_folder(fid)?.is_none() {
+                    return Err(invalid_arg(format!("folder not found: '{fid}'")));
+                }
+            }
+            reserve_unique_package_path(&self.workspace_dir, &guard)?
+        };
+
+        let page_id = generate_ulid();
+        let now_ms = MetaDatabase::now_unix_ms();
+        let (first_page, mut basenote) =
+            make_initial_page_and_base(&doc_id, &page_id, &title, folder_id.clone(), now_ms);
+        let manifest = LnotePackager::create_empty(&pkg_dir, &basenote, &first_page)?;
+
+        let persist_res: Result<DocumentRow, ColdCoreError> = (|| {
+            let mut guard = lock_or_err(&self.storage)?;
+            let _ =
+                guard.create_document(&NewDocument::new(&doc_id, folder_id, &title, &rel_path))?;
+            guard.upsert_page(&page_to_storage_row(
+                &doc_id,
+                &first_page,
+                LEXO_INITIAL.to_owned(),
+                now_ms,
+            ))?;
+            guard
+                .get_document(&doc_id)?
+                .ok_or_else(|| invalid_arg(format!("document not found after create: '{doc_id}'")))
+        })();
+        let doc_row = match persist_res {
+            Ok(row) => row,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&pkg_dir);
+                return Err(err);
+            }
+        };
+
+        basenote.order_key.clone_from(&doc_row.order_key);
+        let state = OpenDocumentState {
+            package_dir: pkg_dir,
+            active_generation: manifest.active_generation.unwrap_or(1),
+            basenote,
+            pages: HashMap::from([(page_id, first_page)]),
+            pending_strokes: HashMap::new(),
+            needs_storage_reconcile: false,
+        };
+        lock_or_err(&self.sessions)?.insert(doc_id, Arc::new(Mutex::new(state)));
+        let page_count = u32::try_from(doc_row.page_count).unwrap_or(1);
+        Ok(make_doc_meta(doc_row, page_count, 0))
+    }
+
+    pub fn open_document(&self, doc_id: String) -> Result<DocumentMetaRecord, ColdCoreError> {
+        if doc_id.trim().is_empty() {
+            return Err(invalid_arg("doc_id must not be empty"));
+        }
+        let (doc_row, stroke_count) = {
+            let guard = lock_or_err(&self.storage)?;
+            let row = guard
+                .get_document(&doc_id)?
+                .ok_or_else(|| invalid_arg(format!("document not found: '{doc_id}'")))?;
+            (row, sum_storage_stroke_count(&guard, &doc_id)?)
+        };
+
+        let pkg_dir = resolve_package_dir(&self.workspace_dir, &doc_row.package_rel_path)?;
+        let manifest = LnotePackager::open_manifest(&pkg_dir)?;
+        let basenote = LnotePackager::open_basenote(&pkg_dir)?;
+        if manifest.document_id != doc_id || basenote.document_id != doc_id {
+            return Err(corrupt_pkg(format!("document id mismatch for '{doc_id}'")));
+        }
+        let pages = load_and_validate_pages(&pkg_dir, &basenote)?;
+        let active_generation = manifest.active_generation.unwrap_or(0);
+        let page_count = u32::try_from(basenote.page_order.len()).unwrap_or(0);
+        let new_state = OpenDocumentState {
+            package_dir: pkg_dir,
+            active_generation,
+            basenote,
+            pages,
+            pending_strokes: HashMap::new(),
+            needs_storage_reconcile: false,
+        };
+        let mut sessions = lock_or_err(&self.sessions)?;
+        if let Some(existing) = sessions.get(&doc_id).cloned() {
+            drop(sessions);
+            *lock_or_err(&existing)? = new_state;
+        } else {
+            sessions.insert(doc_id, Arc::new(Mutex::new(new_state)));
+        }
+        Ok(make_doc_meta(doc_row, page_count, stroke_count))
+    }
+
+    pub fn list_pages(&self, doc_id: String) -> Result<Vec<PageMetaRecord>, ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let state = lock_or_err(&doc_lock)?;
+        let storage_pages: HashMap<String, PageRow> = lock_or_err(&self.storage)?
+            .list_pages(&doc_id)?
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let ranks = LexoRank::generate_balanced(state.basenote.page_order.len());
+        state
+            .basenote
+            .page_order
+            .iter()
+            .enumerate()
+            .map(|(idx, pid)| {
+                let page = state
+                    .pages
+                    .get(pid)
+                    .ok_or_else(|| corrupt_pkg(format!("missing page '{pid}'")))?;
+                let row = storage_pages.get(pid);
+                let order_key = row
+                    .map(|r| r.order_key.clone())
+                    .or_else(|| ranks.get(idx).map(|r| r.as_str().to_owned()))
+                    .unwrap_or_else(|| LEXO_INITIAL.to_owned());
+                Ok(PageMetaRecord {
+                    page_id: pid.clone(),
+                    doc_id: doc_id.clone(),
+                    order_key,
+                    width_pt: page.width_pt,
+                    height_pt: page.height_pt,
+                    rotation_deg: page.rotation_deg,
+                    template_spec_json: page_template_json(page, row, &state.basenote),
+                    pdf_pointer: page.pdf_pointer.as_ref().map(|p| PdfPagePointer {
+                        pdf_hash: p.pdf_hash.clone(),
+                        page_index: p.page_index,
+                    }),
+                    drawing_revision: state
+                        .basenote
+                        .page_generations
+                        .get(pid)
+                        .copied()
+                        .unwrap_or(state.active_generation),
+                    ocr_dirty: row.map_or(page.ocr_dirty, |r| r.ocr_dirty),
+                })
+            })
+            .collect()
+    }
+
+    pub fn read_page_strokes(
+        &self,
+        doc_id: String,
+        page_id: String,
+    ) -> Result<Vec<PageStrokeRecord>, ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let state = lock_or_err(&doc_lock)?;
+        if !state.basenote.page_order.iter().any(|id| id == &page_id) {
+            return Err(invalid_arg(format!("page '{page_id}' not in document")));
+        }
+        if let Some(pending) = state.pending_strokes.get(&page_id) {
+            return Ok(pending.clone());
+        }
+        read_page_strokes_from_disk(&state.package_dir, &page_id)
+    }
+
+    pub fn write_page_strokes(
+        &self,
+        doc_id: String,
+        page_id: String,
+        strokes: Vec<PageStrokeRecord>,
+    ) -> Result<(), ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let mut state = lock_or_err(&doc_lock)?;
+        if !state.basenote.page_order.iter().any(|id| id == &page_id) {
+            return Err(invalid_arg(format!("page '{page_id}' not in document")));
+        }
+        let page = state
+            .pages
+            .get(&page_id)
+            .ok_or_else(|| corrupt_pkg(format!("missing page '{page_id}'")))?;
+        validate_page_strokes_for_write(&strokes, &parse_page_layers(page)?)?;
+        state.pending_strokes.insert(page_id, strokes);
+        Ok(())
+    }
+
+    pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let mut state = lock_or_err(&doc_lock)?;
+        let disk_manifest = LnotePackager::open_manifest(&state.package_dir)?;
+        if disk_manifest.document_id != doc_id {
+            return Err(corrupt_pkg(format!("manifest id mismatch for '{doc_id}'")));
+        }
+        let disk_gen = disk_manifest.active_generation.unwrap_or(0);
+        if state.needs_storage_reconcile || disk_gen > state.active_generation {
+            self.reconcile_storage_from_disk(&doc_id, &mut state, disk_gen)?;
+        }
+
+        let doc_row = lock_or_err(&self.storage)?
+            .get_document(&doc_id)?
+            .ok_or_else(|| invalid_arg(format!("document not found: '{doc_id}'")))?;
+        let now_ms = MetaDatabase::now_unix_ms();
+        let mut updated_base = state.basenote.clone();
+        updated_base.title = doc_row.title;
+        updated_base.folder_id = doc_row.folder_id;
+        updated_base.order_key = doc_row.order_key;
+        updated_base.is_locked = doc_row.is_locked;
+        let now_u64 = u64::try_from(now_ms).unwrap_or(0);
+        if now_u64 > updated_base.updated_hlc.wall_ms {
+            updated_base.updated_hlc.wall_ms = now_u64;
+            updated_base.updated_hlc.logical = 0;
+        } else {
+            updated_base.updated_hlc.logical = updated_base.updated_hlc.logical.saturating_add(1);
+        }
+
+        let (dirty_pages, new_chunks) = build_dirty_pages_and_chunks(&state, now_ms)?;
+        let dirty_by_id: HashMap<&str, &PageRecord> =
+            dirty_pages.iter().map(|p| (p.id.as_str(), p)).collect();
+        let total_strokes = updated_base.page_order.iter().try_fold(0u64, |acc, pid| {
+            let p = dirty_by_id
+                .get(pid.as_str())
+                .copied()
+                .or_else(|| state.pages.get(pid))
+                .ok_or_else(|| corrupt_pkg(format!("missing page '{pid}'")))?;
+            Ok::<u64, ColdCoreError>(acc.saturating_add(u64::from(p.total_stroke_count())))
+        })?;
+        updated_base.stroke_count_before_saving = total_strokes;
+
+        let manifest = match LnotePackager::save_dirty_pages(
+            &state.package_dir,
+            &updated_base,
+            &dirty_pages,
+            &new_chunks,
+            &self.recovery_dir,
+        ) {
+            Ok(m) => m,
+            Err(err) => {
+                if matches!(err, DocError::PostSaveVerificationFailed { .. }) {
+                    state.needs_storage_reconcile = true;
+                }
+                return Err(err.into());
+            }
+        };
+
+        let saved_base = match self.verify_and_sync_after_swap(
+            &doc_id,
+            &state,
+            &dirty_by_id,
+            total_strokes,
+            now_ms,
+        ) {
+            Ok(b) => b,
+            Err(err) => {
+                state.needs_storage_reconcile = true;
+                return Err(err);
+            }
+        };
+
+        let new_gen = manifest
+            .active_generation
+            .unwrap_or_else(|| state.active_generation.saturating_add(1));
+        state.active_generation = new_gen;
+        state.basenote = saved_base;
+        for page in dirty_pages {
+            state.pages.insert(page.id.clone(), page);
+        }
+        state.pending_strokes.clear();
+        state.pending_strokes.shrink_to_fit();
+        state.needs_storage_reconcile = false;
+        Ok(new_gen)
+    }
+}
+
+impl DocumentSession {
+    fn get_open_doc_lock(
+        &self,
+        doc_id: &str,
+    ) -> Result<Arc<Mutex<OpenDocumentState>>, ColdCoreError> {
+        lock_or_err(&self.sessions)?
+            .get(doc_id)
+            .cloned()
+            .ok_or_else(|| invalid_arg(format!("document is not open: '{doc_id}'")))
+    }
+
+    fn verify_and_sync_after_swap(
+        &self,
+        doc_id: &str,
+        state: &OpenDocumentState,
+        dirty_by_id: &HashMap<&str, &PageRecord>,
+        total_strokes: u64,
+        now_ms: i64,
+    ) -> Result<BaseNoteMeta, ColdCoreError> {
+        let saved_base = LnotePackager::open_basenote(&state.package_dir)?;
+        if saved_base.stroke_count_before_saving != total_strokes {
+            return Err(ColdCoreError::IntegrityMismatch {
+                expected_strokes: total_strokes,
+                actual_strokes: saved_base.stroke_count_before_saving,
+            });
+        }
+        let guard = lock_or_err(&self.storage)?;
+        sync_storage_pages(
+            &guard,
+            doc_id,
+            &saved_base.page_order,
+            |pid| {
+                dirty_by_id
+                    .get(pid)
+                    .copied()
+                    .or_else(|| state.pages.get(pid))
+            },
+            |pid| dirty_by_id.contains_key(pid),
+            now_ms,
+        )?;
+        let stored_sum = sum_storage_stroke_count(&guard, doc_id)?;
+        if stored_sum != total_strokes {
+            return Err(ColdCoreError::IntegrityMismatch {
+                expected_strokes: total_strokes,
+                actual_strokes: stored_sum,
+            });
+        }
+        Ok(saved_base)
+    }
+
+    fn reconcile_storage_from_disk(
+        &self,
+        doc_id: &str,
+        state: &mut OpenDocumentState,
+        disk_gen: u64,
+    ) -> Result<(), ColdCoreError> {
+        let disk_base = LnotePackager::open_basenote(&state.package_dir)?;
+        if disk_base.document_id != doc_id {
+            return Err(corrupt_pkg(format!("basenote id mismatch for '{doc_id}'")));
+        }
+        let disk_pages = load_and_validate_pages(&state.package_dir, &disk_base)?;
+        let now_ms = MetaDatabase::now_unix_ms();
+        let guard = lock_or_err(&self.storage)?;
+        sync_storage_pages(
+            &guard,
+            doc_id,
+            &disk_base.page_order,
+            |pid| disk_pages.get(pid),
+            |_| true,
+            now_ms,
+        )?;
+        drop(guard);
+        state.active_generation = disk_gen;
+        state.basenote = disk_base;
+        state.pages = disk_pages;
+        state.needs_storage_reconcile = false;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn pending_page_count(&self, doc_id: &str) -> usize {
+        self.sessions
+            .lock()
+            .ok()
+            .and_then(|m| m.get(doc_id).cloned())
+            .and_then(|d| d.lock().ok().map(|s| s.pending_strokes.len()))
+            .unwrap_or(0)
+    }
+}
+
+impl From<StrokePoint> for StrokePointRecord {
+    fn from(p: StrokePoint) -> Self {
+        let StrokePoint {
+            x,
+            y,
+            width,
+            force,
+            tilt_packed,
+            dt_micros,
+        } = p;
+        Self {
+            x,
+            y,
+            width,
+            force,
+            tilt_packed,
+            dt_micros,
+        }
+    }
+}
+
+impl From<&StrokePointRecord> for StrokePoint {
+    fn from(p: &StrokePointRecord) -> Self {
+        let &StrokePointRecord {
+            x,
+            y,
+            width,
+            force,
+            tilt_packed,
+            dt_micros,
+        } = p;
+        Self {
+            x,
+            y,
+            width,
+            force,
+            tilt_packed,
+            dt_micros,
+        }
+    }
+}
+
+fn invalid_arg(detail: impl Into<String>) -> ColdCoreError {
+    ColdCoreError::InvalidArgument {
+        detail: detail.into(),
+    }
+}
+
+fn corrupt_pkg(detail: impl Into<String>) -> ColdCoreError {
+    ColdCoreError::CorruptPackage {
+        detail: detail.into(),
+    }
+}
+
+fn lock_or_err<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, ColdCoreError> {
+    mutex
+        .lock()
+        .map_err(|_| ColdCoreError::from(StorageError::LockPoisoned))
+}
+
+fn open_workspace_db(workspace_dir: &str) -> Result<(PathBuf, StorageEngine), ColdCoreError> {
+    if workspace_dir.trim().is_empty() {
+        return Err(invalid_arg("workspace_dir must not be empty"));
+    }
+    let dir = PathBuf::from(workspace_dir);
+    fs::create_dir_all(&dir).map_err(|e| ColdCoreError::StorageIo {
+        detail: format!("failed to create workspace dir: {e}"),
+    })?;
+    let engine = StorageEngine::open(dir.join("meta.sqlite"))?;
+    Ok((dir, engine))
+}
+
+fn folder_row_to_meta(r: FolderRow) -> FolderMetaRecord {
+    FolderMetaRecord {
+        folder_id: r.id,
+        parent_id: r.parent_id,
+        name: r.name,
+        order_key: r.order_key,
+        color_hex: r.color_hex,
+        icon_name: r.icon_name,
+        trashed_at_ms: r.trashed_at_ms,
+    }
+}
+
+fn make_doc_meta(r: DocumentRow, page_count: u32, stroke_count: u64) -> DocumentMetaRecord {
+    DocumentMetaRecord {
+        doc_id: r.id,
+        title: r.title,
+        folder_id: r.folder_id,
+        order_key: r.order_key,
+        page_count,
+        stroke_count,
+        is_vault_encrypted: r.is_locked,
+        is_favorite: r.is_favorite,
+        trashed_at_ms: r.trashed_at_ms,
+        created_unix_ms: r.created_at_ms,
+        updated_unix_ms: r.updated_at_ms,
+    }
+}
+
+fn sum_storage_stroke_count(engine: &StorageEngine, doc_id: &str) -> Result<u64, ColdCoreError> {
+    Ok(engine.list_pages(doc_id)?.into_iter().fold(0u64, |acc, p| {
+        acc.saturating_add(u64::try_from(p.stroke_count).unwrap_or(0))
+    }))
+}
+
+#[allow(clippy::default_trait_access)]
+fn make_initial_page_and_base(
+    doc_id: &str,
+    page_id: &str,
+    title: &str,
+    folder_id: Option<String>,
+    now_ms: i64,
+) -> (PageRecord, BaseNoteMeta) {
+    let layer = LayerRecord {
+        id: "layer-1".to_owned(),
+        name: "Layer 1".to_owned(),
+        visible: true,
+        locked: false,
+        opacity: 1.0,
+        stroke_chunk: None,
+        stroke_count: 0,
+    };
+    let page = PageRecord {
+        id: page_id.to_owned(),
+        width_pt: ISO_A4_PT.width_pt,
+        height_pt: ISO_A4_PT.height_pt,
+        rotation_deg: 0,
+        template_override: None,
+        pdf_pointer: None,
+        expand_margins_pt: [0.0; 4],
+        layers: vec![layer],
+        attachment_chunk: None,
+        stroke_count_before_saving: 0,
+        ocr_dirty: false,
+        edited_at_ms: now_ms,
+    };
+    let updated_hlc = HlcTimestamp {
+        wall_ms: u64::try_from(now_ms).unwrap_or(0),
+        logical: 0,
+        replica_id: 0,
+    };
+    let base = BaseNoteMeta {
+        document_id: doc_id.to_owned(),
+        title: title.to_owned(),
+        doc_kind: DocumentKind::Notebook,
+        folder_id,
+        order_key: LEXO_INITIAL.to_owned(),
+        cover_id: None,
+        tags: Vec::new(),
+        stroke_count_before_saving: 0,
+        page_order: vec![page_id.to_owned()],
+        page_generations: BTreeMap::from([(page_id.to_owned(), 1)]),
+        default_template: Default::default(),
+        thumb_file: None,
+        is_locked: false,
+        vault_header_chunk: None,
+        scroll_bookmark: None,
+        created_at_ms: now_ms,
+        updated_hlc,
+    };
+    (page, base)
+}
+
+fn sync_storage_pages<'a>(
+    engine: &StorageEngine,
+    doc_id: &str,
+    page_order: &[String],
+    get_page: impl Fn(&str) -> Option<&'a PageRecord>,
+    upsert_existing: impl Fn(&str) -> bool,
+    now_ms: i64,
+) -> Result<(), ColdCoreError> {
+    let existing: HashMap<String, PageRow> = engine
+        .list_pages(doc_id)?
+        .into_iter()
+        .map(|p| (p.id.clone(), p))
+        .collect();
+    let ranks = LexoRank::generate_balanced(page_order.len());
+    for (idx, pid) in page_order.iter().enumerate() {
+        if existing.contains_key(pid) && !upsert_existing(pid) {
+            continue;
+        }
+        if let Some(page) = get_page(pid) {
+            let key = existing
+                .get(pid)
+                .map(|r| r.order_key.clone())
+                .or_else(|| ranks.get(idx).map(|r| r.as_str().to_owned()))
+                .unwrap_or_else(|| LEXO_INITIAL.to_owned());
+            engine.upsert_page(&page_to_storage_row(doc_id, page, key, now_ms))?;
+        }
+    }
+    Ok(())
+}
+
+fn reserve_unique_package_path(
+    ws: &Path,
+    engine: &StorageEngine,
+) -> Result<(String, String, PathBuf), ColdCoreError> {
+    for _ in 0..32 {
+        let doc_id = generate_ulid();
+        let rel = format!("{doc_id}.lnote");
+        let path = ws.join(&rel);
+        if !path.exists() && engine.get_document(&doc_id)?.is_none() {
+            return Ok((doc_id, rel, path));
+        }
+    }
+    Err(ColdCoreError::StorageIo {
+        detail: "failed to reserve unique .lnote package path".to_owned(),
+    })
+}
+
+fn resolve_package_dir(ws: &Path, rel_path: &str) -> Result<PathBuf, ColdCoreError> {
+    if rel_path.trim().is_empty()
+        || rel_path.contains(['\0', ':'])
+        || rel_path.starts_with(['/', '\\'])
+    {
+        return Err(corrupt_pkg(format!("unsafe package_rel_path '{rel_path}'")));
+    }
+    let mut resolved = ws.to_path_buf();
+    let mut count = 0usize;
+    for comp in Path::new(rel_path).components() {
+        if let Component::Normal(seg) = comp {
+            resolved.push(seg);
+            count += 1;
+        } else {
+            return Err(corrupt_pkg(format!("traversal in '{rel_path}'")));
+        }
+    }
+    if count == 0 {
+        return Err(corrupt_pkg("empty package_rel_path"));
+    }
+    if let (Ok(cw), Ok(cp)) = (fs::canonicalize(ws), fs::canonicalize(&resolved)) {
+        if !cp.starts_with(&cw) {
+            return Err(corrupt_pkg(format!("'{rel_path}' escapes workspace")));
+        }
+    }
+    Ok(resolved)
+}
+
+fn parse_canonical_layer_id(raw: &str) -> Result<u32, ColdCoreError> {
+    let suffix = raw
+        .strip_prefix("layer-")
+        .ok_or_else(|| corrupt_pkg(format!("invalid layer id '{raw}'")))?;
+    if suffix.is_empty()
+        || !suffix.bytes().all(|b| b.is_ascii_digit())
+        || (suffix.len() > 1 && suffix.starts_with('0'))
+    {
+        return Err(corrupt_pkg(format!("invalid layer id '{raw}'")));
+    }
+    suffix
+        .parse::<u32>()
+        .map_err(|_| corrupt_pkg(format!("layer id overflow '{raw}'")))
+}
+
+fn parse_page_layers(page: &PageRecord) -> Result<HashSet<u32>, ColdCoreError> {
+    let mut ids = HashSet::with_capacity(page.layers.len());
+    for layer in &page.layers {
+        if !ids.insert(parse_canonical_layer_id(&layer.id)?) {
+            return Err(corrupt_pkg(format!("duplicate layer id '{}'", layer.id)));
+        }
+    }
+    Ok(ids)
+}
+
+fn load_and_validate_pages(
+    pkg_dir: &Path,
+    basenote: &BaseNoteMeta,
+) -> Result<HashMap<String, PageRecord>, ColdCoreError> {
+    let mut pages = HashMap::with_capacity(basenote.page_order.len());
+    let mut total = 0u64;
+    for pid in &basenote.page_order {
+        if pages.contains_key(pid) {
+            return Err(corrupt_pkg(format!("duplicate page_id '{pid}'")));
+        }
+        let page = LnotePackager::load_page(pkg_dir, pid)?;
+        let _ = parse_page_layers(&page)?;
+        total = total.saturating_add(u64::from(page.total_stroke_count()));
+        pages.insert(pid.clone(), page);
+    }
+    if basenote.stroke_count_before_saving != total {
+        return Err(ColdCoreError::IntegrityMismatch {
+            expected_strokes: basenote.stroke_count_before_saving,
+            actual_strokes: total,
+        });
+    }
+    Ok(pages)
+}
+
+fn page_template_json(page: &PageRecord, row: Option<&PageRow>, base: &BaseNoteMeta) -> String {
+    if let Some(ref val) = page.template_override {
+        return val.to_string();
+    }
+    if let Some(s) = row.and_then(|r| r.template_json.as_ref()) {
+        return s.clone();
+    }
+    let s = base.default_template.to_string();
+    if s == "null" {
+        "{}".to_owned()
+    } else {
+        s
+    }
+}
+
+fn page_to_storage_row(
+    doc_id: &str,
+    page: &PageRecord,
+    order_key: String,
+    updated_at_ms: i64,
+) -> PageRow {
+    PageRow {
+        id: page.id.clone(),
+        document_id: doc_id.to_owned(),
+        order_key,
+        width_pt: f64::from(page.width_pt),
+        height_pt: f64::from(page.height_pt),
+        rotation_deg: i32::from(page.rotation_deg),
+        template_json: page.template_override.as_ref().map(ToString::to_string),
+        pdf_hash: page.pdf_pointer.as_ref().map(|p| p.pdf_hash.clone()),
+        pdf_page_index: page
+            .pdf_pointer
+            .as_ref()
+            .and_then(|p| i32::try_from(p.page_index).ok()),
+        stroke_count: i64::from(page.stroke_count_before_saving),
+        ocr_dirty: page.ocr_dirty,
+        updated_at_ms,
+    }
+}
+
+fn derive_v1_brush_blob(rec: &StrokeRecord) -> Result<Vec<u8>, ColdCoreError> {
+    let raw_kind = rec.brush as u8;
+    let kind = EngineBrushKind::from_c_brush_kind(raw_kind)
+        .filter(|k| k.is_persistent())
+        .ok_or_else(|| corrupt_pkg(format!("unsupported v1 brush kind: {raw_kind}")))?;
+    let mut cfg = BrushDescriptor::preset(kind).to_brush_config_c();
+    cfg.rgba_packed = rec.color_rgba8;
+    cfg.base_width = rec.base_width_pt;
+    Ok(encode_brush_blob(&cfg).to_vec())
+}
+
+fn read_page_strokes_from_disk(
+    pkg_dir: &Path,
+    page_id: &str,
+) -> Result<Vec<PageStrokeRecord>, ColdCoreError> {
+    let page = LnotePackager::load_page(pkg_dir, page_id)?;
+    let _ = parse_page_layers(&page)?;
+    let mut out = Vec::with_capacity(page.stroke_count_before_saving as usize);
+    for layer in &page.layers {
+        let layer_id = parse_canonical_layer_id(&layer.id)?;
+        let Some(ref hash) = layer.stroke_chunk else {
+            if layer.stroke_count != 0 {
+                return Err(ColdCoreError::IntegrityMismatch {
+                    expected_strokes: u64::from(layer.stroke_count),
+                    actual_strokes: 0,
+                });
+            }
+            continue;
+        };
+        let raw = chunk_store::read_chunk(pkg_dir, hash)?;
+        let decoded = decode_strokes_inkb(&raw).map_err(|e| corrupt_pkg(e.to_string()))?;
+        if decoded.len() as u64 != u64::from(layer.stroke_count) {
+            return Err(ColdCoreError::IntegrityMismatch {
+                expected_strokes: u64::from(layer.stroke_count),
+                actual_strokes: decoded.len() as u64,
+            });
+        }
+        for rec in decoded {
+            let brush_blob = match rec.brush_blob {
+                Some(blob) => blob.to_vec(),
+                None => derive_v1_brush_blob(&rec)?,
+            };
+            let (stroke_id_lo, stroke_id_hi) = stroke_id_to_u64_pair(rec.id);
+            out.push(PageStrokeRecord {
+                stroke_id_lo,
+                stroke_id_hi,
+                layer_id,
+                brush_blob,
+                created_at_ms: rec.created_at_ms,
+                shape_flags: rec.shape_flags,
+                points: rec
+                    .points
+                    .into_iter()
+                    .map(StrokePointRecord::from)
+                    .collect(),
+            });
+        }
+    }
+    if out.len() as u64 != u64::from(page.stroke_count_before_saving) {
+        return Err(ColdCoreError::IntegrityMismatch {
+            expected_strokes: u64::from(page.stroke_count_before_saving),
+            actual_strokes: out.len() as u64,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_brush_blob_for_write(
+    blob: &[u8],
+) -> Result<(DocBrushKind, BrushConfigC, [u8; BRUSH_BLOB_V1_LEN]), ColdCoreError> {
+    let arr: [u8; BRUSH_BLOB_V1_LEN] = blob
+        .try_into()
+        .map_err(|_| invalid_arg(format!("brush_blob must be {BRUSH_BLOB_V1_LEN} bytes")))?;
+    let c = decode_brush_blob(&arr).map_err(|e| invalid_arg(e.to_string()))?;
+    if c.reserved != 0 || (c.flags & BRUSH_FLAGS_RESERVED_MASK) != 0 {
+        return Err(invalid_arg("brush_blob has non-zero reserved bits"));
+    }
+    let kind = DocBrushKind::try_from(c.brush_kind)
+        .map_err(|e| invalid_arg(format!("unsupported brush_kind: {e}")))?;
+    let floats = [
+        c.base_width,
+        c.min_width_mul,
+        c.max_width_mul,
+        c.nib_angle_rad,
+        c.nib_thin,
+        c.streamline,
+        c.opacity,
+        c.stamp_spacing,
+    ];
+    if c.width_source > 4
+        || c.nib_rule > 2
+        || c.rotation_mode > 4
+        || !floats.into_iter().all(f32::is_finite)
+        || !(0.0..=MAX_WIDTH_PT).contains(&c.base_width)
+        || c.min_width_mul < 0.0
+        || c.max_width_mul < c.min_width_mul
+        || !(0.0..=1.0).contains(&c.nib_thin)
+        || !(0.0..=1.0).contains(&c.streamline)
+        || !(0.0..=1.0).contains(&c.opacity)
+        || c.stamp_spacing < 0.0
+    {
+        return Err(invalid_arg("brush_blob field out of valid range"));
+    }
+    Ok((kind, c, arr))
+}
+
+fn validate_page_strokes_for_write(
+    strokes: &[PageStrokeRecord],
+    valid_layers: &HashSet<u32>,
+) -> Result<(), ColdCoreError> {
+    if strokes.len() > MAX_STROKES_PER_BLOB as usize {
+        return Err(invalid_arg("stroke count exceeds MAX_STROKES_PER_BLOB"));
+    }
+    let mut seen = HashSet::with_capacity(strokes.len());
+    for s in strokes {
+        if !valid_layers.contains(&s.layer_id) {
+            return Err(invalid_arg(format!("layer-{} does not exist", s.layer_id)));
+        }
+        if !seen.insert((s.stroke_id_lo, s.stroke_id_hi)) {
+            return Err(invalid_arg("duplicate stroke_id in page write"));
+        }
+        let _ = validate_brush_blob_for_write(&s.brush_blob)?;
+        if s.points.len() > MAX_POINTS_PER_STROKE as usize {
+            return Err(invalid_arg("point count exceeds MAX_POINTS_PER_STROKE"));
+        }
+        for pt in &s.points {
+            if !pt.x.is_finite()
+                || !pt.y.is_finite()
+                || pt.x.abs() > MAX_ABS_COORD_PT
+                || pt.y.abs() > MAX_ABS_COORD_PT
+                || !pt.width.is_finite()
+                || !(0.0..=MAX_WIDTH_PT).contains(&pt.width)
+                || !pt.force.is_finite()
+                || !(0.0..=1.0).contains(&pt.force)
+            {
+                return Err(invalid_arg("stroke point out of finite codec range"));
+            }
+        }
+    }
+    Ok(())
+}
+
+type PriorStrokeMeta = HashMap<[u8; 16], (u64, usize, Option<Vec<u8>>)>;
+
+fn load_prior_stroke_meta(
+    pkg_dir: &Path,
+    page: &PageRecord,
+) -> Result<PriorStrokeMeta, ColdCoreError> {
+    let mut prior = HashMap::new();
+    for layer in &page.layers {
+        let Some(ref hash) = layer.stroke_chunk else {
+            continue;
+        };
+        let raw = chunk_store::read_chunk(pkg_dir, hash)?;
+        for r in decode_strokes_inkb(&raw).map_err(|e| corrupt_pkg(e.to_string()))? {
+            prior.insert(r.id, (r.author_replica, r.points.len(), r.point_opacities));
+        }
+    }
+    Ok(prior)
+}
+
+#[allow(clippy::type_complexity)]
+fn build_dirty_pages_and_chunks(
+    state: &OpenDocumentState,
+    now_ms: i64,
+) -> Result<(Vec<PageRecord>, Vec<(String, Vec<u8>)>), ColdCoreError> {
+    let mut dirty_pages = Vec::with_capacity(state.pending_strokes.len());
+    let mut new_chunks = Vec::new();
+    let mut chunk_hashes = HashSet::new();
+
+    for page_id in &state.basenote.page_order {
+        let Some(pending) = state.pending_strokes.get(page_id) else {
+            continue;
+        };
+        let mut page = state
+            .pages
+            .get(page_id)
+            .ok_or_else(|| corrupt_pkg(format!("missing page '{page_id}'")))?
+            .clone();
+        let _ = parse_page_layers(&page)?;
+        let prior = if !pending.is_empty() && page.layers.iter().any(|l| l.stroke_chunk.is_some()) {
+            load_prior_stroke_meta(&state.package_dir, &page)?
+        } else {
+            HashMap::new()
+        };
+        let mut by_layer: HashMap<u32, Vec<&PageStrokeRecord>> = HashMap::new();
+        for stroke in pending {
+            by_layer.entry(stroke.layer_id).or_default().push(stroke);
+        }
+
+        for layer in &mut page.layers {
+            let lid = parse_canonical_layer_id(&layer.id)?;
+            let Some(strokes) = by_layer.get(&lid).filter(|v| !v.is_empty()) else {
+                layer.stroke_chunk = None;
+                layer.stroke_count = 0;
+                continue;
+            };
+            let mut records = Vec::with_capacity(strokes.len());
+            for s in strokes {
+                let (brush, cfg, blob) = validate_brush_blob_for_write(&s.brush_blob)?;
+                let id = stroke_id_from_u64_pair(s.stroke_id_lo, s.stroke_id_hi);
+                let (author_replica, point_opacities) = match prior.get(&id) {
+                    Some((r, len, ops)) => {
+                        (*r, (*len == s.points.len()).then(|| ops.clone()).flatten())
+                    }
+                    None => (0, None),
+                };
+                records.push(StrokeRecord {
+                    id,
+                    brush,
+                    color_rgba8: cfg.rgba_packed,
+                    base_width_pt: cfg.base_width,
+                    created_at_ms: s.created_at_ms,
+                    author_replica,
+                    shape_flags: s.shape_flags,
+                    brush_blob: Some(blob),
+                    points: s.points.iter().map(StrokePoint::from).collect(),
+                    point_opacities,
+                });
+            }
+            let raw = encode_strokes_inkb(&records)?;
+            let hash = chunk_store::sha256_hex(&raw);
+            if chunk_hashes.insert(hash.clone()) {
+                new_chunks.push((hash.clone(), raw));
+            }
+            layer.stroke_chunk = Some(hash);
+            layer.stroke_count = u32::try_from(records.len())
+                .map_err(|_| invalid_arg("layer stroke count exceeds u32::MAX"))?;
+        }
+        page.stroke_count_before_saving = page.total_stroke_count();
+        page.edited_at_ms = now_ms;
+        page.ocr_dirty = true;
+        dirty_pages.push(page);
+    }
+    Ok((dirty_pages, new_chunks))
+}
+
+/// Generates a monotonic 26-character Crockford Base32 ULID using pure `std`.
+fn generate_ulid() -> String {
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const MASK_80: u128 = (1u128 << 80) - 1;
+    static STATE: OnceLock<Mutex<(u64, u128)>> = OnceLock::new();
+
+    let now_ms = u64::try_from(MetaDatabase::now_unix_ms()).unwrap_or(0) & ((1u64 << 48) - 1);
+    let mut g = STATE
+        .get_or_init(|| Mutex::new((0, 0)))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (ts, rand80) = if now_ms > g.0 {
+        let hi = u128::from(RandomState::new().hash_one(now_ms));
+        let lo = u128::from(RandomState::new().hash_one(std::process::id()));
+        *g = (now_ms, ((hi << 16) ^ lo) & MASK_80);
+        *g
+    } else {
+        g.1 = g.1.wrapping_add(1) & MASK_80;
+        if g.1 == 0 {
+            g.0 = g.0.saturating_add(1) & ((1u64 << 48) - 1);
+        }
+        *g
+    };
+    drop(g);
+
+    let val: u128 = (u128::from(ts) << 80) | rand80;
+    (0..26)
+        .map(|i| char::from(CROCKFORD[((val >> (125 - i * 5)) & 0x1F) as usize]))
+        .collect()
 }
 
 /// Cold-path `UniFFI` store for all `CONTRACTS.md` §8 UI, pen-case, toolbar, eraser,
@@ -300,5 +1545,701 @@ mod tests {
             .expect("export custom palette");
         assert!(exported.contains("\"Sonbahar Notları\""));
         assert!(exported.contains("4282086364"));
+    }
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use ink_contracts::pack_premul_rgba8;
+    use ink_doc::{encode_stroke_points_inks, ChannelMask, InkbBatchHeader};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("inkforge-cold-{label}-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create test dir");
+            Self(dir)
+        }
+        fn path_str(&self) -> String {
+            self.0.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fountain_blob() -> Vec<u8> {
+        let mut d = BrushDescriptor::preset(EngineBrushKind::Fountain);
+        d.base_width_pt = 3.75;
+        d.streamline = 0.42;
+        let mut c = d.to_brush_config_c();
+        c.rgba_packed = pack_premul_rgba8(20, 60, 210, 255);
+        c.nib_thin = 0.31;
+        c.nib_angle_rad = 0.62;
+        encode_brush_blob(&c).to_vec()
+    }
+
+    fn pencil_blob() -> Vec<u8> {
+        let mut d = BrushDescriptor::preset(EngineBrushKind::GraphitePencil);
+        d.base_width_pt = 5.25;
+        d.opacity = 0.78;
+        d.stamp_spacing_ratio = 0.24;
+        let mut c = d.to_brush_config_c();
+        c.rgba_packed = pack_premul_rgba8(85, 85, 95, 220);
+        encode_brush_blob(&c).to_vec()
+    }
+
+    fn sample_pts(dx: f32) -> Vec<StrokePointRecord> {
+        let mk = |x, y, width, force, tilt_packed, dt_micros| StrokePointRecord {
+            x,
+            y,
+            width,
+            force,
+            tilt_packed,
+            dt_micros,
+        };
+        vec![
+            mk(12.34 + dx, 45.67, 2.50, 0.45, 0x0123_4567, 0),
+            mk(24.68 + dx, 67.89, 3.15, 0.72, 0x0246_8ACF, 4_167),
+            mk(41.12 + dx, 92.35, 2.80, 0.58, 0x0369_CF12, 8_334),
+        ]
+    }
+
+    fn mk_stroke(
+        id: (u64, u64),
+        layer_id: u32,
+        brush_blob: Vec<u8>,
+        created_at_ms: i64,
+        shape_flags: u8,
+        points: Vec<StrokePointRecord>,
+    ) -> PageStrokeRecord {
+        PageStrokeRecord {
+            stroke_id_lo: id.0,
+            stroke_id_hi: id.1,
+            layer_id,
+            brush_blob,
+            created_at_ms,
+            shape_flags,
+            points,
+        }
+    }
+
+    fn save_disk_page(
+        dir: &Path,
+        doc_id: &str,
+        page: PageRecord,
+        chunks: &[(String, Vec<u8>)],
+    ) -> ink_doc::LnoteManifest {
+        let pkg = dir.join(format!("{doc_id}.lnote"));
+        let base = LnotePackager::open_basenote(&pkg).expect("basenote");
+        LnotePackager::save_dirty_pages(&pkg, &base, &[page], chunks, &dir.join(".recovery"))
+            .expect("save disk page")
+    }
+
+    fn assert_pts_eq(
+        got: &[StrokePointRecord],
+        want: &[StrokePointRecord],
+        check_force_tilt: bool,
+    ) {
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert!((g.x - w.x).abs() <= 0.01 && (g.y - w.y).abs() <= 0.01);
+            assert!((g.width - w.width).abs() <= 0.01);
+            assert_eq!(g.dt_micros, w.dt_micros);
+            if check_force_tilt {
+                assert!((g.force - w.force).abs() <= 0.001);
+                assert_eq!(g.tilt_packed, w.tilt_packed);
+            }
+        }
+    }
+
+    #[test]
+    fn e2e_create_two_layers_two_brushes_save_drop_reopen() {
+        let dir = TestDir::new("e2e");
+        let (fb, pb) = (fountain_blob(), pencil_blob());
+        let (p1, p2) = (sample_pts(0.0), sample_pts(100.0));
+        let (doc_id, pid) = {
+            let store = WorkspaceStore::open(dir.path_str()).expect("store");
+            let sess = DocumentSession::open(dir.path_str()).expect("sess");
+            let doc = sess
+                .create_document("Linear Algebra".into(), None)
+                .expect("c");
+            let pid = sess.list_pages(doc.doc_id.clone()).expect("p")[0]
+                .page_id
+                .clone();
+
+            let pkg = dir.0.join(format!("{}.lnote", doc.doc_id));
+            let mut page_rec = LnotePackager::load_page(&pkg, &pid).expect("page");
+            page_rec.layers.push(LayerRecord {
+                id: "layer-2".into(),
+                name: "Pencil".into(),
+                visible: true,
+                locked: false,
+                opacity: 0.85,
+                stroke_chunk: None,
+                stroke_count: 0,
+            });
+            save_disk_page(&dir.0, &doc.doc_id, page_rec, &[]);
+            sess.open_document(doc.doc_id.clone()).expect("reopen 2L");
+
+            let s1 = mk_stroke(
+                (0x1111, 0xAAAA),
+                1,
+                fb.clone(),
+                1_765_000_111,
+                1,
+                p1.clone(),
+            );
+            let s2 = mk_stroke(
+                (0x5555, 0x1234),
+                2,
+                pb.clone(),
+                1_765_000_222,
+                0,
+                p2.clone(),
+            );
+            sess.write_page_strokes(doc.doc_id.clone(), pid.clone(), vec![s1, s2])
+                .expect("write");
+            assert!(sess.save_document_atomic(doc.doc_id.clone()).expect("save") >= 2);
+            assert_eq!(
+                store.list_documents(false).expect("docs")[0].stroke_count,
+                2
+            );
+            (doc.doc_id, pid)
+        };
+
+        let store2 = WorkspaceStore::open(dir.path_str()).expect("store2");
+        let sess2 = DocumentSession::open(dir.path_str()).expect("sess2");
+        let docs = store2.list_documents(false).expect("docs2");
+        assert_eq!(docs.len(), 1);
+        assert_eq!(
+            (
+                docs[0].doc_id.as_str(),
+                docs[0].title.as_str(),
+                docs[0].stroke_count
+            ),
+            (doc_id.as_str(), "Linear Algebra", 2)
+        );
+        assert_eq!(
+            sess2
+                .open_document(doc_id.clone())
+                .expect("open2")
+                .stroke_count,
+            2
+        );
+        let pages = sess2.list_pages(doc_id.clone()).expect("pages2");
+        assert_eq!(pages[0].page_id, pid);
+        assert!((pages[0].width_pt - ISO_A4_PT.width_pt).abs() < 1e-3);
+
+        let back = sess2.read_page_strokes(doc_id, pid).expect("read2");
+        assert_eq!(back.len(), 2);
+        assert_eq!(
+            (
+                back[0].layer_id,
+                back[0].stroke_id_lo,
+                back[0].stroke_id_hi,
+                back[0].shape_flags
+            ),
+            (1, 0x1111, 0xAAAA, 1)
+        );
+        assert_eq!(back[0].brush_blob, fb);
+        assert_pts_eq(&back[0].points, &p1, false);
+        assert_eq!(
+            (back[1].layer_id, back[1].stroke_id_lo, back[1].stroke_id_hi),
+            (2, 0x5555, 0x1234)
+        );
+        assert_eq!(back[1].brush_blob, pb);
+        assert_pts_eq(&back[1].points, &p2, true);
+    }
+
+    #[test]
+    fn workspace_store_folders_docs_rename_move_reorder_favorite() {
+        let dir = TestDir::new("ws_meta");
+        let store = WorkspaceStore::open(dir.path_str()).expect("store");
+        let sess = DocumentSession::open(dir.path_str()).expect("sess");
+
+        let fa = store
+            .create_folder("School".into(), None, "#112233".into())
+            .expect("fa");
+        let fb = store
+            .create_folder("Work".into(), None, "#445566".into())
+            .expect("fb");
+        let ch = store
+            .create_folder(
+                "Physics".into(),
+                Some(fa.folder_id.clone()),
+                "#778899".into(),
+            )
+            .expect("ch");
+        assert_eq!(
+            (
+                fa.folder_id.len(),
+                store.list_folders(false).expect("lf").len()
+            ),
+            (26, 3)
+        );
+        let fk = store
+            .reorder_folder(fb.folder_id.clone(), None, Some(fa.order_key.clone()))
+            .expect("rf");
+        assert!(fk < fa.order_key);
+
+        let d1 = sess
+            .create_document("Initial".into(), Some(ch.folder_id))
+            .expect("d1");
+        let d2 = sess.create_document("Second".into(), None).expect("d2");
+        assert!(matches!(
+            store.update_title(d1.doc_id.clone(), "  ".into()),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+
+        // Open session save must NOT overwrite workspace title update.
+        store
+            .update_title(d1.doc_id.clone(), "Renamed".into())
+            .expect("rename");
+        let pid1 = sess.list_pages(d1.doc_id.clone()).expect("p1")[0]
+            .page_id
+            .clone();
+        let st = mk_stroke((1, 2), 1, fountain_blob(), 1000, 0, sample_pts(0.0));
+        sess.write_page_strokes(d1.doc_id.clone(), pid1, vec![st])
+            .expect("w1");
+        sess.save_document_atomic(d1.doc_id.clone()).expect("s1");
+        assert_eq!(
+            sess.open_document(d1.doc_id).expect("reopen").title,
+            "Renamed"
+        );
+
+        store.set_favorite(d2.doc_id.clone(), true).expect("fav");
+        let mv = store
+            .move_documents_batch(vec![d2.doc_id.clone()], Some(fb.folder_id.clone()))
+            .expect("mv");
+        assert_eq!(mv, 1);
+        let dk = store
+            .reorder_document(d2.doc_id.clone(), None, Some(d1.order_key.clone()))
+            .expect("rd");
+        assert!(dk < d1.order_key);
+        let found = store
+            .list_documents(false)
+            .expect("ld")
+            .into_iter()
+            .find(|d| d.doc_id == d2.doc_id)
+            .expect("d2");
+        assert_eq!(
+            (found.folder_id, found.is_favorite),
+            (Some(fb.folder_id), true)
+        );
+    }
+
+    #[test]
+    fn workspace_store_trash_locked_guard_and_restore_rules() {
+        let dir = TestDir::new("ws_trash");
+        let store = WorkspaceStore::open(dir.path_str()).expect("store");
+        let sess = DocumentSession::open(dir.path_str()).expect("sess");
+
+        let fa = store
+            .create_folder("School".into(), None, "#112233".into())
+            .expect("fa");
+        let fb = store
+            .create_folder("Work".into(), None, "#445566".into())
+            .expect("fb");
+        let ch = store
+            .create_folder(
+                "Physics".into(),
+                Some(fa.folder_id.clone()),
+                "#778899".into(),
+            )
+            .expect("ch");
+        let d1 = sess
+            .create_document("Locked".into(), Some(ch.folder_id))
+            .expect("d1");
+        let d2 = sess
+            .create_document("Active".into(), Some(fb.folder_id.clone()))
+            .expect("d2");
+
+        // Locked descendant blocks soft_delete_folder without mutating.
+        let mut db = StorageEngine::open(dir.0.join("meta.sqlite")).expect("db");
+        db.set_locked(&d1.doc_id, true, Some("v1")).expect("lock");
+        assert!(matches!(
+            store.soft_delete_folder(fa.folder_id.clone()),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+        assert_eq!(store.list_folders(false).expect("3").len(), 3);
+
+        db.set_locked(&d1.doc_id, false, None).expect("unlock");
+        store
+            .soft_delete_folder(fa.folder_id.clone())
+            .expect("trash fa");
+        assert_eq!(
+            (
+                store.list_folders(false).expect("a").len(),
+                store.list_folders(true).expect("t").len()
+            ),
+            (1, 3)
+        );
+        assert_eq!(
+            (
+                store.list_documents(false).expect("a").len(),
+                store.list_documents(true).expect("t").len()
+            ),
+            (1, 2)
+        );
+
+        // Restore d1 while parent folder is still trashed -> moves to root (None).
+        store
+            .restore_document(d1.doc_id.clone())
+            .expect("restore d1");
+        let r1 = store
+            .list_documents(false)
+            .expect("ld")
+            .into_iter()
+            .find(|d| d.doc_id == d1.doc_id)
+            .expect("r1");
+        assert_eq!((r1.folder_id, r1.trashed_at_ms), (None, None));
+
+        store.restore_folder(fa.folder_id).expect("restore fa");
+        assert_eq!(store.list_folders(false).expect("3").len(), 3);
+
+        // Restore d2 inside active folder -> preserves folder_id.
+        store
+            .soft_delete_document(d2.doc_id.clone())
+            .expect("trash d2");
+        store
+            .restore_document(d2.doc_id.clone())
+            .expect("restore d2");
+        let r2 = store
+            .list_documents(false)
+            .expect("ld")
+            .into_iter()
+            .find(|d| d.doc_id == d2.doc_id)
+            .expect("r2");
+        assert_eq!(r2.folder_id, Some(fb.folder_id));
+    }
+
+    #[test]
+    fn session_releases_pending_memory_after_save_and_continues() {
+        let dir = TestDir::new("pending_release");
+        let sess = DocumentSession::open(dir.path_str()).expect("open");
+        let doc = sess
+            .create_document("Scratchpad".into(), None)
+            .expect("create");
+        let pid = sess.list_pages(doc.doc_id.clone()).expect("pages")[0]
+            .page_id
+            .clone();
+        assert_eq!(
+            sess.read_page_strokes(doc.doc_id.clone(), pid.clone())
+                .expect("empty init"),
+            Vec::new()
+        );
+
+        let st = mk_stroke((10, 20), 1, fountain_blob(), 5000, 0, sample_pts(0.0));
+        sess.write_page_strokes(doc.doc_id.clone(), pid.clone(), vec![st])
+            .expect("w");
+        assert_eq!(sess.pending_page_count(&doc.doc_id), 1);
+        let pkg = dir.0.join(format!("{}.lnote", doc.doc_id));
+        assert_eq!(
+            LnotePackager::load_page(&pkg, &pid)
+                .expect("disk")
+                .total_stroke_count(),
+            0
+        );
+
+        let g1 = sess
+            .save_document_atomic(doc.doc_id.clone())
+            .expect("save 1");
+        assert_eq!(sess.pending_page_count(&doc.doc_id), 0);
+        assert_eq!(
+            sess.read_page_strokes(doc.doc_id.clone(), pid.clone())
+                .expect("r")
+                .len(),
+            1
+        );
+
+        sess.write_page_strokes(doc.doc_id.clone(), pid.clone(), vec![])
+            .expect("clear");
+        let g2 = sess
+            .save_document_atomic(doc.doc_id.clone())
+            .expect("save 2");
+        assert!(g2 > g1);
+        assert_eq!(sess.pending_page_count(&doc.doc_id), 0);
+        assert_eq!(
+            sess.read_page_strokes(doc.doc_id, pid).expect("empty"),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn session_rejects_unsupported_min_reader_on_open_and_save_without_overwrite() {
+        let dir = TestDir::new("min_reader");
+        let sess = DocumentSession::open(dir.path_str()).expect("open");
+        let doc = sess.create_document("Future".into(), None).expect("create");
+        let pid = sess.list_pages(doc.doc_id.clone()).expect("pages")[0]
+            .page_id
+            .clone();
+
+        let mpath = dir
+            .0
+            .join(format!("{}.lnote", doc.doc_id))
+            .join("manifest.lnm");
+        let future = fs::read_to_string(&mpath)
+            .expect("r")
+            .replace("\"minReader\":2", "\"minReader\":99");
+        fs::write(&mpath, &future).expect("w");
+
+        let expected = ColdCoreError::UnsupportedMinReader {
+            required: 99,
+            current: ink_doc::MAX_READABLE_FORMAT_VERSION,
+        };
+        let sess2 = DocumentSession::open(dir.path_str()).expect("s2");
+        assert_eq!(
+            sess2.open_document(doc.doc_id.clone()).expect_err("open"),
+            expected
+        );
+        assert_eq!(fs::read_to_string(&mpath).expect("unchanged"), future);
+
+        let st = mk_stroke((1, 1), 1, fountain_blob(), 100, 0, sample_pts(0.0));
+        sess.write_page_strokes(doc.doc_id.clone(), pid, vec![st])
+            .expect("stage");
+        assert_eq!(
+            sess.save_document_atomic(doc.doc_id.clone())
+                .expect_err("save"),
+            expected
+        );
+        assert_eq!(fs::read_to_string(&mpath).expect("still unchanged"), future);
+        assert_eq!(sess.pending_page_count(&doc.doc_id), 1);
+    }
+
+    #[test]
+    fn session_reads_v1_inkb_and_derives_brush_blob() {
+        let dir = TestDir::new("v1_inkb");
+        let sess = DocumentSession::open(dir.path_str()).expect("open");
+        let doc = sess
+            .create_document("Legacy V1".into(), None)
+            .expect("create");
+        let pid = sess.list_pages(doc.doc_id.clone()).expect("pages")[0]
+            .page_id
+            .clone();
+
+        let color = pack_premul_rgba8(180, 40, 20, 255);
+        let pt = StrokePoint {
+            x: 10.0,
+            y: 20.0,
+            width: 3.5,
+            force: 0.6,
+            tilt_packed: 0,
+            dt_micros: 1234,
+        };
+        let inks =
+            encode_stroke_points_inks(&[pt], ChannelMask::for_brush(DocBrushKind::Ballpoint), None)
+                .expect("inks");
+        let mut raw_v1 = Vec::new();
+        InkbBatchHeader::new_v1(1).expect("hdr").encode(&mut raw_v1);
+        raw_v1.extend_from_slice(&stroke_id_from_u64_pair(0xCAFE, 0xBABE));
+        raw_v1.extend_from_slice(&[DocBrushKind::Ballpoint as u8, 0x02]);
+        raw_v1.extend_from_slice(&color.to_le_bytes());
+        raw_v1.extend_from_slice(&[0xDE, 0x02, 0x00, 0x05, inks.len() as u8]);
+        raw_v1.extend_from_slice(&inks);
+
+        let hash = chunk_store::sha256_hex(&raw_v1);
+        let pkg = dir.0.join(format!("{}.lnote", doc.doc_id));
+        let mut page_rec = LnotePackager::load_page(&pkg, &pid).expect("page");
+        page_rec.layers[0].stroke_chunk = Some(hash.clone());
+        page_rec.layers[0].stroke_count = 1;
+        page_rec.stroke_count_before_saving = 1;
+        assert_eq!(
+            save_disk_page(&dir.0, &doc.doc_id, page_rec, &[(hash, raw_v1)]).min_reader,
+            2
+        );
+
+        let sess2 = DocumentSession::open(dir.path_str()).expect("s2");
+        sess2.open_document(doc.doc_id.clone()).expect("open v1");
+        let strokes = sess2.read_page_strokes(doc.doc_id, pid).expect("read v1");
+        let mut expected = BrushDescriptor::preset(EngineBrushKind::Ballpoint).to_brush_config_c();
+        expected.rgba_packed = color;
+        expected.base_width = 3.5;
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(
+            (
+                strokes[0].stroke_id_lo,
+                strokes[0].stroke_id_hi,
+                strokes[0].points[0].dt_micros
+            ),
+            (0xCAFE, 0xBABE, 1234)
+        );
+        assert_eq!(strokes[0].brush_blob, encode_brush_blob(&expected));
+    }
+
+    #[test]
+    fn session_validation_and_corruption_errors() {
+        let dir = TestDir::new("errors");
+        let sess = DocumentSession::open(dir.path_str()).expect("open");
+        assert!(matches!(
+            sess.create_document(" ".into(), None),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+        assert!(matches!(
+            sess.list_pages("missing".into()),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+
+        let doc = sess.create_document("Valid".into(), None).expect("create");
+        let pid = sess.list_pages(doc.doc_id.clone()).expect("pages")[0]
+            .page_id
+            .clone();
+        let ok = fountain_blob();
+        let laser = encode_brush_blob(
+            &BrushDescriptor::preset(EngineBrushKind::LaserPointer).to_brush_config_c(),
+        )
+        .to_vec();
+        let dup = mk_stroke((7, 8), 1, ok.clone(), 0, 0, sample_pts(0.0));
+        let mut bad_flags_cfg = decode_brush_blob(&ok).expect("cfg");
+        bad_flags_cfg.flags = 1 << 13;
+        let bad_flags_blob = encode_brush_blob(&bad_flags_cfg).to_vec();
+        let mut bad_pts = sample_pts(0.0);
+        bad_pts[0].x = f32::NAN;
+
+        for bad in [
+            sess.write_page_strokes(doc.doc_id.clone(), "bad-page".into(), vec![]),
+            sess.write_page_strokes(
+                doc.doc_id.clone(),
+                pid.clone(),
+                vec![mk_stroke((1, 0), 99, ok.clone(), 0, 0, sample_pts(0.0))],
+            ),
+            sess.write_page_strokes(doc.doc_id.clone(), pid.clone(), vec![dup.clone(), dup]),
+            sess.write_page_strokes(
+                doc.doc_id.clone(),
+                pid.clone(),
+                vec![mk_stroke((2, 0), 1, laser, 0, 0, sample_pts(0.0))],
+            ),
+            sess.write_page_strokes(
+                doc.doc_id.clone(),
+                pid.clone(),
+                vec![mk_stroke((3, 0), 1, ok.clone(), 0, 0, bad_pts)],
+            ),
+            sess.write_page_strokes(
+                doc.doc_id.clone(),
+                pid.clone(),
+                vec![mk_stroke((4, 0), 1, bad_flags_blob, 0, 0, sample_pts(0.0))],
+            ),
+            sess.write_page_strokes(
+                doc.doc_id.clone(),
+                pid.clone(),
+                vec![mk_stroke((5, 0), 1, vec![1; 48], 0, 0, sample_pts(0.0))],
+            ),
+        ] {
+            assert!(matches!(bad, Err(ColdCoreError::InvalidArgument { .. })));
+        }
+
+        // Corrupt chunk -> CorruptPackage; invalid layer_id -> CorruptPackage; traversal -> CorruptPackage.
+        sess.write_page_strokes(
+            doc.doc_id.clone(),
+            pid.clone(),
+            vec![mk_stroke((9, 9), 1, ok, 0, 0, sample_pts(0.0))],
+        )
+        .expect("w");
+        sess.save_document_atomic(doc.doc_id.clone()).expect("s");
+        let pkg = dir.0.join(format!("{}.lnote", doc.doc_id));
+        let h = LnotePackager::load_page(&pkg, &pid).expect("p").layers[0]
+            .stroke_chunk
+            .clone()
+            .expect("h");
+        fs::write(pkg.join("chunks").join(format!("{h}.zst")), b"corrupted").expect("corrupt");
+        assert!(matches!(
+            sess.read_page_strokes(doc.doc_id.clone(), pid.clone()),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+
+        let mut page_rec = LnotePackager::load_page(&pkg, &pid).expect("page");
+        page_rec.layers[0].id = "layer-01".into();
+        page_rec.layers[0].stroke_chunk = None;
+        page_rec.layers[0].stroke_count = 0;
+        page_rec.stroke_count_before_saving = 0;
+        save_disk_page(&dir.0, &doc.doc_id, page_rec, &[]);
+        let sess2 = DocumentSession::open(dir.path_str()).expect("s2");
+        assert!(matches!(
+            sess2.open_document(doc.doc_id),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+        assert!(matches!(
+            resolve_package_dir(&dir.0, "../escape.lnote"),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+    }
+
+    #[test]
+    fn session_preserves_author_replica_and_opacities_on_rewrite() {
+        let dir = TestDir::new("preserve_meta");
+        let sess = DocumentSession::open(dir.path_str()).expect("open");
+        let doc = sess
+            .create_document("Replica".into(), None)
+            .expect("create");
+        let pid = sess.list_pages(doc.doc_id.clone()).expect("pages")[0]
+            .page_id
+            .clone();
+
+        let pb = pencil_blob();
+        let cfg = decode_brush_blob(&pb).expect("cfg");
+        let arr: [u8; BRUSH_BLOB_V1_LEN] = pb.as_slice().try_into().expect("49B");
+        let two_pts: Vec<StrokePoint> =
+            sample_pts(0.0)[..2].iter().map(StrokePoint::from).collect();
+        let mk_seed = |lo, hi, replica, ops| StrokeRecord {
+            id: stroke_id_from_u64_pair(lo, hi),
+            brush: DocBrushKind::Pencil,
+            color_rgba8: cfg.rgba_packed,
+            base_width_pt: cfg.base_width,
+            created_at_ms: 1000,
+            author_replica: replica,
+            shape_flags: 0,
+            brush_blob: Some(arr),
+            points: two_pts.clone(),
+            point_opacities: Some(ops),
+        };
+        let raw = encode_strokes_inkb(&[
+            mk_seed(101, 201, 77, vec![120, 200]),
+            mk_seed(102, 202, 88, vec![90, 180]),
+        ])
+        .expect("enc");
+        let hash = chunk_store::sha256_hex(&raw);
+        let pkg = dir.0.join(format!("{}.lnote", doc.doc_id));
+        let mut page_rec = LnotePackager::load_page(&pkg, &pid).expect("page");
+        page_rec.layers[0].stroke_chunk = Some(hash.clone());
+        page_rec.layers[0].stroke_count = 2;
+        page_rec.stroke_count_before_saving = 2;
+        save_disk_page(&dir.0, &doc.doc_id, page_rec, &[(hash, raw)]);
+
+        sess.open_document(doc.doc_id.clone()).expect("reopen");
+        let pts2 = sample_pts(0.0)[..2].to_vec();
+        let updated = vec![
+            mk_stroke((101, 201), 1, pb.clone(), 1000, 0, pts2.clone()),
+            mk_stroke((102, 202), 1, pb.clone(), 2000, 0, sample_pts(50.0)),
+            mk_stroke((303, 403), 1, pb, 3000, 0, pts2),
+        ];
+        sess.write_page_strokes(doc.doc_id.clone(), pid.clone(), updated)
+            .expect("write");
+        sess.save_document_atomic(doc.doc_id).expect("save");
+
+        let sh = LnotePackager::load_page(&pkg, &pid).expect("p").layers[0]
+            .stroke_chunk
+            .clone()
+            .expect("h");
+        let dec = decode_strokes_inkb(&chunk_store::read_chunk(&pkg, &sh).expect("c")).expect("d");
+        assert_eq!(dec.len(), 3);
+        assert_eq!(
+            (dec[0].author_replica, dec[0].point_opacities.as_deref()),
+            (77, Some(&[120u8, 200][..]))
+        );
+        assert_eq!(
+            (dec[1].author_replica, dec[1].point_opacities.as_deref()),
+            (88, Some(&[255u8, 255, 255][..]))
+        );
+        assert_eq!(
+            (dec[2].author_replica, dec[2].point_opacities.as_deref()),
+            (0, Some(&[255u8, 255][..]))
+        );
     }
 }
