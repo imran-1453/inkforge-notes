@@ -38,6 +38,10 @@ const WAVE_CHUNK_POINTS: usize = 512;
 /// Minimum polygon segments per circular dot disc.
 const DOT_SEGMENTS_MIN: u32 = 12;
 
+/// Fewest segments per dot of a stroke with too many dots for round ones. Its flat sides cut 13 %
+/// of the radius off the circle at most.
+const DOT_SEGMENTS_CROWDED: u32 = 6;
+
 /// Maximum polygon segments per circular dot disc.
 const DOT_SEGMENTS_MAX: u32 = 32;
 
@@ -407,12 +411,23 @@ fn render_dotted(
     let Some(first) = scratch.points_buf.first().copied() else {
         return Ok(());
     };
+    // Counted ahead, so that all dots of a stroke look the same. Moving them further apart instead
+    // would shift the whole pattern while the user is still drawing.
+    let dots = (compute_polyline_length(&scratch.points_buf)? / d_step).ceil() + 1.0;
+    let room = (scratch.max_vertices as f64 / dots - 1.0)
+        .min(scratch.max_indices as f64 / (3.0 * dots))
+        .floor();
+    if room < f64::from(DOT_SEGMENTS_CROWDED) {
+        return Err(BrushRenderError::BufferTooSmall);
+    }
+    let segments = dot_segments(radius).min(room as u32);
 
     let mut cum_s = prior_s;
     let mut next_dot_s = if prior_s <= SEG_EPS {
         emit_dot_disc(
             [f64::from(first.x), f64::from(first.y)],
             radius,
+            segments,
             0.0,
             rgba_packed,
             vertex_flags,
@@ -451,31 +466,18 @@ fn render_dotted(
             continue;
         }
 
-        let rem_v = scratch.max_vertices.saturating_sub(scratch.vertices.len());
-        let rem_i = scratch.max_indices.saturating_sub(scratch.indices.len());
-        let max_dots = (rem_v / ((DOT_SEGMENTS_MIN as usize) + 1))
-            .min(rem_i / ((DOT_SEGMENTS_MIN as usize) * 3))
-            .saturating_add(1);
-        let est_dots = (seg_len / d_step).ceil();
-        if !est_dots.is_finite() || est_dots > (max_dots as f64) {
-            return Err(BrushRenderError::BufferTooSmall);
-        }
-
         let seg_end_s = cum_s + seg_len;
         if !seg_end_s.is_finite() {
             return Err(BrushRenderError::BufferTooSmall);
         }
-        let mut emitted = 0_usize;
         while next_dot_s <= seg_end_s + SEG_EPS {
-            if emitted > max_dots {
-                return Err(BrushRenderError::BufferTooSmall);
-            }
             let t = ((next_dot_s - cum_s) / seg_len).clamp(0.0, 1.0);
             let cx = dx.mul_add(t, x0);
             let cy = dy.mul_add(t, y0);
             emit_dot_disc(
                 [cx, cy],
                 radius,
+                segments,
                 next_dot_s as f32,
                 rgba_packed,
                 vertex_flags,
@@ -490,7 +492,6 @@ fn render_dotted(
                 return Err(BrushRenderError::BufferTooSmall);
             }
             next_dot_s = next;
-            emitted += 1;
         }
         cum_s = seg_end_s;
     }
@@ -1033,6 +1034,7 @@ fn render_double(
             emit_dot_disc(
                 [cx, cy],
                 half_w,
+                dot_segments(half_w),
                 prior_s as f32,
                 rgba_packed,
                 vertex_flags,
@@ -1399,10 +1401,21 @@ fn lerp_unit_normal(n0: [f64; 2], n1: [f64; 2], t: f64, fallback: [f64; 2]) -> [
     }
 }
 
+/// Polygon segments of a round dot.
+fn dot_segments(radius: f64) -> u32 {
+    let raw = (PI * radius / 1.5).ceil();
+    if raw.is_finite() {
+        raw.clamp(f64::from(DOT_SEGMENTS_MIN), f64::from(DOT_SEGMENTS_MAX)) as u32
+    } else {
+        DOT_SEGMENTS_MIN
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_dot_disc(
     center: [f64; 2],
     radius: f64,
+    n_seg: u32,
     arc_length: f32,
     rgba_packed: u32,
     vertex_flags: u32,
@@ -1416,15 +1429,6 @@ fn emit_dot_disc(
     if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 1e-6 {
         return Ok(());
     }
-
-    let raw_segs = (PI * radius / 1.5).ceil();
-    let n_seg = if !raw_segs.is_finite() || raw_segs <= f64::from(DOT_SEGMENTS_MIN) {
-        DOT_SEGMENTS_MIN
-    } else if raw_segs >= f64::from(DOT_SEGMENTS_MAX) {
-        DOT_SEGMENTS_MAX
-    } else {
-        raw_segs as u32
-    };
 
     let vert_needed = (n_seg as usize).saturating_add(1);
     let idx_needed = (n_seg as usize).saturating_mul(3);
