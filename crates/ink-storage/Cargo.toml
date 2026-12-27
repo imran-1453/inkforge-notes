@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-argon2 = { workspace = true }
+argon2 = { workspace = true, features = ["zeroize"] }
 chacha20poly1305 = { workspace = true }
 ink-contracts = { workspace = true }
 ink-doc = { workspace = true }
@@ -14,6 +14,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
