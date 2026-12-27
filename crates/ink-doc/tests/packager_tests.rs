@@ -2550,3 +2550,81 @@ fn damaged_clean_page_does_not_block_other_pages() {
         assert!(!recovery.exists(), "{label}: no recovery copy is needed");
     }
 }
+
+#[test]
+fn unreadable_old_version_of_the_changed_page_falls_back_to_the_callers_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (mut base, page, chunk) = package_with_ink(&root);
+    base.page_order.push("two".into());
+    let two = sample_page("two", Some(chunk.0.clone()), 1);
+    LnotePackager::save_dirty_pages(&root, &base, &[two], &[chunk.clone()], dir.path()).unwrap();
+    fs::remove_file(root.join("pages/ppage.v2.lpage")).unwrap();
+    fs::remove_file(root.join("pages/ptwo.v3.lpage")).unwrap();
+    base.stroke_count_before_saving = 2;
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    let saved = LnotePackager::open_basenote(&root).unwrap();
+    assert_eq!(saved.stroke_count_before_saving, 2);
+}
+
+#[test]
+fn retrying_a_failed_save_reuses_its_recovery_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let (mut base, mut page, chunk) = package_with_ink(&root);
+    page.attachment_chunk = Some(sha256_hex(b"never written"));
+
+    // Every retry has new timestamps, as in `DocumentSession::save_document_atomic`.
+    let mut fail = |page: &PageRecord| {
+        let mut page = page.clone();
+        base.updated_hlc.wall_ms += 5_000;
+        page.edited_at_ms = i64::try_from(base.updated_hlc.wall_ms).unwrap();
+        let chunks = std::slice::from_ref(&chunk);
+        match LnotePackager::save_dirty_pages(&root, &base, &[page], chunks, &recovery) {
+            Err(DocError::PostSaveVerificationFailed { recovery_path, .. }) => recovery_path,
+            other => panic!("expected a recovery copy, got {other:?}"),
+        }
+    };
+    let first = fail(&page);
+    let before = snapshot_tree_bytes(&recovery);
+    assert_eq!([fail(&page), fail(&page)], [first.clone(), first.clone()]);
+    assert_eq!(snapshot_tree_bytes(&recovery), before);
+
+    // Different content needs a copy of its own.
+    page.rotation_deg = 90;
+    let second = fail(&page);
+    assert_ne!(second, first);
+    assert_eq!(fail(&page), second);
+
+    // A copy that has been damaged is no copy, but it is not ours to delete either.
+    let kept = Path::new(&second).join(format!("chunks/{}.zst", chunk.0));
+    fs::write(&kept, b"bad").unwrap();
+    let third = fail(&page);
+    assert!(![&first, &second].contains(&&third));
+    assert_eq!(fail(&page), third);
+    assert_eq!(fs::read(&kept).unwrap(), b"bad");
+    assert_eq!(list_recovery_snapshots(&recovery).unwrap().len(), 3);
+}
+
+#[test]
+fn recovery_copy_lists_the_audio_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let (base, mut page, chunk) = package_with_ink(&root);
+    fs::write(root.join("audio/track_000.opus"), b"sound").unwrap();
+    page.attachment_chunk = Some(sha256_hex(b"never written"));
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], &recovery).unwrap_err();
+    let copy = &list_recovery_snapshots(&recovery).unwrap()[0];
+    let missing: serde_json::Value =
+        serde_json::from_slice(&fs::read(copy.join("recovery-missing.json")).unwrap()).unwrap();
+    assert_eq!(
+        missing["missingAudio"],
+        serde_json::json!(["track_000.opus"])
+    );
+    assert_eq!(
+        missing["missingChunks"],
+        serde_json::json!([sha256_hex(b"never written")])
+    );
+}

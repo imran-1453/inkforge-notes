@@ -2,18 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::atomic_io::{sync_dir, write_atomic};
+use crate::atomic_io::{is_temp_file_name, sync_dir, write_atomic};
 use crate::basenote::{basenote_filename, page_filename, parse_page_filename, BaseNoteMeta};
-use crate::chunk_store::{pdf_path, put_chunk_checked, read_chunk};
+use crate::chunk_store::{pdf_path, put_chunk_checked, read_chunk, sha256_hex};
 use crate::error::DocError;
 use crate::manifest::{
     required_min_reader_for_raw_chunk, LnoteManifest, Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID,
     MIN_WRITER_READER_VERSION,
 };
-use crate::packager::{collect_page_blob_refs, read_page_raw};
+use crate::packager::{collect_page_blob_refs, read_page_raw, LnotePackager};
 use crate::page::PageRecord;
 use crate::path_guard;
 
@@ -39,7 +40,8 @@ pub(crate) fn write_package_snapshot(
 }
 
 /// Writes an emergency snapshot from memory. References missing from the supplied
-/// data are listed in `recovery-missing.json` alongside the recovery manifest.
+/// data are listed in `recovery-missing.json` alongside the recovery manifest. If an intact snapshot
+/// of the same content already exists, its path is returned instead.
 pub fn write_recovery_snapshot(
     recovery_dir: &Path,
     base: &BaseNoteMeta,
@@ -81,7 +83,33 @@ struct MissingItems {
     chunks: BTreeSet<Sha256Hex>,
     #[serde(rename = "missingPdfs")]
     pdfs: BTreeSet<Sha256Hex>,
+    /// Recordings are left in the package because of their size.
+    #[serde(rename = "missingAudio")]
+    audio: BTreeSet<String>,
 }
+
+impl MissingItems {
+    fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+            && self.chunks.is_empty()
+            && self.pdfs.is_empty()
+            && self.audio.is_empty()
+    }
+}
+
+/// Everything a snapshot will hold, worked out before anything is written.
+struct SnapshotPlan {
+    base: BaseNoteMeta,
+    pages: Vec<PageRecord>,
+    /// Blobs to copy from the package.
+    chunks: BTreeSet<Sha256Hex>,
+    pdfs: BTreeSet<Sha256Hex>,
+    missing: MissingItems,
+    min_reader: u32,
+}
+
+/// File in a snapshot with the key of its content, see [`SnapshotPlan::key`].
+const KEY_FILE: &str = "recovery-key";
 
 fn write_snapshot(
     source: Option<&Path>,
@@ -92,56 +120,67 @@ fn write_snapshot(
     min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
     base.validate()?;
-    fs::create_dir_all(recovery_dir)?;
+    let mut plan = plan_snapshot(source, base, dirty_pages, new_chunks, min_reader_floor)?;
+    let key = plan.key(new_chunks)?;
+    let prefix = format!("{}_", sanitize_dir_component(&base.document_id));
+    // The app retries a failed save every few seconds. One copy of the same ink is enough.
+    for path in list_recovery_snapshots(recovery_dir)? {
+        let is_ours = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&prefix));
+        if is_ours && plan.is_stored_at(&path, &key) {
+            return Ok(path);
+        }
+    }
 
-    let safe_doc_id = sanitize_dir_component(&base.document_id);
-    let snapshot_dir = recovery_dir.join(format!("{safe_doc_id}_{}.lnote", ulid::Ulid::new()));
+    fs::create_dir_all(recovery_dir)?;
+    let snapshot_dir = recovery_dir.join(format!("{prefix}{}.lnote", ulid::Ulid::new()));
     fs::create_dir(&snapshot_dir)?;
     let mut guard = RecoveryCleanupGuard::new(snapshot_dir.clone());
 
     let pages_dir = snapshot_dir.join("pages");
     let chunks_dir = snapshot_dir.join("chunks");
     let pdfs_dir = snapshot_dir.join("pdfs");
-    let audio_dir = snapshot_dir.join("audio");
+    for dir in [&pages_dir, &chunks_dir, &pdfs_dir] {
+        fs::create_dir(dir)?;
+    }
+    fs::create_dir(snapshot_dir.join("audio"))?;
 
-    fs::create_dir_all(&pages_dir)?;
-    fs::create_dir_all(&chunks_dir)?;
-    fs::create_dir_all(&pdfs_dir)?;
-    fs::create_dir_all(&audio_dir)?;
-
-    let mut missing = MissingItems::default();
-    let snapshot_base = recover_pages(source, &pages_dir, base, dirty_pages, &mut missing)?;
-    let mut min_reader = MIN_WRITER_READER_VERSION.max(min_reader_floor);
+    for page in &plan.pages {
+        let bytes = serde_json::to_vec_pretty(page)
+            .map_err(|err| DocError::MalformedPage(page.id.clone(), err.to_string()))?;
+        let name = page_filename(&page.id, Some(SNAPSHOT_GENERATION));
+        write_atomic(&pages_dir.join(name), &bytes)?;
+    }
     for (hash, payload) in new_chunks {
         put_chunk_checked(&snapshot_dir, hash, payload)?;
-        missing.chunks.remove(hash);
-        min_reader = min_reader.max(required_min_reader_for_raw_chunk(payload));
     }
-
     let mut pdf_count = 0u32;
     if let Some(pkg) = source {
-        for hash in std::mem::take(&mut missing.chunks) {
+        for hash in std::mem::take(&mut plan.chunks) {
             if let Ok(payload) = read_chunk(pkg, &hash) {
                 put_chunk_checked(&snapshot_dir, &hash, &payload)?;
-                min_reader = min_reader.max(required_min_reader_for_raw_chunk(&payload));
             } else {
-                missing.chunks.insert(hash);
+                plan.missing.chunks.insert(hash);
             }
         }
-        for hash in std::mem::take(&mut missing.pdfs) {
+        for hash in std::mem::take(&mut plan.pdfs) {
             if recover_pdf(pkg, &snapshot_dir, &hash)? {
                 pdf_count = pdf_count.saturating_add(1);
             } else {
-                missing.pdfs.insert(hash);
+                plan.missing.pdfs.insert(hash);
             }
         }
     }
-    if !missing.pages.is_empty() || !missing.chunks.is_empty() || !missing.pdfs.is_empty() {
-        let bytes = serde_json::to_vec_pretty(&missing)
+    if !plan.missing.is_empty() {
+        let bytes = serde_json::to_vec_pretty(&plan.missing)
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
         write_atomic(&snapshot_dir.join("recovery-missing.json"), &bytes)?;
     }
+    write_atomic(&snapshot_dir.join(KEY_FILE), key.as_bytes())?;
 
+    let snapshot_base = plan.base;
     let base_bytes = serde_json::to_vec_pretty(&snapshot_base)
         .map_err(|e| DocError::MalformedBaseNote(e.to_string()))?;
     let base_path = snapshot_dir.join(basenote_filename(Some(SNAPSHOT_GENERATION)));
@@ -153,7 +192,7 @@ fn write_snapshot(
     let manifest = LnoteManifest {
         format: FORMAT_ID.to_string(),
         format_version: CURRENT_FORMAT_VERSION,
-        min_reader,
+        min_reader: plan.min_reader,
         writer_version: format!("inkforge-{}", env!("CARGO_PKG_VERSION")),
         document_id: snapshot_base.document_id.clone(),
         written_at: format_utc_now_iso8601(),
@@ -177,33 +216,131 @@ fn write_snapshot(
     Ok(snapshot_dir)
 }
 
-fn recover_pages(
+impl SnapshotPlan {
+    /// Identifies the content of the snapshot. Timestamps are left out because every retry of a
+    /// save has new ones.
+    fn key(&self, new_chunks: &[(Sha256Hex, Vec<u8>)]) -> Result<Sha256Hex, DocError> {
+        let mut base = self.base.clone();
+        base.updated_hlc = ink_contracts::HlcTimestamp {
+            wall_ms: 0,
+            logical: 0,
+            replica_id: 0,
+        };
+        let mut pages = self.pages.clone();
+        for page in &mut pages {
+            page.edited_at_ms = 0;
+        }
+        let supplied: BTreeSet<&Sha256Hex> = new_chunks.iter().map(|(hash, _)| hash).collect();
+        let content = (
+            &base,
+            &pages,
+            &supplied,
+            &self.chunks,
+            &self.pdfs,
+            &self.missing,
+            self.min_reader,
+        );
+        let bytes = serde_json::to_vec(&content)
+            .map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
+        Ok(sha256_hex(&bytes))
+    }
+
+    /// `true` if `dir` is a snapshot with this key that is still intact.
+    fn is_stored_at(&self, dir: &Path, key: &str) -> bool {
+        let same_key = matches!(path_guard::read_file(&dir.join(KEY_FILE)), Ok(Some(k)) if k == key.as_bytes());
+        same_key
+            && LnotePackager::verify_health(dir, true).is_ok_and(|health| {
+                // Pages come in document order, the other two lists are sorted.
+                let pages: BTreeSet<String> = health.missing_pages.into_iter().collect();
+                health.stroke_count_mismatches.is_empty()
+                    && pages == self.missing.pages
+                    && health.missing_chunks.iter().eq(self.missing.chunks.iter())
+                    && health.missing_pdfs.iter().eq(self.missing.pdfs.iter())
+            })
+    }
+}
+
+fn plan_snapshot(
     source: Option<&Path>,
-    pages_dir: &Path,
     base: &BaseNoteMeta,
     dirty_pages: &[PageRecord],
-    missing: &mut MissingItems,
-) -> Result<BaseNoteMeta, DocError> {
-    let mut snapshot = base.clone();
-    snapshot.page_generations.clear();
-    missing.chunks.extend(base.vault_header_chunk.clone());
+    new_chunks: &[(Sha256Hex, Vec<u8>)],
+    min_reader_floor: u32,
+) -> Result<SnapshotPlan, DocError> {
+    let mut plan = SnapshotPlan {
+        base: base.clone(),
+        pages: Vec::new(),
+        chunks: BTreeSet::new(),
+        pdfs: BTreeSet::new(),
+        missing: MissingItems::default(),
+        min_reader: MIN_WRITER_READER_VERSION.max(min_reader_floor),
+    };
+    collect_pages(source, dirty_pages, &mut plan)?;
+    for (hash, payload) in new_chunks {
+        plan.missing.chunks.remove(hash);
+        plan.min_reader = plan
+            .min_reader
+            .max(required_min_reader_for_raw_chunk(payload));
+    }
+    let Some(pkg) = source else {
+        return Ok(plan);
+    };
+    for hash in std::mem::take(&mut plan.missing.chunks) {
+        if let Ok(payload) = read_chunk(pkg, &hash) {
+            plan.min_reader = plan
+                .min_reader
+                .max(required_min_reader_for_raw_chunk(&payload));
+            plan.chunks.insert(hash);
+        } else {
+            plan.missing.chunks.insert(hash);
+        }
+    }
+    for hash in std::mem::take(&mut plan.missing.pdfs) {
+        if copy_pdf(pkg, &hash, &mut std::io::sink())? {
+            plan.pdfs.insert(hash);
+        } else {
+            plan.missing.pdfs.insert(hash);
+        }
+    }
+    if path_guard::check_package_dir(pkg, "audio").is_ok() {
+        if let Ok(entries) = fs::read_dir(pkg.join("audio")) {
+            plan.missing.audio = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| !is_temp_file_name(name))
+                .collect();
+        }
+    }
+    Ok(plan)
+}
+
+/// Collects the edited pages and the readable pages of the package. Every blob they refer to is
+/// first noted as missing.
+fn collect_pages(
+    source: Option<&Path>,
+    dirty_pages: &[PageRecord],
+    plan: &mut SnapshotPlan,
+) -> Result<(), DocError> {
+    let generations = std::mem::take(&mut plan.base.page_generations);
+    let missing = &mut plan.missing;
+    missing.chunks.extend(plan.base.vault_header_chunk.clone());
     let mut dirty = BTreeMap::new();
     for page in dirty_pages {
         page.validate()?;
         dirty.insert(&page.id, page);
-        if !snapshot.page_order.contains(&page.id) {
-            snapshot.page_order.push(page.id.clone());
+        if !plan.base.page_order.contains(&page.id) {
+            plan.base.page_order.push(page.id.clone());
         }
     }
     let mut stroke_count = 0u64;
-    for id in &snapshot.page_order {
+    for id in &plan.base.page_order {
         let page = if let Some(edited) = dirty.get(id) {
             let mut page = (*edited).clone();
             page.stroke_count_before_saving = page.total_stroke_count();
             page
         } else {
             // The source manifest may be damaged. Never guess a generation by scanning.
-            let generation = base.page_generations.get(id).copied();
+            let generation = generations.get(id).copied();
             let Some(page) = source
                 .and_then(|pkg| read_page_raw(pkg, id, generation).ok())
                 .filter(|p| p.stroke_count_before_saving == p.total_stroke_count())
@@ -214,27 +351,35 @@ fn recover_pages(
             page
         };
         collect_page_blob_refs(&page, &mut missing.chunks, &mut missing.pdfs);
-        let bytes = serde_json::to_vec_pretty(&page)
-            .map_err(|err| DocError::MalformedPage(id.clone(), err.to_string()))?;
-        write_atomic(
-            &pages_dir.join(page_filename(id, Some(SNAPSHOT_GENERATION))),
-            &bytes,
-        )?;
-        snapshot
+        plan.base
             .page_generations
             .insert(id.clone(), SNAPSHOT_GENERATION);
         stroke_count = stroke_count.saturating_add(u64::from(page.stroke_count_before_saving));
+        plan.pages.push(page);
     }
     if missing.pages.is_empty() {
-        snapshot.stroke_count_before_saving = stroke_count;
+        plan.base.stroke_count_before_saving = stroke_count;
     }
-    Ok(snapshot)
+    Ok(())
 }
 
-/// Stream the PDF to avoid allocating an entire external document during recovery.
+/// Copies an intact PDF into the snapshot. Returns `false` if the package has none.
 fn recover_pdf(source: &Path, snapshot: &Path, hash: &str) -> Result<bool, DocError> {
+    let path = pdf_path(snapshot, hash)?;
+    let mut output = fs::File::create(&path)?;
+    if copy_pdf(source, hash, &mut output)? {
+        output.sync_all()?;
+        return Ok(true);
+    }
+    drop(output);
+    fs::remove_file(path)?;
+    Ok(false)
+}
+
+/// Streams a PDF to `output` to avoid allocating an entire external document during recovery.
+/// Returns `false` if it is missing or does not match its hash.
+fn copy_pdf(source: &Path, hash: &str, output: &mut impl Write) -> Result<bool, DocError> {
     use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
 
     if path_guard::check_package_dir(source, "pdfs").is_err() {
         return Ok(false);
@@ -242,23 +387,15 @@ fn recover_pdf(source: &Path, snapshot: &Path, hash: &str) -> Result<bool, DocEr
     let Ok(Some((mut input, _))) = path_guard::open_file(&pdf_path(source, hash)?) else {
         return Ok(false);
     };
-    let path = pdf_path(snapshot, hash)?;
-    let mut output = fs::File::create(&path)?;
     let mut digest = Sha256::new();
     let mut buf = [0; 8192];
     while let Ok(n) = input.read(&mut buf) {
         if n == 0 {
-            if format!("{:x}", digest.finalize()) == hash {
-                output.sync_all()?;
-                return Ok(true);
-            }
-            break;
+            return Ok(format!("{:x}", digest.finalize()) == hash);
         }
         digest.update(&buf[..n]);
         output.write_all(&buf[..n])?;
     }
-    drop(output);
-    fs::remove_file(path)?;
     Ok(false)
 }
 
@@ -424,8 +561,7 @@ impl Drop for RecoveryCleanupGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk_store::{put_chunk, put_pdf_dedup, read_chunk, sha256_hex};
-    use crate::packager::LnotePackager;
+    use crate::chunk_store::{put_chunk, put_pdf_dedup};
 
     fn page(id: &str, hash: Sha256Hex) -> PageRecord {
         PageRecord {
@@ -527,6 +663,17 @@ mod tests {
                 .unwrap();
         assert_eq!(missing["missingPages"], serde_json::json!(["lost"]));
         assert_eq!(missing["missingChunks"], serde_json::json!([hash]));
+    }
+
+    #[test]
+    fn repeated_partial_snapshot_reuses_the_first_copy() {
+        let recovery = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        base.page_order = vec!["z".into(), "a".into()];
+        let first = write_recovery_snapshot(recovery.path(), &base, &[], &[]).unwrap();
+        base.updated_hlc.wall_ms += 1;
+        let again = write_recovery_snapshot(recovery.path(), &base, &[], &[]).unwrap();
+        assert_eq!(again, first);
     }
 
     #[test]
