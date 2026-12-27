@@ -1,4 +1,4 @@
-//! Pushing samples and drawing the live stroke must not touch the heap.
+//! Pushing samples and drawing live or stored strokes must not touch the heap.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
@@ -6,11 +6,15 @@ use core::ptr;
 use std::alloc::System;
 
 use ink_brushes::{BrushDescriptor, BrushKind};
-use ink_contracts::{InkFfiStatus, InkRibbonVertex, InkVertex, RawTouchSample, StampInstance};
+use ink_contracts::{
+    InkFfiStatus, InkRibbonVertex, InkVertex, RawTouchSample, StampInstance, StrokePatchHeader,
+    StrokePoint,
+};
 use ink_ffi::{
-    ink_engine_create, ink_engine_destroy, ink_push_samples, ink_set_predicted_samples,
-    ink_stroke_begin, ink_stroke_cancel, ink_tessellate_into, ink_tessellate_ribbon_into,
-    ink_tessellate_stamps_into,
+    ink_engine_create, ink_engine_destroy, ink_page_render_ribbon_into,
+    ink_page_render_stamps_into, ink_page_upsert_stroke, ink_push_samples,
+    ink_set_predicted_samples, ink_stroke_begin, ink_stroke_cancel, ink_tessellate_into,
+    ink_tessellate_ribbon_into, ink_tessellate_stamps_into,
 };
 
 thread_local! {
@@ -58,6 +62,72 @@ fn samples(count: u16, step: f32) -> Vec<RawTouchSample> {
             }
         })
         .collect()
+}
+
+#[test]
+fn stored_drawing_makes_no_heap_allocation() {
+    let engine = ink_engine_create(60_000, 8_192);
+    assert!(!engine.is_null());
+    let mut ribbon = vec![InkRibbonVertex::default(); 60_000];
+    let mut stamps = vec![StampInstance::default(); 8_192];
+    let mut patch = StrokePatchHeader::default();
+    let points: Vec<_> = samples(120, 0.02)
+        .into_iter()
+        .map(|s| StrokePoint {
+            x: s.x,
+            y: s.y,
+            width: 4.0,
+            force: s.force,
+            dt_micros: 4167,
+            tilt_packed: 0,
+        })
+        .collect();
+    for kind in [
+        BrushKind::Fountain,
+        BrushKind::DashedPen,
+        BrushKind::GraphitePencil,
+        BrushKind::Watercolor,
+    ] {
+        let brush = BrushDescriptor::preset(kind).to_brush_config_c();
+        // SAFETY: The engine is live and inputs and outputs are valid and disjoint.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(
+                    engine,
+                    1,
+                    2,
+                    0,
+                    &raw const brush,
+                    points.as_ptr(),
+                    points.len()
+                ),
+                InkFfiStatus::Ok
+            );
+            let before = ALLOCATIONS.get();
+            let written = match kind {
+                BrushKind::GraphitePencil | BrushKind::Watercolor => ink_page_render_stamps_into(
+                    engine,
+                    1,
+                    2,
+                    stamps.as_mut_ptr(),
+                    stamps.len(),
+                    &raw mut patch,
+                ),
+                _ => ink_page_render_ribbon_into(
+                    engine,
+                    1,
+                    2,
+                    ribbon.as_mut_ptr(),
+                    ribbon.len(),
+                    &raw mut patch,
+                ),
+            };
+            assert_eq!(ALLOCATIONS.get() - before, 0, "{kind:?}");
+            assert!((1..=60_000).contains(&written), "{kind:?}: {written}");
+        }
+    }
+    // SAFETY: Created above and destroyed exactly once.
+    unsafe { ink_engine_destroy(engine) };
 }
 
 #[test]

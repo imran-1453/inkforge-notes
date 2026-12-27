@@ -117,13 +117,26 @@ const _: () = assert!(size_of::<InkVertex>() >= size_of::<StrokePoint>());
 const _: () = assert!(size_of::<InkVertex>() >= size_of::<InkRibbonVertex>());
 
 #[derive(Debug, Clone)]
-struct ActiveStrokeState {
+struct StrokeRenderState {
     id_lo: u64,
     id_hi: u64,
     layer_id: u32,
     brush: BrushConfigC,
     desc: BrushDescriptor,
     stroke_seed: u64,
+}
+
+impl StrokeRenderState {
+    fn new(id_lo: u64, id_hi: u64, layer_id: u32, brush: BrushConfigC) -> Self {
+        Self {
+            id_lo,
+            id_hi,
+            layer_id,
+            brush,
+            desc: BrushDescriptor::from_brush_config_c(&brush),
+            stroke_seed: id_lo ^ id_hi.rotate_left(17),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -188,7 +201,7 @@ impl InkHitQuery for EngineInkHitQuery<'_> {
 pub struct InkEngine {
     pipeline: Box<LiveStrokePipeline>,
     brush_engine: Box<BrushEngine>,
-    active_stroke: Option<ActiveStrokeState>,
+    active_stroke: Option<StrokeRenderState>,
     pending: Vec<RawTouchSample>,
     predicted_samples: Vec<RawTouchSample>,
     predicted_points: Vec<StrokePoint>,
@@ -460,12 +473,12 @@ fn append_triangles<V: StrokeVertex>(
 /// Draws points that already carry the brush's widths, exactly as a reopened document does.
 fn append_baked_stroke<V: StrokeVertex>(
     brush_engine: &mut BrushEngine,
-    active: &ActiveStrokeState,
+    state: &StrokeRenderState,
     points: &[StrokePoint],
     dst: &mut Vec<V>,
 ) -> Result<(), InkFfiStatus> {
     let output = brush_engine
-        .render_persisted_stroke(&active.desc, points, active.stroke_seed)
+        .render_persisted_stroke(&state.desc, points, state.stroke_seed)
         .map_err(status_from_render_error)?;
     append_triangles(&output, 0, dst)
 }
@@ -497,7 +510,7 @@ fn bake_points(
 /// so lifting the pen or reopening the document cannot change a stroke's look.
 fn append_live_stroke<V: StrokeVertex>(
     brush_engine: &mut BrushEngine,
-    active: &ActiveStrokeState,
+    active: &StrokeRenderState,
     points: &[StrokePoint],
     predicted: &[StrokePoint],
     baked: &mut Vec<StrokePoint>,
@@ -535,13 +548,13 @@ fn append_live_stroke<V: StrokeVertex>(
     Ok(committed)
 }
 
-/// Copies a live mesh and its patch header to the caller.
+/// Copies a triangle mesh and its patch header to the caller.
 ///
 /// # Safety
 /// `out_verts` must be non-null, aligned for `V`, valid for writes of `out_cap` elements and must
 /// not overlap `verts`. When non-null, `out_patch` must be aligned and writable.
-unsafe fn write_live_mesh<V: StrokeVertex>(
-    active: &ActiveStrokeState,
+unsafe fn write_mesh<V: StrokeVertex>(
+    state: &StrokeRenderState,
     verts: &[V],
     committed: usize,
     out_verts: *mut V,
@@ -564,8 +577,8 @@ unsafe fn write_live_mesh<V: StrokeVertex>(
         write_optional_uninit(
             out_patch,
             StrokePatchHeader {
-                stroke_id_lo: active.id_lo,
-                stroke_id_hi: active.id_hi,
+                stroke_id_lo: state.id_lo,
+                stroke_id_hi: state.id_hi,
                 first_vertex_offset: 0,
                 vertex_count,
                 frozen_vertex_count,
@@ -576,6 +589,62 @@ unsafe fn write_live_mesh<V: StrokeVertex>(
         );
     }
     Ok(packed)
+}
+
+/// Copies stamp instances and their patch header to the caller.
+///
+/// # Safety
+/// The output must hold `out_cap` aligned, writable elements. A non-null patch must
+/// be aligned and writable. Both outputs must be disjoint from each other and the engine.
+unsafe fn write_stamps(
+    state: &StrokeRenderState,
+    stamps: &[StampInstance],
+    out_stamps: *mut StampInstance,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> Result<u64, InkFfiStatus> {
+    let required = stamps.len();
+    if required > out_cap {
+        return Err(InkFfiStatus::BufferTooSmall);
+    }
+    let packed = pack_delta_checked(0, required).ok_or(InkFfiStatus::InvalidArgument)?;
+    let written_u32 = u32::try_from(required).map_err(|_| InkFfiStatus::InvalidArgument)?;
+
+    // SAFETY: Caller verified `out_stamps` is non-null, aligned, non-overlapping, and valid
+    // for `out_cap >= required` writes.
+    let _ = unsafe { write_slice_uninit(out_stamps, stamps) };
+    let (dirty_min, dirty_max) = compute_aabb_stamps(stamps);
+    // SAFETY: Caller verified `out_patch` is null or aligned and writable.
+    unsafe {
+        write_optional_uninit(
+            out_patch,
+            StrokePatchHeader {
+                stroke_id_lo: state.id_lo,
+                stroke_id_hi: state.id_hi,
+                first_vertex_offset: 0,
+                vertex_count: 0,
+                frozen_vertex_count: 0,
+                stamp_count: written_u32,
+                dirty_min,
+                dirty_max,
+            },
+        );
+    }
+    Ok(packed)
+}
+
+/// Borrows only the page maps so the brush engine and output scratch remain available.
+fn stored_render_inputs<'a>(
+    ids: &HashMap<(u64, u64), u64>,
+    strokes: &'a HashMap<u64, StoredPageStroke>,
+    id: (u64, u64),
+) -> Result<(StrokeRenderState, &'a [StrokePoint]), InkFfiStatus> {
+    let stroke = ids
+        .get(&id)
+        .and_then(|internal| strokes.get(internal))
+        .ok_or(InkFfiStatus::InvalidArgument)?;
+    let state = StrokeRenderState::new(stroke.id_lo, stroke.id_hi, stroke.layer_id, stroke.brush);
+    Ok((state, &stroke.points))
 }
 
 impl InkEngine {
@@ -813,7 +882,7 @@ impl InkEngine {
         )?;
         let verts = &self.scratch_out_full;
         // SAFETY: Upheld by the caller.
-        unsafe { write_live_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
+        unsafe { write_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
     }
 
     /// [`Self::tessellate_active_full`] in the lightweight 24-byte `InkRibbonVertex` layout.
@@ -843,7 +912,7 @@ impl InkEngine {
         )?;
         let verts = &self.scratch_out_ribbon;
         // SAFETY: Upheld by the caller.
-        unsafe { write_live_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
+        unsafe { write_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
     }
 
     /// Tessellates stamp instances for stamp-family brushes (`GraphitePencil`, `Watercolor`,
@@ -912,34 +981,16 @@ impl InkEngine {
             }
         }
 
-        let required = self.scratch_out_stamps.len();
-        if required > out_cap {
-            return Err(InkFfiStatus::BufferTooSmall);
-        }
-        let packed = pack_delta_checked(0, required).ok_or(InkFfiStatus::InvalidArgument)?;
-        let written_u32 = u32::try_from(required).map_err(|_| InkFfiStatus::InvalidArgument)?;
-
-        // SAFETY: Caller verified `out_stamps` is non-null, aligned, non-overlapping, and valid
-        // for `out_cap >= required` writes.
-        let _ = unsafe { write_slice_uninit(out_stamps, &self.scratch_out_stamps) };
-        let (dirty_min, dirty_max) = compute_aabb_stamps(&self.scratch_out_stamps);
-        // SAFETY: Caller verified `out_patch` is null or aligned and writable.
+        // SAFETY: Upheld by the caller.
         unsafe {
-            write_optional_uninit(
+            write_stamps(
+                &active,
+                &self.scratch_out_stamps,
+                out_stamps,
+                out_cap,
                 out_patch,
-                StrokePatchHeader {
-                    stroke_id_lo: active.id_lo,
-                    stroke_id_hi: active.id_hi,
-                    first_vertex_offset: 0,
-                    vertex_count: 0,
-                    frozen_vertex_count: 0,
-                    stamp_count: written_u32,
-                    dirty_min,
-                    dirty_max,
-                },
-            );
+            )
         }
-        Ok(packed)
     }
 
     /// Fills `pending_end_verts` with the finished stroke and returns the area it changes.
@@ -948,7 +999,7 @@ impl InkEngine {
     /// but it is finished all the same: left open, it could never be saved.
     fn draw_finished_stroke(
         &mut self,
-        active: &ActiveStrokeState,
+        active: &StrokeRenderState,
         points: &[StrokePoint],
     ) -> ([f32; 2], [f32; 2], InkFfiStatus) {
         if is_stamp_brush(active.desc.kind) {
@@ -1000,7 +1051,7 @@ impl InkEngine {
     /// Points of the finished freehand stroke, with the brush's own widths.
     fn finished_points(
         &self,
-        active: &ActiveStrokeState,
+        active: &StrokeRenderState,
     ) -> Result<Vec<StrokePoint>, InkFfiStatus> {
         let mut points = if self.committed_rdp_points.is_empty() {
             &self.live_raw_points
@@ -1024,7 +1075,7 @@ impl InkEngine {
         Ok(baked)
     }
 
-    fn prepare_stroke_end(&mut self, active: &ActiveStrokeState) -> Result<(), InkFfiStatus> {
+    fn prepare_stroke_end(&mut self, active: &StrokeRenderState) -> Result<(), InkFfiStatus> {
         if self.pending_end.is_some() {
             return Ok(());
         }
@@ -1406,7 +1457,6 @@ pub unsafe extern "C" fn ink_get_last_error(eng: *const InkEngine) -> InkFfiStat
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Caller guarantees `eng` is a live, aligned, serialized engine pointer.
         let engine = unsafe { &*eng };
-        let _ = (engine.max_vertex_capacity, engine.max_stamp_capacity);
         engine.last_error.get()
     }))
     .unwrap_or(InkFfiStatus::InternalPanic)
@@ -1449,7 +1499,6 @@ pub unsafe extern "C" fn ink_stroke_begin(
             return InkFfiStatus::InvalidArgument;
         }
 
-        let desc = BrushDescriptor::from_brush_config_c(&brush_cfg);
         engine.pending.clear();
         engine.predicted_samples.clear();
         engine.predicted_points.clear();
@@ -1459,14 +1508,12 @@ pub unsafe extern "C" fn ink_stroke_begin(
         engine.last_sample_timestamp = None;
         engine.pending_end = None;
         engine.pending_end_verts.clear();
-        engine.active_stroke = Some(ActiveStrokeState {
-            id_lo: stroke_id_lo,
-            id_hi: stroke_id_hi,
+        engine.active_stroke = Some(StrokeRenderState::new(
+            stroke_id_lo,
+            stroke_id_hi,
             layer_id,
-            brush: brush_cfg,
-            desc,
-            stroke_seed: stroke_id_lo ^ stroke_id_hi.rotate_left(17),
-        });
+            brush_cfg,
+        ));
         InkFfiStatus::Ok
     };
     // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
@@ -2188,6 +2235,90 @@ pub unsafe extern "C" fn ink_page_upsert_stroke(
     };
     // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
     unsafe { with_engine_status(eng, op) }
+}
+
+/// Draws the stored ribbon as a triangle list. Returns a packed count or
+/// `u64::MAX` on failure. Only `BufferTooSmall` permits retry with a larger output.
+///
+/// # Safety
+/// The caller must serialize access to a live engine. The non-null output must hold
+/// `out_cap` aligned, writable vertices. A non-null patch must be aligned and writable.
+/// Both outputs must be disjoint from each other and the engine.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_render_ribbon_into(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    out_verts: *mut InkRibbonVertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64 {
+    let op = |engine: &mut InkEngine| {
+        validate_slice_output(out_verts, out_cap)?;
+        validate_optional_output_ptr(out_patch)?;
+        let (state, points) = stored_render_inputs(
+            &engine.id_to_internal,
+            &engine.stored_strokes,
+            (stroke_id_lo, stroke_id_hi),
+        )?;
+        if is_stamp_brush(state.desc.kind) {
+            return Err(InkFfiStatus::InvalidArgument);
+        }
+        let verts = &mut engine.scratch_out_ribbon;
+        verts.clear();
+        append_baked_stroke(&mut engine.brush_engine, &state, points, verts)?;
+        if verts.len() > engine.max_vertex_capacity {
+            return Err(InkFfiStatus::OutOfMemory);
+        }
+        // SAFETY: Output pointers validated above. The caller guarantees lifetime and exclusivity.
+        unsafe { write_mesh(&state, verts, verts.len(), out_verts, out_cap, out_patch) }
+    };
+    // SAFETY: The caller serializes access to the live handle.
+    unsafe { with_engine_packed(eng, op) }
+}
+
+/// Draws stored stamps using the original stroke seed. Returns a packed count or
+/// `u64::MAX` on failure. Only `BufferTooSmall` permits retry with a larger output.
+///
+/// # Safety
+/// The caller must serialize access to a live engine. The non-null output must hold
+/// `out_cap` aligned, writable instances. A non-null patch must be aligned and writable.
+/// Both outputs must be disjoint from each other and the engine.
+#[no_mangle]
+pub unsafe extern "C" fn ink_page_render_stamps_into(
+    eng: *mut InkEngine,
+    stroke_id_lo: u64,
+    stroke_id_hi: u64,
+    out_stamps: *mut StampInstance,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> u64 {
+    let op = |engine: &mut InkEngine| {
+        validate_slice_output(out_stamps, out_cap)?;
+        validate_optional_output_ptr(out_patch)?;
+        let (state, points) = stored_render_inputs(
+            &engine.id_to_internal,
+            &engine.stored_strokes,
+            (stroke_id_lo, stroke_id_hi),
+        )?;
+        if !is_stamp_brush(state.desc.kind) {
+            return Err(InkFfiStatus::InvalidArgument);
+        }
+        let BrushRenderOutput::Stamps { instances, .. } = engine
+            .brush_engine
+            .render_persisted_stroke(&state.desc, points, state.stroke_seed)
+            .map_err(status_from_render_error)?
+        else {
+            return Err(InkFfiStatus::InvalidArgument);
+        };
+        if instances.len() > engine.max_stamp_capacity {
+            return Err(InkFfiStatus::OutOfMemory);
+        }
+        // SAFETY: Output pointers validated above. The caller guarantees lifetime and exclusivity.
+        unsafe { write_stamps(&state, instances, out_stamps, out_cap, out_patch) }
+    };
+    // SAFETY: The caller serializes access to the live handle.
+    unsafe { with_engine_packed(eng, op) }
 }
 
 /// Removes a stroke from the active page R*-Tree spatial index (Undo/Redo and CRDT `Tombstone`).
