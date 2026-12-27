@@ -1,6 +1,8 @@
 //! Page and bookmark repository: page metadata CRUD, O(1) `LexoRank` reordering with rebalance,
 //! OCR dirty queue management (`T-039`), and region-aware bookmarks.
 
+use std::collections::HashSet;
+
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +103,68 @@ fn rebalance_document_pages(
 
 /// Inserts or updates a page metadata row and refreshes its parent document's `page_count`.
 pub fn upsert_page(conn: &Connection, page: &PageRow) -> Result<(), StorageError> {
+    let updated_at = write_page_row(conn, page)?;
+    conn.execute(
+        "UPDATE documents
+         SET page_count = (SELECT COUNT(*) FROM pages WHERE document_id = ?1),
+             updated_at_ms = ?2
+         WHERE id = ?1",
+        params![page.document_id, updated_at],
+    )?;
+    Ok(())
+}
+
+/// Brings the page rows of a document in line with its package in one transaction: writes
+/// `changed`, removes every page that is not in `page_order` and refreshes `page_count`.
+pub fn sync_document_pages(
+    conn: &mut Connection,
+    document_id: &str,
+    page_order: &[String],
+    changed: &[PageRow],
+) -> Result<(), StorageError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut updated_at = 0;
+    for page in changed {
+        if page.document_id != document_id {
+            return Err(StorageError::InvalidArgument(format!(
+                "page '{}' does not belong to document '{document_id}'",
+                page.id
+            )));
+        }
+        updated_at = write_page_row(&tx, page)?.max(updated_at);
+    }
+
+    let keep: HashSet<&str> = page_order.iter().map(String::as_str).collect();
+    for page in list_pages(&tx, document_id)? {
+        if keep.contains(page.id.as_str()) {
+            continue;
+        }
+        // The two virtual tables have no foreign keys; bookmarks and region rows cascade.
+        tx.execute(
+            "DELETE FROM ocr_fts5 WHERE document_id = ?1 AND page_id = ?2",
+            params![document_id, page.id],
+        )?;
+        tx.execute(
+            "DELETE FROM spatial_regions
+             WHERE region_id IN (SELECT region_id FROM spatial_region_meta WHERE page_id = ?1)",
+            params![page.id],
+        )?;
+        tx.execute("DELETE FROM pages WHERE id = ?1", params![page.id])?;
+    }
+
+    tx.execute(
+        "UPDATE documents
+         SET page_count = (SELECT COUNT(*) FROM pages WHERE document_id = ?1),
+             updated_at_ms = MAX(updated_at_ms, ?2)
+         WHERE id = ?1",
+        params![document_id, updated_at],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Validates and writes one page row. Returns the `updated_at_ms` it was stored with.
+pub(crate) fn write_page_row(conn: &Connection, page: &PageRow) -> Result<i64, StorageError> {
     if page.id.trim().is_empty() || page.document_id.trim().is_empty() {
         return Err(StorageError::InvalidArgument(
             "page id and document_id must not be empty".to_owned(),
@@ -166,16 +230,7 @@ pub fn upsert_page(conn: &Connection, page: &PageRow) -> Result<(), StorageError
             updated_at,
         ],
     )?;
-
-    conn.execute(
-        "UPDATE documents
-         SET page_count = (SELECT COUNT(*) FROM pages WHERE document_id = ?1),
-             updated_at_ms = ?2
-         WHERE id = ?1",
-        params![page.document_id, updated_at],
-    )?;
-
-    Ok(())
+    Ok(updated_at)
 }
 
 /// Lists all pages belonging to a document ordered by `LexoRank`.
