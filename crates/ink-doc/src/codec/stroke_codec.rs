@@ -89,11 +89,9 @@ fn encode_stroke_points_inks_into(
         ));
     }
 
-    if valid_mask.has(ChannelMask::OPACITY) {
-        if let Some(opacities) = point_opacities {
-            if opacities.len() != points.len() {
-                return Err(CodecError::LimitExceeded("point_opacities length mismatch"));
-            }
+    if let Some(opacities) = point_opacities {
+        if opacities.len() != points.len() {
+            return Err(CodecError::InvalidInput("point_opacities length mismatch"));
         }
     }
 
@@ -416,7 +414,23 @@ pub fn encode_strokes_inkb(strokes: &[StrokeRecord]) -> Result<Vec<u8>, CodecErr
         let inks_len = u32::try_from(inks_scratch.len())
             .map_err(|_| CodecError::LimitExceeded("INKS stream length exceeds u32::MAX"))?;
         write_varint_u32(&mut inkb_buf, inks_len);
+        if inkb_buf.len().saturating_add(inks_scratch.len()) > MAX_DECOMPRESSED_BLOB_BYTES {
+            return Err(CodecError::LimitExceeded(
+                "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+            ));
+        }
         inkb_buf.extend_from_slice(&inks_scratch);
+        if inkb_buf.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+            return Err(CodecError::LimitExceeded(
+                "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+            ));
+        }
+    }
+
+    if inkb_buf.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+        return Err(CodecError::LimitExceeded(
+            "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+        ));
     }
 
     Ok(inkb_buf)
@@ -831,11 +845,156 @@ mod tests {
 
         let mismatch = encode_stroke_points_inks(&pts, mask, Some(&[200]))
             .expect_err("length mismatch must fail");
-        assert!(matches!(mismatch, CodecError::LimitExceeded(_)));
+        assert!(
+            matches!(mismatch, CodecError::InvalidInput(_)),
+            "expected CodecError::InvalidInput, got {mismatch:?}"
+        );
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument, got {mismatch:?}"
+        );
+
+        // Non-opacity mask must also reject mismatched Some(opacities) with InvalidArgument.
+        let vector_mask = ChannelMask::for_brush(BrushKind::Fountain);
+        let vector_mismatch = encode_stroke_points_inks(&pts, vector_mask, Some(&[200]))
+            .expect_err("non-opacity mask length mismatch must fail");
+        assert!(
+            matches!(vector_mismatch, CodecError::InvalidInput(_)),
+            "expected CodecError::InvalidInput for vector mask, got {vector_mismatch:?}"
+        );
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(vector_mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument for vector mask opacity mismatch, got {vector_mismatch:?}"
+        );
+
+        // encode_strokes_inkb must propagate InvalidArgument on opacity length mismatch too.
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: BrushKind::Pencil as u8,
+            width_source: 1,
+            nib_rule: 0,
+            rotation_mode: 0,
+            base_width: 2.0,
+            min_width_mul: 0.3,
+            max_width_mul: 1.8,
+            nib_angle_rad: 0.0,
+            nib_thin: 0.5,
+            streamline: 0.5,
+            opacity: 1.0,
+            rgba_packed: 0xFF00_0000,
+            stamp_spacing: 0.1,
+            flags: 0,
+            reserved: 0,
+        };
+        let bad_rec = StrokeRecord {
+            id: [0x33; 16],
+            brush: BrushKind::Pencil,
+            color_rgba8: 0xFF00_0000,
+            base_width_pt: 2.0,
+            created_at_ms: 0,
+            author_replica: 1,
+            shape_flags: 0,
+            brush_blob: Some(ink_contracts::encode_brush_blob(&cfg)),
+            points: pts.clone(),
+            point_opacities: Some(vec![200]),
+        };
+        let inkb_mismatch = encode_strokes_inkb(&[bad_rec])
+            .expect_err("encode_strokes_inkb opacity mismatch must fail");
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(inkb_mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument from encode_strokes_inkb, got {inkb_mismatch:?}"
+        );
 
         let encoded_default = encode_stroke_points_inks(&pts, mask, None).expect("encode default");
         let (_, _, ops) = decode_stroke_points_inks(&encoded_default).expect("decode default");
         assert_eq!(ops, Some(vec![255, 255]));
+    }
+
+    #[test]
+    fn encode_strokes_inkb_rejects_payload_exceeding_64_mib() {
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: BrushKind::Pencil as u8,
+            width_source: 1,
+            nib_rule: 0,
+            rotation_mode: 0,
+            base_width: 2.0,
+            min_width_mul: 0.3,
+            max_width_mul: 1.8,
+            nib_angle_rad: 0.0,
+            nib_thin: 0.5,
+            streamline: 0.5,
+            opacity: 1.0,
+            rgba_packed: 0xFF00_0000,
+            stamp_spacing: 0.1,
+            flags: 0,
+            reserved: 0,
+        };
+        let blob = ink_contracts::encode_brush_blob(&cfg);
+
+        // Build one high-byte-density Pencil stroke (~29 B/pt * 262_144 pts ~= 7.6 MB per stroke).
+        let pt_a = StrokePoint {
+            x: 1_000_000.0,
+            y: 1_000_000.0,
+            width: 512.0,
+            force: 1.0,
+            tilt_packed: pack_tilt_bits(1023, 2047, 2047),
+            dt_micros: u32::MAX,
+        };
+        let pt_b = StrokePoint {
+            x: -1_000_000.0,
+            y: -1_000_000.0,
+            width: 0.0,
+            force: 0.0,
+            tilt_packed: pack_tilt_bits(0, 0, 0),
+            dt_micros: u32::MAX,
+        };
+        let n = MAX_POINTS_PER_STROKE as usize;
+        let mut points = Vec::with_capacity(n);
+        let mut opacities = Vec::with_capacity(n);
+        for i in 0..n {
+            if (i & 1) == 0 {
+                points.push(pt_a);
+                opacities.push(255);
+            } else {
+                points.push(pt_b);
+                opacities.push(0);
+            }
+        }
+
+        let heavy_stroke = StrokeRecord {
+            id: [0x77; 16],
+            brush: BrushKind::Pencil,
+            color_rgba8: 0xFF00_0000,
+            base_width_pt: 2.0,
+            created_at_ms: 1_765_000_000_000,
+            author_replica: 1,
+            shape_flags: 0,
+            brush_blob: Some(blob),
+            points,
+            point_opacities: Some(opacities),
+        };
+
+        // 10 strokes * ~7.6 MB = ~76 MB > 64 MiB; must abort early inside the loop.
+        let batch = vec![heavy_stroke; 10];
+        let err = match encode_strokes_inkb(&batch) {
+            Ok(buf) => panic!(
+                "encode_strokes_inkb must reject payloads > 64 MiB, got Ok({} bytes)",
+                buf.len()
+            ),
+            Err(err) => err,
+        };
+        assert_eq!(
+            err,
+            CodecError::LimitExceeded("encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES")
+        );
     }
 
     #[test]

@@ -23,7 +23,9 @@ pub use apply::{
     InMemoryStroke,
 };
 pub use arena::{ArenaSlotId, PayloadArena, ARENA_COMPACTION_MIN_SLAB_BYTES};
-pub use command::{Affine2D, HlcTimestamp, OpId, TransactionLabel, UndoCommand, UndoEvent};
+pub use command::{
+    Affine2D, HlcTimestamp, OpId, RecolorChange, TransactionLabel, UndoCommand, UndoEvent,
+};
 pub use history::{
     UndoHistory, DEFAULT_MAX_TRANSACTIONS, DEFAULT_UNDO_BUDGET_BYTES, SINGLE_TX_HARD_CAP_BYTES,
 };
@@ -715,6 +717,7 @@ impl UndoEngine {
                 new_rgba,
                 stroke.record.base_width_pt,
                 new_w,
+                stroke.record.brush_blob,
             ));
             staged.push((pos, updated_record));
         }

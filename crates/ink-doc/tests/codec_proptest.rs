@@ -98,7 +98,7 @@ fn make_brush_config(
         opacity: 0.60 + f32::from(variant % 4) * 0.1,
         rgba_packed: color_rgba8,
         stamp_spacing: 0.125 * f32::from(variant % 6),
-        flags: 0x0001_0000 | u32::from(variant),
+        flags: 0x1000 | u32::from(variant),
         reserved: 0,
     }
 }
@@ -1229,6 +1229,76 @@ fn test_inkb_v2_rejects_mismatched_header_vs_brush_blob() {
         assert!(matches!(err, CodecError::InvalidBrushBlob(_)));
         assert!(matches!(
             InkCoreError::from(err),
+            InkCoreError::CorruptPackage { .. }
+        ));
+    }
+}
+
+#[test]
+fn test_inkb_v2_brush_flags_accepts_bits_0_to_12_and_rejects_reserved_bits_13_to_31() {
+    let (valid_cfg, valid_blob, base_record) = sample_v2_calligraphy_record();
+
+    // All assigned bits 0..=12 (individually and all combined = 0x1FFF) MUST be accepted.
+    for bit in 0..=12u32 {
+        let mut cfg = valid_cfg;
+        cfg.flags = 1u32 << bit;
+        let blob = encode_brush_blob(&cfg);
+        let mut rec = base_record.clone();
+        rec.brush_blob = Some(blob);
+        let encoded = encode_strokes_inkb(std::slice::from_ref(&rec))
+            .unwrap_or_else(|e| panic!("flag bit {bit} should be accepted: {e}"));
+        let decoded = decode_strokes_inkb(&encoded)
+            .unwrap_or_else(|e| panic!("flag bit {bit} should decode: {e}"));
+        assert_eq!(decoded[0].brush_blob, Some(blob));
+    }
+    {
+        let mut cfg = valid_cfg;
+        cfg.flags = 0x1FFF;
+        let blob = encode_brush_blob(&cfg);
+        let mut rec = base_record.clone();
+        rec.brush_blob = Some(blob);
+        let encoded = encode_strokes_inkb(std::slice::from_ref(&rec))
+            .expect("all assigned bits 0..=12 (0x1FFF) must be accepted");
+        let decoded = decode_strokes_inkb(&encoded).expect("decode 0x1FFF");
+        assert_eq!(decoded[0].brush_blob, Some(blob));
+    }
+
+    // Every reserved bit 13..=31 MUST be rejected on both write (InvalidArgument)
+    // and read (CorruptPackage).
+    for bit in 13..=31u32 {
+        let mut cfg = valid_cfg;
+        cfg.flags = (1u32 << bit) | 0x0005;
+        let bad_blob = encode_brush_blob(&cfg);
+
+        let mut write_rec = base_record.clone();
+        write_rec.brush_blob = Some(bad_blob);
+        let write_err = encode_strokes_inkb(std::slice::from_ref(&write_rec))
+            .expect_err(&format!("reserved flag bit {bit} must fail write"));
+        assert!(
+            matches!(write_err, CodecError::InvalidBrushInput(_)),
+            "bit {bit} write expected InvalidBrushInput, got {write_err:?}"
+        );
+        assert!(matches!(
+            InkCoreError::from(write_err),
+            InkCoreError::InvalidArgument { .. }
+        ));
+
+        let raw = build_v2_with_tampered_second(
+            &base_record,
+            valid_blob,
+            base_record.brush as u8,
+            base_record.color_rgba8,
+            quantize_width(base_record.base_width_pt) as u32,
+            bad_blob,
+        );
+        let read_err = decode_strokes_inkb(&raw)
+            .expect_err(&format!("reserved flag bit {bit} must fail read"));
+        assert!(
+            matches!(read_err, CodecError::InvalidBrushBlob(_)),
+            "bit {bit} read expected InvalidBrushBlob, got {read_err:?}"
+        );
+        assert!(matches!(
+            InkCoreError::from(read_err),
             InkCoreError::CorruptPackage { .. }
         ));
     }

@@ -1286,7 +1286,7 @@ fn test_atomic_rollback_on_failing_command_inside_multi_command_undo() {
             op_id: op1,
             page_id: "page-0".to_string(),
             layer_id: "layer-0".to_string(),
-            changes: vec![("does-not-exist".to_string(), 1, 2, 1.0, 2.0)],
+            changes: vec![("does-not-exist".to_string(), 1, 2, 1.0, 2.0, None)],
         })
         .expect("push broken recolor");
 
@@ -1410,7 +1410,7 @@ fn test_failed_undo_under_over_budget_redo_preserves_older_history() {
             op_id: op2,
             page_id: "p1".to_string(),
             layer_id: "l1".to_string(),
-            changes: vec![("non-existent-stroke".to_string(), 1, 2, 1.0, 2.0)],
+            changes: vec![("non-existent-stroke".to_string(), 1, 2, 1.0, 2.0, None)],
         })
         .expect("push broken tx2");
     engine.commit_transaction().expect("commit tx2");
@@ -1660,7 +1660,7 @@ fn make_e2e_calligraphy_fixture(
         opacity: 0.85,
         rgba_packed: 0xFF12_3456,
         stamp_spacing: 0.15,
-        flags: 0x0003_0005,
+        flags: 0x1005,
         reserved: 0,
     };
     let custom_blob = encode_brush_blob(&custom_cfg);
@@ -1830,4 +1830,119 @@ fn test_end_to_end_draw_delete_undo_recolor_save_undo_resave_reload_brush_blob()
         decode_brush_blob(&reloaded_2[0].brush_blob.unwrap()).unwrap(),
         custom_cfg
     );
+}
+
+#[test]
+fn test_recolor_undo_restores_exact_old_brush_blob_bit_for_bit_including_coalesced() {
+    let mut doc = starter_doc();
+    let mut engine = UndoEngine::with_defaults();
+    let mut seq = SeqGen::new();
+
+    // Stroke 1: brush_blob.base_width = 2.500_001 while record.base_width_pt = 2.50
+    // (same 0.01pt quantized width, distinct IEEE-754 f32 bits).
+    let mut s1 = make_stroke("s-bits-1", 101, 4);
+    s1.record.base_width_pt = 2.50_f32;
+    let mut cfg1 = decode_brush_blob(&s1.record.brush_blob.expect("s1 blob")).expect("cfg1");
+    cfg1.base_width = 2.500_001_f32;
+    let exact_blob_1 = encode_brush_blob(&cfg1);
+    s1.record.brush_blob = Some(exact_blob_1);
+
+    // Stroke 2: brush_blob has -0.0_f32 bits in base_width while record.base_width_pt = +0.0_f32.
+    let mut s2 = make_stroke("s-bits-2", 102, 4);
+    s2.record.base_width_pt = 0.0_f32;
+    let mut cfg2 = decode_brush_blob(&s2.record.brush_blob.expect("s2 blob")).expect("cfg2");
+    cfg2.base_width = -0.0_f32;
+    let exact_blob_2 = encode_brush_blob(&cfg2);
+    s2.record.brush_blob = Some(exact_blob_2);
+
+    let hlc0 = seq.next_hlc(1_000);
+    engine
+        .begin_transaction(hlc0, TransactionLabel::DrawStroke)
+        .expect("begin add");
+    let op0 = seq.next_op(hlc0);
+    engine
+        .record_add_stroke(&mut doc, op0, "page-0", "layer-0", s1)
+        .expect("add s1");
+    let op1 = seq.next_op(hlc0);
+    engine
+        .record_add_stroke(&mut doc, op1, "page-0", "layer-0", s2)
+        .expect("add s2");
+    engine.commit_transaction().expect("commit add");
+
+    let hash_before = doc.state_sha256();
+
+    // Single recolor -> Undo -> verify exact 49-byte original blobs restored bit-for-bit!
+    let hlc1 = seq.next_hlc(1_000);
+    let op_r1 = seq.next_op(hlc1);
+    engine
+        .begin_transaction(hlc1, TransactionLabel::RecolorSelection)
+        .expect("begin r1");
+    engine
+        .record_recolor_strokes(
+            &mut doc,
+            op_r1,
+            "page-0",
+            "layer-0",
+            &[
+                ("s-bits-1".to_string(), 0xFF11_2233, 4.0),
+                ("s-bits-2".to_string(), 0xFF44_5566, 3.0),
+            ],
+        )
+        .expect("recolor r1");
+    engine.commit_transaction().expect("commit r1");
+
+    // Second recolor 100 ms later -> coalesces into r1!
+    let hlc2 = seq.next_hlc(100);
+    let op_r2 = seq.next_op(hlc2);
+    engine
+        .begin_transaction(hlc2, TransactionLabel::RecolorSelection)
+        .expect("begin r2");
+    engine
+        .record_recolor_strokes(
+            &mut doc,
+            op_r2,
+            "page-0",
+            "layer-0",
+            &[
+                ("s-bits-1".to_string(), 0xFFAA_BBCC, 7.25),
+                ("s-bits-2".to_string(), 0xFFDD_EEFF, 5.5),
+            ],
+        )
+        .expect("recolor r2");
+    engine.commit_transaction().expect("commit r2");
+    assert_eq!(engine.undo_depth(), 2, "r1 and r2 must coalesce");
+
+    let hash_after_coalesced = doc.state_sha256();
+
+    // Undo coalesced recolor -> MUST restore exact_blob_1 & exact_blob_2 bit-for-bit!
+    engine.undo(&mut doc).expect("undo coalesced recolor");
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[0].record.brush_blob,
+        Some(exact_blob_1),
+        "Undo must restore exact original 49-byte brush_blob for s1 without regenerating"
+    );
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[1].record.brush_blob,
+        Some(exact_blob_2),
+        "Undo must restore exact original 49-byte brush_blob (-0.0 bits) for s2 without regenerating"
+    );
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[0]
+            .record
+            .base_width_pt
+            .to_bits(),
+        2.50_f32.to_bits()
+    );
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[1]
+            .record
+            .base_width_pt
+            .to_bits(),
+        0.0_f32.to_bits()
+    );
+    assert_eq!(doc.state_sha256(), hash_before);
+
+    // Redo -> applies final coalesced color & width via set_color_and_width!
+    engine.redo(&mut doc).expect("redo coalesced recolor");
+    assert_eq!(doc.state_sha256(), hash_after_coalesced);
 }

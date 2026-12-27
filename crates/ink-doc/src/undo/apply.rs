@@ -14,7 +14,7 @@ use crate::manifest::{PageId, Sha256Hex, StrokeId};
 use crate::page::{LayerRecord, PageRecord, PdfPagePointer};
 
 use super::arena::{ArenaSlotId, PayloadArena};
-use super::command::UndoCommand;
+use super::command::{RecolorChange, UndoCommand};
 
 /// Fixed 4-byte magic for lossless `InMemoryPage` arena snapshots.
 const PAGE_SNAPSHOT_MAGIC: [u8; 4] = *b"INPG";
@@ -1205,14 +1205,14 @@ fn apply_recolor(
     doc: &mut InMemoryDocument,
     page_id: &str,
     layer_id: &str,
-    changes: &[(StrokeId, u32, u32, f32, f32)],
+    changes: &[RecolorChange],
     forward: bool,
 ) -> Result<Option<[f32; 4]>, DocError> {
     let page = page_mut_or_err(doc, page_id)?;
     let layer = layer_mut_or_err(page, page_id, layer_id)?;
     let mut dirty = None;
 
-    for &(ref sid, old_rgba, new_rgba, old_w, new_w) in changes {
+    for &(ref sid, old_rgba, new_rgba, old_w, new_w, old_brush_blob) in changes {
         let stroke = layer
             .strokes
             .iter_mut()
@@ -1224,12 +1224,13 @@ fn apply_recolor(
                 )
             })?;
         dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
-        let (target_rgba, target_w) = if forward {
-            (new_rgba, new_w)
+        if forward {
+            stroke.record.set_color_and_width(new_rgba, new_w)?;
         } else {
-            (old_rgba, old_w)
-        };
-        stroke.record.set_color_and_width(target_rgba, target_w)?;
+            stroke.record.color_rgba8 = old_rgba;
+            stroke.record.base_width_pt = old_w;
+            stroke.record.brush_blob = old_brush_blob;
+        }
         dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
     }
 

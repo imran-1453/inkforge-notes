@@ -53,12 +53,19 @@ pub fn pdf_path(package_dir: &Path, hash: &str) -> Result<PathBuf, DocError> {
 /// Compresses `raw_payload` with Zstd level 3 (with xxHash64 frame checksum) and stores it
 /// content-addressed at `chunks/<sha256>.zst`, skipping disk writes if already present.
 pub fn put_chunk(package_dir: &Path, raw_payload: &[u8]) -> Result<Sha256Hex, DocError> {
+    if raw_payload.len() > MAX_DECOMPRESSED_CHUNK_BYTES {
+        return Err(DocError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "chunk payload exceeds MAX_DECOMPRESSED_CHUNK_BYTES (64 MiB)",
+        )));
+    }
     let hash = sha256_hex(raw_payload);
     put_chunk_checked(package_dir, &hash, raw_payload)?;
     Ok(hash)
 }
 
-/// Verifies `sha256_hex(raw_payload) == expected_hash`, compresses with Zstd level 3
+/// Verifies `raw_payload.len() <= MAX_DECOMPRESSED_CHUNK_BYTES` and
+/// `sha256_hex(raw_payload) == expected_hash`, compresses with Zstd level 3
 /// (`include_checksum(true)`), and writes atomically to `chunks/<expected_hash>.zst`.
 ///
 /// If `chunks/<expected_hash>.zst` already exists on disk, deduplicates immediately without
@@ -68,6 +75,12 @@ pub fn put_chunk_checked(
     expected_hash: &str,
     raw_payload: &[u8],
 ) -> Result<(), DocError> {
+    if raw_payload.len() > MAX_DECOMPRESSED_CHUNK_BYTES {
+        return Err(DocError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "chunk payload exceeds MAX_DECOMPRESSED_CHUNK_BYTES (64 MiB)",
+        )));
+    }
     if !is_valid_sha256_hex(expected_hash) {
         return Err(DocError::ChunkChecksumMismatch {
             hash: expected_hash.to_owned(),
@@ -266,6 +279,43 @@ mod tests {
         let err = put_chunk_checked(dir.path(), &wrong_hash, b"actual")
             .expect_err("mismatched hash must fail");
         assert!(matches!(err, DocError::ChunkChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn put_chunk_checked_rejects_payload_over_64_mib_without_disk_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let oversized = vec![0u8; MAX_DECOMPRESSED_CHUNK_BYTES + 1];
+        // Even with a valid 64-hex hash string (or any hash), size check must fire first
+        // without creating chunks/ or writing any file to disk.
+        let dummy_hash = "0".repeat(64);
+        let err = put_chunk_checked(dir.path(), &dummy_hash, &oversized)
+            .expect_err("payload > 64 MiB must fail");
+        match err {
+            DocError::Io(io_err) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::InvalidInput);
+                assert!(
+                    io_err.to_string().contains("MAX_DECOMPRESSED_CHUNK_BYTES"),
+                    "unexpected error message: {io_err}"
+                );
+            }
+            other => panic!("expected DocError::Io(InvalidInput), got {other:?}"),
+        }
+        assert!(
+            !dir.path().join("chunks").exists(),
+            "chunks dir must not be created when size guard rejects write"
+        );
+
+        let err2 = put_chunk(dir.path(), &oversized).expect_err("put_chunk > 64 MiB must fail");
+        match err2 {
+            DocError::Io(io_err) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::InvalidInput);
+            }
+            other => panic!("expected DocError::Io(InvalidInput), got {other:?}"),
+        }
+        assert!(
+            !dir.path().join("chunks").exists(),
+            "chunks dir must not be created by put_chunk on oversized payload"
+        );
     }
 
     #[test]

@@ -41,6 +41,9 @@ pub const MAX_DECOMPRESSED_BLOB_BYTES: usize = 64 * 1024 * 1024;
 /// Default `Zstd` compression level for persisted stroke blobs (`Spec 05` `T-025`).
 pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
 
+/// Reserved bitmask for `BrushConfigC::flags` (`bits 13..=31` must be zero per `CONTRACTS.md` §2.5).
+pub const BRUSH_FLAGS_RESERVED_MASK: u32 = !0x1FFF;
+
 /// Exact byte length of an encoded [`InksStrokeHeader`].
 pub const INKS_HEADER_LEN: usize = 6;
 
@@ -225,6 +228,12 @@ pub(crate) fn validate_brush_config(cfg: &BrushConfigC) -> Result<BrushKind, Str
         return Err(format!(
             "non-zero reserved bytes in brush config: {:#010x}",
             cfg.reserved
+        ));
+    }
+    if (cfg.flags & BRUSH_FLAGS_RESERVED_MASK) != 0 {
+        return Err(format!(
+            "non-zero reserved flags bits in brush config: {:#010x}",
+            cfg.flags & BRUSH_FLAGS_RESERVED_MASK
         ));
     }
     let brush = BrushKind::try_from(cfg.brush_kind).map_err(|err| err.to_string())?;
@@ -465,6 +474,8 @@ pub enum CodecError {
     MissingBrushBlob,
     #[error("invalid brush input: {0}")]
     InvalidBrushInput(String),
+    #[error("invalid codec input: {0}")]
+    InvalidInput(&'static str),
     #[error("invalid or inconsistent brush_blob in INKB v2 payload: {0}")]
     InvalidBrushBlob(String),
     #[error("zstd error: {0}")]
@@ -474,9 +485,9 @@ pub enum CodecError {
 impl From<CodecError> for DocError {
     fn from(err: CodecError) -> Self {
         let kind = match err {
-            CodecError::MissingBrushBlob | CodecError::InvalidBrushInput(_) => {
-                std::io::ErrorKind::InvalidInput
-            }
+            CodecError::MissingBrushBlob
+            | CodecError::InvalidBrushInput(_)
+            | CodecError::InvalidInput(_) => std::io::ErrorKind::InvalidInput,
             _ => std::io::ErrorKind::InvalidData,
         };
         Self::Io(std::io::Error::new(kind, err.to_string()))
@@ -486,11 +497,11 @@ impl From<CodecError> for DocError {
 impl From<CodecError> for InkCoreError {
     fn from(err: CodecError) -> Self {
         match err {
-            CodecError::MissingBrushBlob | CodecError::InvalidBrushInput(_) => {
-                Self::InvalidArgument {
-                    detail: err.to_string(),
-                }
-            }
+            CodecError::MissingBrushBlob
+            | CodecError::InvalidBrushInput(_)
+            | CodecError::InvalidInput(_) => Self::InvalidArgument {
+                detail: err.to_string(),
+            },
             _ => Self::CorruptPackage {
                 detail: err.to_string(),
             },
@@ -771,6 +782,14 @@ mod tests {
         assert!(matches!(
             InkCoreError::from(CodecError::InvalidBrushInput("bad".to_string())),
             InkCoreError::InvalidArgument { .. }
+        ));
+        assert!(matches!(
+            InkCoreError::from(CodecError::InvalidInput("bad input")),
+            InkCoreError::InvalidArgument { .. }
+        ));
+        assert!(matches!(
+            DocError::from(CodecError::InvalidInput("bad input")),
+            DocError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::InvalidInput
         ));
         assert!(matches!(
             InkCoreError::from(CodecError::InvalidBrushBlob("corrupt".to_string())),
