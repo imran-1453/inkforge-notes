@@ -73,7 +73,10 @@ final class PageCanvasViewTests: XCTestCase {
         XCTAssertTrue(isIdle, "an idle page must not own a Metal canvas")
         XCTAssertEqual(stage.census.snapshot.liveMetalCanvases, 0)
         XCTAssertEqual(stage.census.snapshot.bitmapBytes, 0)
-        XCTAssertEqual(stage.page.subviews.map(\.alpha), [1, 1, 1, 1], "tiles must be visible again")
+        XCTAssertEqual(stage.page.subviews.map(\.alpha), [1, 1, 1, 1])
+        XCTAssertEqual(
+            stage.page.subviews.map(\.layer.zPosition), [0, 0, 0, 0], "tiles must be visible again"
+        )
     }
 
     func testOnlyOnePageOwnsACanvas() async throws {
@@ -145,9 +148,11 @@ final class PageCanvasViewTests: XCTestCase {
         XCTAssertTrue(try stage.drawFrame(second))
         source.holdQueries()
         stage.finish(second, in: source)
-        // Also proves that Core Animation still asks for tiles below the canvas.
+        // Core Animation must ask for tiles while the canvas covers them, not after it has gone.
         let isDrawingTiles = await eventually { stage.census.snapshot.tilesInFlight > 0 }
         XCTAssertTrue(isDrawingTiles, "no tile was asked for")
+        XCTAssertNotNil(stage.page.canvas, "tiles were asked for only after the canvas had gone")
+        XCTAssertFalse(stage.page.tilesShowThrough, "covered tiles are not redrawn")
 
         // Longer than the timeout and the linger time together.
         try await Task.sleep(for: .milliseconds(2_500))
@@ -158,6 +163,33 @@ final class PageCanvasViewTests: XCTestCase {
         let isGone = await eventually { stage.page.canvas == nil }
         XCTAssertTrue(isGone)
         XCTAssertEqual(stage.census.snapshot.bitmapBytes, 0)
+    }
+
+    /// Core Animation may ask for a tile when the page already looks settled.
+    func testCanvasWaitsForALateTile() async throws {
+        let stage = try await Stage()
+        let source = PageInk([])
+        stage.show(source, isDark: false)
+        let ink = try stage.line(id: 1, role: .highlighter, from: [20, 100], to: [380, 100])
+        XCTAssertTrue(stage.page.beginStroke(role: .highlighter))
+        XCTAssertTrue(try stage.drawFrame(ink))
+        stage.finish(ink, in: source)
+        let isLingering = await eventually {
+            stage.page.isSettled && stage.page.canvas?.showsBase == true
+        }
+        XCTAssertTrue(isLingering)
+
+        source.holdQueries()
+        stage.redrawAllTiles()
+        let isDrawingTiles = await eventually { stage.census.snapshot.tilesInFlight > 0 }
+        XCTAssertTrue(isDrawingTiles, "no tile was asked for")
+        XCTAssertNotNil(stage.page.canvas)
+        try await Task.sleep(for: .milliseconds(2_500))
+        XCTAssertEqual(stage.page.canvas?.showsBase, true, "removed while a tile was being drawn")
+
+        source.releaseQueries()
+        let isGone = await eventually { stage.page.canvas == nil }
+        XCTAssertTrue(isGone)
     }
 
     func testEraserWaitsForTheVisibleInk() async throws {
@@ -221,14 +253,22 @@ final class PageCanvasViewTests: XCTestCase {
         }
     }
 
-    /// Whether a window snapshot holds Metal layers depends on the system, so these pictures are
-    /// only for looking at.
-    func testLiveHighlighterPictures() async throws {
+    /// The highlighter must look the same while drawing, after the pen lift and in the tiles.
+    func testHighlighterKeepsItsColourFromPenToTiles() async throws {
         let stage = try await Stage()
         let pen = try stage.line(id: 1, width: 12, from: [40, 150], to: [360, 150])
         let source = PageInk([pen])
         stage.show(source, isDark: false)
         await stage.settle()
+
+        func check(_ name: String) throws {
+            let picture = try stage.snapshot()
+            stage.attach(picture.image, name: name)
+            let marked = picture.color(at: stage.windowPoint(CGPoint(x: 200, y: 90)))
+            let crossing = picture.color(at: stage.windowPoint(CGPoint(x: 200, y: 150)))
+            assertClose(marked, [1, 0.95, 0.6], "highlighter, \(name)", within: 0.06)
+            assertClose(crossing, [0, 0, 0], "pen, \(name)", within: 0.06)
+        }
 
         let marker = try stage.line(
             id: 2, role: .highlighter, width: 60, rgba: 0x6600_5966, from: [200, 40], to: [200, 260]
@@ -236,21 +276,28 @@ final class PageCanvasViewTests: XCTestCase {
         XCTAssertTrue(stage.page.beginStroke(role: .highlighter))
         XCTAssertTrue(try stage.drawFrame(marker))
         try await Task.sleep(for: .milliseconds(100))
-        stage.attachSnapshot("highlighter-1-live")
+        try check("highlighter-1-live")
+
         stage.finish(marker, in: source)
-        _ = await eventually { stage.page.canvas?.showsBase == true }
-        stage.attachSnapshot("highlighter-2-pen-lifted")
+        let hasBase = await eventually { stage.page.canvas?.showsBase == true }
+        XCTAssertTrue(hasBase)
+        try check("highlighter-2-pen-lifted")
+
+        // Without a pause: the tiles must be there when the canvas goes.
         let isGone = await eventually { stage.page.canvas == nil }
         XCTAssertTrue(isGone)
-        stage.attachSnapshot("highlighter-3-tiles")
+        try check("highlighter-3-tiles")
+        try await Task.sleep(for: .seconds(1))
+        try check("highlighter-4-one-second-later")
     }
 
     private func assertClose(
         _ color: SIMD3<Float>, _ expected: SIMD3<Float>, _ name: String,
+        within tolerance: Float = 0.08,
         file: StaticString = #filePath, line: UInt = #line
     ) {
         let difference = simd_reduce_max(simd_abs(color - expected))
-        XCTAssertLessThan(difference, 0.08, "\(name): \(color)", file: file, line: line)
+        XCTAssertLessThan(difference, tolerance, "\(name): \(color)", file: file, line: line)
     }
 }
 
@@ -375,6 +422,19 @@ private final class Stage {
     func settle() async {
         _ = await eventually { page.isSettled }
         try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// Marks the tiles as outdated without telling the page view.
+    func redrawAllTiles() {
+        func visit(_ layer: CALayer) {
+            if layer is ZeroFadeTiledLayer {
+                layer.setNeedsDisplay()
+            }
+            for sublayer in layer.sublayers ?? [] {
+                visit(sublayer)
+            }
+        }
+        visit(page.layer)
     }
 
     func drawFrame(_ stroke: StrokeGeometry) throws -> Bool {

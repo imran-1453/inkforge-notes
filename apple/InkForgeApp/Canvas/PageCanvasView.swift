@@ -22,9 +22,10 @@ public final class PageCanvasView: UIView {
         var zoom: CGFloat = 0
     }
 
-    /// Tiles below the canvas or the bridge. Core Animation asks for no tiles of a layer that is
-    /// hidden or fully transparent, but at this opacity it does and nobody can see them.
-    private static let coveredAlpha: CGFloat = 0.01
+    /// Opacity of the paper while it hides tiles that lie below it. Core Animation redraws no tiles
+    /// of a layer that is hidden, nearly transparent or behind something opaque, and without new
+    /// tiles there is nothing to hand over to. The last percent cannot be seen.
+    private static let coveringPaperAlpha: CGFloat = 0.99
     /// How long to wait for tiles. Core Animation does not tell when it needs no new ones.
     private static let tileTimeout = Duration.seconds(1)
     /// The canvas survives short pauses, so that writing does not rebuild it for every letter.
@@ -37,7 +38,7 @@ public final class PageCanvasView: UIView {
     public let paperView = UIView()
 
     public var paperColor: UIColor = .white {
-        didSet { paperView.backgroundColor = paperColor }
+        didSet { updatePaperColor() }
     }
 
     /// `false` frees the live canvas and the zoom bridge at once, also in the middle of a stroke.
@@ -55,6 +56,9 @@ public final class PageCanvasView: UIView {
     private(set) var canvas: LazyMetalCanvasView?
     /// `true` when no change is waiting for its tiles.
     private(set) var isSettled = true
+    /// Last resort when no covered tile was redrawn in time: they lie above the paper again, below
+    /// the canvas. Translucent ink looks too dark for a moment, but none is ever missing.
+    private(set) var tilesShowThrough = false
 
     private let resources: CanvasResources
     private let highlighterTiles = InkPlaneView(plane: .highlighter)
@@ -73,6 +77,8 @@ public final class PageCanvasView: UIView {
     private var isBridging = false
     /// Changes the tiles do not know yet.
     private var pendingRects: [InkPlane: CGRect] = [:]
+    /// Planes with a visible change that have not finished a tile since.
+    private var awaitedPlanes: Set<InkPlane> = []
     /// Waits for tiles or, when settled, for the end of `canvasLinger`.
     private var timer: Task<Void, Never>?
     private var waitStart: CFTimeInterval = 0
@@ -82,7 +88,8 @@ public final class PageCanvasView: UIView {
         bridge = VectorTemporaryLayer(census: resources.census)
         super.init(frame: .zero)
         clipsToBounds = true
-        paperView.backgroundColor = paperColor
+        paperView.layer.allowsGroupOpacity = false
+        updatePaperColor()
         bridgeView.isUserInteractionEnabled = false
         bridgeView.layer.addSublayer(bridge)
         for view in [paperView, highlighterTiles, inkTiles, bridgeView] {
@@ -91,7 +98,7 @@ public final class PageCanvasView: UIView {
         // The bridge appears later than it is asked for, and it covers both planes.
         bridgeObservation = bridge.observe(\.isHidden) { [weak self] _, _ in
             guard let self else { return }
-            MainActor.assumeIsolated { self.updateTileOpacity() }
+            MainActor.assumeIsolated { self.updateTileOrder() }
         }
     }
 
@@ -125,8 +132,9 @@ public final class PageCanvasView: UIView {
         bridge.frame = bounds
         CATransaction.commit()
         for tiles in [highlighterTiles, inkTiles] {
+            let plane = tiles.plane
             tiles.showTiles(of: newSource, resources: resources) { [weak self] in
-                self?.tilesDidIdle()
+                self?.tilesDidIdle(on: plane)
             }
         }
         showBridgeIfNeeded()
@@ -305,14 +313,22 @@ public final class PageCanvasView: UIView {
         isDrawing = false
         canvas?.releaseGPUResources()
         canvas = nil
-        updateTileOpacity()
+        tilesShowThrough = false
+        updateTileOrder()
         if !pendingRects.isEmpty {
             redrawPendingTiles()
         }
     }
 
     private func closeCanvasLater() {
-        startTimer(Self.canvasLinger) { $0.closeCanvas() }
+        startTimer(Self.canvasLinger) { view in
+            // Core Animation can ask for a tile late, after everything looked settled.
+            if view.resources.census.snapshot.tilesInFlight > 0 {
+                view.waitForTiles()
+            } else {
+                view.closeCanvas()
+            }
+        }
     }
 
     private func releaseTemporaryPictures() {
@@ -320,6 +336,7 @@ public final class PageCanvasView: UIView {
         timer?.cancel()
         isSettled = true
         isBridging = false
+        awaitedPlanes = []
         bridge.clear()
     }
 
@@ -348,7 +365,7 @@ public final class PageCanvasView: UIView {
                 self.isBridging = false
                 self.bridge.clear()
             }
-            self.updateTileOpacity()
+            self.updateTileOrder()
             self.redrawPendingTiles()
         }
     }
@@ -356,6 +373,9 @@ public final class PageCanvasView: UIView {
     private func redrawPendingTiles() {
         for (plane, rect) in pendingRects {
             tiles(of: plane).redraw(in: rect)
+            if rect.intersects(viewport.visibleRect) {
+                awaitedPlanes.insert(plane)
+            }
         }
         pendingRects = [:]
         waitForTiles()
@@ -367,16 +387,24 @@ public final class PageCanvasView: UIView {
         startTimer(Self.tileTimeout) { view in
             if view.resources.census.snapshot.tilesInFlight > 0 {
                 view.waitForTiles()
+            } else if !view.awaitedPlanes.isEmpty, view.canvas?.showsBase == true,
+                      !view.tilesShowThrough {
+                view.tilesShowThrough = true
+                view.updateTileOrder()
+                view.waitForTiles()
             } else {
                 view.settle()
             }
         }
     }
 
-    private func tilesDidIdle() {
-        guard !isSettled, pendingRects.isEmpty, canvas?.isLoadingBase != true,
-              // Any earlier report is about tiles from before the change.
-              CACurrentMediaTime() - waitStart >= TiledInkDrawer.idleDelay,
+    private func tilesDidIdle(on plane: InkPlane) {
+        // Any earlier report is about tiles from before the change.
+        guard !isSettled, CACurrentMediaTime() - waitStart >= TiledInkDrawer.idleDelay else {
+            return
+        }
+        awaitedPlanes.remove(plane)
+        guard awaitedPlanes.isEmpty, pendingRects.isEmpty, canvas?.isLoadingBase != true,
               resources.census.snapshot.tilesInFlight == 0
         else { return }
         settle()
@@ -386,27 +414,34 @@ public final class PageCanvasView: UIView {
         timer?.cancel()
         isSettled = true
         isBridging = false
+        awaitedPlanes = []
+        let closesNow = tilesShowThrough
+        tilesShowThrough = false
         bridge.clear()
+        updateTileOrder()
         tiledViewport = viewport
         guard let canvas, !isDrawing else { return }
-        if canvas.showsBase, canvasViewport == viewport {
+        if canvas.showsBase, canvasViewport == viewport, !closesNow {
             closeCanvasLater()
         } else {
             closeCanvas()
         }
     }
 
-    private func updateTileOpacity() {
+    /// Puts tiles below the paper while the bridge or the canvas shows their ink.
+    private func updateTileOrder() {
         var covered: [InkPlane] = []
         if !bridge.isHidden {
             covered = InkPlane.allCases
-        } else if let canvas, canvas.showsBase {
+        } else if let canvas, canvas.showsBase, !tilesShowThrough {
             covered = canvas.planes
         }
         UIView.performWithoutAnimation {
             for tiles in [highlighterTiles, inkTiles] {
-                tiles.alpha = covered.contains(tiles.plane) ? Self.coveredAlpha : 1
+                // Unlike a new position among the subviews this keeps the layer tree unchanged.
+                tiles.layer.zPosition = covered.contains(tiles.plane) ? -1 : 0
             }
+            paperView.alpha = covered.isEmpty ? 1 : Self.coveringPaperAlpha
         }
     }
 
@@ -433,6 +468,12 @@ public final class PageCanvasView: UIView {
     }
 
     // MARK: - Helpers
+
+    private func updatePaperColor() {
+        paperView.backgroundColor = paperColor
+        // Seen through the paper while that covers tiles.
+        backgroundColor = paperColor
+    }
 
     private var displayScale: CGFloat {
         window?.screen.scale ?? max(traitCollection.displayScale, 1)
