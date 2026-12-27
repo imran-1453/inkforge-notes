@@ -2484,7 +2484,8 @@ fn cleanup_removes_only_file_names_the_packager_writes() {
 
 #[test]
 fn damaged_clean_page_does_not_block_other_pages() {
-    let damage: [(&str, fn(&Path, &str)); 4] = [
+    type Damage = fn(&Path, &str);
+    let damage: [(&str, Damage); 4] = [
         ("chunk missing", |root, hash| {
             fs::remove_file(root.join(format!("chunks/{hash}.zst"))).unwrap();
         }),
@@ -2558,11 +2559,12 @@ fn unreadable_old_version_of_the_changed_page_falls_back_to_the_callers_total() 
     let (mut base, page, chunk) = package_with_ink(&root);
     base.page_order.push("two".into());
     let two = sample_page("two", Some(chunk.0.clone()), 1);
-    LnotePackager::save_dirty_pages(&root, &base, &[two], &[chunk.clone()], dir.path()).unwrap();
+    let chunks = [chunk];
+    LnotePackager::save_dirty_pages(&root, &base, &[two], &chunks, dir.path()).unwrap();
     fs::remove_file(root.join("pages/ppage.v2.lpage")).unwrap();
     fs::remove_file(root.join("pages/ptwo.v3.lpage")).unwrap();
     base.stroke_count_before_saving = 2;
-    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &chunks, dir.path()).unwrap();
     let saved = LnotePackager::open_basenote(&root).unwrap();
     assert_eq!(saved.stroke_count_before_saving, 2);
 }
