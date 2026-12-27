@@ -10,7 +10,8 @@ use crate::basenote::{basenote_filename, page_filename, parse_page_filename, Bas
 use crate::chunk_store::put_chunk_checked;
 use crate::error::DocError;
 use crate::manifest::{
-    LnoteManifest, Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID, MIN_WRITER_READER_VERSION,
+    required_min_reader_for_raw_chunk, LnoteManifest, Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID,
+    MIN_WRITER_READER_VERSION,
 };
 use crate::page::PageRecord;
 
@@ -22,6 +23,25 @@ pub fn write_recovery_snapshot(
     base: &BaseNoteMeta,
     dirty_pages: &[PageRecord],
     new_chunks: &[(Sha256Hex, Vec<u8>)],
+) -> Result<PathBuf, DocError> {
+    write_recovery_snapshot_with_min_reader(
+        recovery_dir,
+        base,
+        dirty_pages,
+        new_chunks,
+        MIN_WRITER_READER_VERSION,
+    )
+}
+
+/// Writes a self-contained emergency `.lnote` recovery snapshot into
+/// `recovery_dir/<doc_id>_<ulid>.lnote/`, preserving a monotonic `minReader` floor across
+/// both `min_reader_floor` and any `INKB` v2 payloads in `new_chunks`.
+pub fn write_recovery_snapshot_with_min_reader(
+    recovery_dir: &Path,
+    base: &BaseNoteMeta,
+    dirty_pages: &[PageRecord],
+    new_chunks: &[(Sha256Hex, Vec<u8>)],
+    min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
     fs::create_dir_all(recovery_dir)?;
 
@@ -81,10 +101,19 @@ pub fn write_recovery_snapshot(
     let page_count = u32::try_from(snapshot_base.page_order.len()).unwrap_or(u32::MAX);
     let pdf_count = u32::try_from(referenced_pdfs.len()).unwrap_or(u32::MAX);
 
+    let chunks_min_reader = new_chunks
+        .iter()
+        .fold(MIN_WRITER_READER_VERSION, |acc, (_, payload)| {
+            acc.max(required_min_reader_for_raw_chunk(payload))
+        });
+    let min_reader = MIN_WRITER_READER_VERSION
+        .max(min_reader_floor)
+        .max(chunks_min_reader);
+
     let manifest = LnoteManifest {
         format: FORMAT_ID.to_string(),
         format_version: CURRENT_FORMAT_VERSION,
-        min_reader: MIN_WRITER_READER_VERSION,
+        min_reader,
         writer_version: format!("inkforge-{}", env!("CARGO_PKG_VERSION")),
         document_id: snapshot_base.document_id.clone(),
         written_at: format_utc_now_iso8601(),
