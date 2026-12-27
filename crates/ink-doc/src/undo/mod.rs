@@ -684,6 +684,8 @@ impl UndoEngine {
             .ok_or_else(|| malformed_page(page_id, format!("layer '{layer_id}' not found")))?;
 
         let mut seen = HashSet::with_capacity(updates.len());
+        let mut staged: Vec<(usize, crate::codec::StrokeRecord)> =
+            Vec::with_capacity(updates.len());
         let mut changes = Vec::with_capacity(updates.len());
         for &(ref sid, new_rgba, new_w) in updates {
             if !seen.insert(sid.as_str()) {
@@ -692,16 +694,21 @@ impl UndoEngine {
                     format!("duplicate stroke_id '{sid}' in record_recolor_strokes"),
                 ));
             }
-            let stroke = layer
+            let pos = layer
                 .strokes
                 .iter()
-                .find(|s| s.stroke_id == *sid)
+                .position(|s| s.stroke_id == *sid)
                 .ok_or_else(|| {
                     malformed_page(
                         page_id,
                         format!("stroke '{sid}' not found on layer '{layer_id}'"),
                     )
                 })?;
+            let Some(stroke) = layer.strokes.get(pos) else {
+                return Err(malformed_page(page_id, "stroke vanished during recolor"));
+            };
+            let mut updated_record = stroke.record.clone();
+            updated_record.set_color_and_width(new_rgba, new_w)?;
             changes.push((
                 sid.clone(),
                 stroke.record.color_rgba8,
@@ -709,14 +716,15 @@ impl UndoEngine {
                 stroke.record.base_width_pt,
                 new_w,
             ));
+            staged.push((pos, updated_record));
         }
 
         let mut dirty = None;
-        for &(ref sid, _, new_rgba, _, new_w) in &changes {
-            if let Some(stroke) = layer.strokes.iter_mut().find(|s| s.stroke_id == *sid) {
+        for (pos, updated_record) in staged {
+            if let Some(stroke) = layer.strokes.get_mut(pos) {
                 dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
-                stroke.record.color_rgba8 = new_rgba;
-                stroke.record.base_width_pt = new_w;
+                stroke.record = updated_record;
+                dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
             }
         }
 

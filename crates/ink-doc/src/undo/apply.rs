@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
 
-use ink_contracts::{Affine2D, StrokePoint};
+use ink_contracts::{Affine2D, StrokePoint, BRUSH_BLOB_V1_LEN};
 use sha2::{Digest, Sha256};
 
 use crate::codec::{BrushKind, StrokeRecord};
@@ -18,8 +18,8 @@ use super::command::UndoCommand;
 
 /// Fixed 4-byte magic for lossless `InMemoryPage` arena snapshots.
 const PAGE_SNAPSHOT_MAGIC: [u8; 4] = *b"INPG";
-/// Snapshot format version (`0x01`).
-const PAGE_SNAPSHOT_VERSION: u8 = 0x01;
+/// Snapshot format version (`0x02` includes optional `brush_blob`).
+const PAGE_SNAPSHOT_VERSION: u8 = 0x02;
 /// Hard cap on pre-allocation when decoding vectors from arena snapshots.
 const MAX_PREALLOC_ELEMS: usize = 4_096;
 
@@ -1224,13 +1224,12 @@ fn apply_recolor(
                 )
             })?;
         dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
-        if forward {
-            stroke.record.color_rgba8 = new_rgba;
-            stroke.record.base_width_pt = new_w;
+        let (target_rgba, target_w) = if forward {
+            (new_rgba, new_w)
         } else {
-            stroke.record.color_rgba8 = old_rgba;
-            stroke.record.base_width_pt = old_w;
-        }
+            (old_rgba, old_w)
+        };
+        stroke.record.set_color_and_width(target_rgba, target_w)?;
         dirty = union_dirty_rect(dirty, stroke.bounding_box_pt());
     }
 
@@ -1860,6 +1859,13 @@ fn hash_stroke_record(h: &mut Sha256, rec: &StrokeRecord) {
     hash_i64(h, rec.created_at_ms);
     hash_u64(h, rec.author_replica);
     hash_u8(h, rec.shape_flags);
+    match &rec.brush_blob {
+        None => hash_u8(h, 0),
+        Some(blob) => {
+            hash_u8(h, 1);
+            h.update(blob);
+        }
+    }
     hash_u64(h, rec.points.len() as u64);
     for pt in &rec.points {
         hash_f32(h, pt.x);
@@ -1961,6 +1967,13 @@ fn write_stroke_record(out: &mut Vec<u8>, rec: &StrokeRecord) -> Result<(), DocE
     out.extend_from_slice(&rec.created_at_ms.to_le_bytes());
     out.extend_from_slice(&rec.author_replica.to_le_bytes());
     out.push(rec.shape_flags);
+    match &rec.brush_blob {
+        None => out.push(0),
+        Some(blob) => {
+            out.push(1);
+            out.extend_from_slice(blob);
+        }
+    }
     write_len(out, rec.points.len())?;
     for pt in &rec.points {
         out.extend_from_slice(&pt.x.to_bits().to_le_bytes());
@@ -2145,6 +2158,13 @@ fn read_stroke_record(cursor: &mut &[u8]) -> Result<StrokeRecord, DocError> {
     let created_at_ms = read_i64(cursor)?;
     let author_replica = read_u64(cursor)?;
     let shape_flags = read_u8(cursor)?;
+    let brush_blob = match read_u8(cursor)? {
+        0 => None,
+        1 => Some(read_array::<BRUSH_BLOB_V1_LEN>(cursor)?),
+        other => {
+            return Err(invalid_data(format!("invalid brush_blob tag {other}")));
+        }
+    };
     let point_count = read_len(cursor)?;
     let mut points = Vec::with_capacity(point_count.min(MAX_PREALLOC_ELEMS));
     for _ in 0..point_count {
@@ -2177,6 +2197,7 @@ fn read_stroke_record(cursor: &mut &[u8]) -> Result<StrokeRecord, DocError> {
         created_at_ms,
         author_replica,
         shape_flags,
+        brush_blob,
         points,
         point_opacities,
     })

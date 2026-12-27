@@ -3,12 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use ink_contracts::{decode_brush_blob, encode_brush_blob, BrushConfigC, BRUSH_BLOB_V1_LEN};
+use ink_doc::chunk_store;
 use ink_doc::{
-    Affine2D, BrushKind, HlcTimestamp, InMemoryDocument, InMemoryLayer, InMemoryPage,
-    InMemoryStroke, LayerRecord, OpId, PageRecord, StrokePoint, StrokeRecord, TransactionLabel,
-    UndoCommand, UndoEngine, DEFAULT_UNDO_BUDGET_BYTES, SINGLE_TX_HARD_CAP_BYTES,
+    decode_strokes_inkb, encode_strokes_inkb, load_page_snapshot, store_page_snapshot, Affine2D,
+    BaseNoteMeta, BrushKind, DocumentKind, HlcTimestamp, InMemoryDocument, InMemoryLayer,
+    InMemoryPage, InMemoryStroke, LayerRecord, LnotePackager, OpId, PageRecord, PayloadArena,
+    StrokePoint, StrokeRecord, TransactionLabel, UndoCommand, UndoEngine,
+    DEFAULT_UNDO_BUDGET_BYTES, SINGLE_TX_HARD_CAP_BYTES,
 };
 use proptest::prelude::*;
+use tempfile::TempDir;
 
 // ---------------------------------------------------------------------------
 // Deterministic test fixtures
@@ -144,20 +149,56 @@ fn make_stroke(stroke_id: &str, seed: u64, point_count: usize) -> InMemoryStroke
             .collect()
     });
 
+    let color_rgba8 = 0xFF00_0000 | (next_u32() & 0x00FF_FFFF);
+    let base_width_pt = 2.25 + ((seed % 5) as f32) * 0.5;
+    let brush_blob = Some(make_test_brush_blob(
+        brush,
+        color_rgba8,
+        base_width_pt,
+        seed,
+    ));
+
     InMemoryStroke {
         stroke_id: stroke_id.to_string(),
         record: StrokeRecord {
             id: id_bytes,
             brush,
-            color_rgba8: 0xFF00_0000 | (next_u32() & 0x00FF_FFFF),
-            base_width_pt: 2.25 + ((seed % 5) as f32) * 0.5,
+            color_rgba8,
+            base_width_pt,
             created_at_ms: 1_765_000_000_000 + seed.cast_signed(),
             author_replica: 77,
             shape_flags: (seed % 4) as u8,
+            brush_blob,
             points,
             point_opacities,
         },
     }
+}
+
+fn make_test_brush_blob(
+    brush: BrushKind,
+    color_rgba8: u32,
+    base_width_pt: f32,
+    seed: u64,
+) -> [u8; BRUSH_BLOB_V1_LEN] {
+    let cfg = BrushConfigC {
+        brush_kind: brush as u8,
+        width_source: (seed % 5) as u8,
+        nib_rule: (seed % 3) as u8,
+        rotation_mode: (seed % 5) as u8,
+        base_width: base_width_pt,
+        min_width_mul: 0.35,
+        max_width_mul: 1.75,
+        nib_angle_rad: std::f32::consts::FRAC_PI_6,
+        nib_thin: 0.25,
+        streamline: 0.45,
+        opacity: 0.9,
+        rgba_packed: color_rgba8,
+        stamp_spacing: 0.2,
+        flags: (seed as u32) & 0x00FF,
+        reserved: 0,
+    };
+    encode_brush_blob(&cfg)
 }
 
 fn make_incompressible_stroke(stroke_id: &str, seed: u64, point_count: usize) -> InMemoryStroke {
@@ -193,16 +234,24 @@ fn make_incompressible_stroke(stroke_id: &str, seed: u64, point_count: usize) ->
         });
     }
 
+    let color_rgba8 = 0xFF00_0000 | (next_u32() & 0x00FF_FFFF);
+    let base_width_pt = 2.5;
     InMemoryStroke {
         stroke_id: stroke_id.to_string(),
         record: StrokeRecord {
             id: id_bytes,
             brush: BrushKind::Fountain,
-            color_rgba8: 0xFF00_0000 | (next_u32() & 0x00FF_FFFF),
-            base_width_pt: 2.5,
+            color_rgba8,
+            base_width_pt,
             created_at_ms: 1_765_000_000_000 + seed.cast_signed(),
             author_replica: 77,
             shape_flags: 0,
+            brush_blob: Some(make_test_brush_blob(
+                BrushKind::Fountain,
+                color_rgba8,
+                base_width_pt,
+                seed,
+            )),
             points,
             point_opacities: None,
         },
@@ -1405,4 +1454,380 @@ fn test_failed_undo_under_over_budget_redo_preserves_older_history() {
     assert_eq!(engine.undo_depth(), 2);
     assert_eq!(engine.redo_depth(), 1);
     assert_eq!(engine.arena().live_slot_count(), slots_before);
+}
+
+// ---------------------------------------------------------------------------
+// 8. INKB v2 brush_blob transport, recolor sync, snapshot v2, & full disk cycle
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_lossless_arena_page_snapshot_and_hash_preserve_brush_blob_and_reject_v1() {
+    let mut arena = PayloadArena::new();
+    let with_blob = make_stroke("s-some", 42, 4);
+    let mut without_blob = make_stroke("s-none", 43, 3);
+    without_blob.record.brush_blob = None;
+
+    // 1. Arena lossless strokes preserve both Some and None brush_blob bit-for-bit.
+    let slot = arena
+        .store_strokes_lossless(&[
+            (with_blob.stroke_id.clone(), with_blob.record.clone()),
+            (without_blob.stroke_id.clone(), without_blob.record.clone()),
+        ])
+        .expect("store lossless v2");
+    let loaded = arena.load_strokes_lossless(slot).expect("load lossless v2");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].1.brush_blob, with_blob.record.brush_blob);
+    assert_eq!(loaded[1].1.brush_blob, None);
+
+    // 2. Page snapshot preserves both Some and None brush_blob bit-for-bit.
+    let mut page = make_page("p-snap", "m001", &["l0"]);
+    page.layers[0].strokes.push(with_blob.clone());
+    page.layers[0].strokes.push(without_blob);
+    page.sync_metadata();
+    let page_slot = store_page_snapshot(&mut arena, &page).expect("store page snapshot v2");
+    let loaded_page = load_page_snapshot(&arena, page_slot).expect("load page snapshot v2");
+    assert_eq!(loaded_page, page);
+
+    // 3. state_sha256() reflects brush_blob changes even when color/width stay identical.
+    let mut doc_a = InMemoryDocument {
+        pages: vec![page.clone()],
+    };
+    let hash_a = doc_a.state_sha256();
+    let mut blob_b = doc_a.pages[0].layers[0].strokes[0]
+        .record
+        .brush_blob
+        .expect("some blob");
+    let mut cfg_b = decode_brush_blob(&blob_b).expect("decode blob");
+    cfg_b.streamline = 0.88;
+    blob_b = encode_brush_blob(&cfg_b);
+    doc_a.pages[0].layers[0].strokes[0].record.brush_blob = Some(blob_b);
+    assert_ne!(doc_a.state_sha256(), hash_a);
+
+    // 4. Old v1 internal snapshot tags (INKL v1, INPG v1) are rejected cleanly.
+    let old_inkl_v1 = arena
+        .alloc_zstd(&[b'I', b'N', b'K', b'L', 0x01, 0, 0, 0, 0])
+        .expect("alloc fake INKL v1");
+    assert!(arena.load_strokes_lossless(old_inkl_v1).is_err());
+
+    let old_inpg_v1 = arena
+        .alloc_zstd(&[b'I', b'N', b'P', b'G', 0x01, 0, 0, 0, 0])
+        .expect("alloc fake INPG v1");
+    assert!(load_page_snapshot(&arena, old_inpg_v1).is_err());
+}
+
+#[test]
+fn test_recolor_updates_brush_blob_atomically_and_rejects_invalid_without_partial_mutation() {
+    let mut doc = starter_doc();
+    let mut engine = UndoEngine::with_defaults();
+    let mut seq = SeqGen::new();
+
+    let s1 = make_stroke("s1", 10, 5);
+    let s2 = make_stroke("s2", 11, 5);
+    let orig_s1_blob = s1.record.brush_blob.expect("s1 blob");
+    let orig_s1_cfg = decode_brush_blob(&orig_s1_blob).expect("s1 cfg");
+
+    let hlc0 = seq.next_hlc(1_000);
+    engine
+        .begin_transaction(hlc0, TransactionLabel::DrawStroke)
+        .expect("begin");
+    let op0 = seq.next_op(hlc0);
+    engine
+        .record_add_stroke(&mut doc, op0, "page-0", "layer-0", s1)
+        .expect("add s1");
+    let op1 = seq.next_op(hlc0);
+    engine
+        .record_add_stroke(&mut doc, op1, "page-0", "layer-0", s2)
+        .expect("add s2");
+    engine.commit_transaction().expect("commit");
+
+    let pre_hash = doc.state_sha256();
+
+    // Failing second update (NaN / >512 width) MUST NOT partially mutate s1!
+    for bad_w in [f32::NAN, f32::INFINITY, -1.0, 513.0] {
+        let hlc_bad = seq.next_hlc(1_000);
+        let op_bad = seq.next_op(hlc_bad);
+        engine
+            .begin_transaction(hlc_bad, TransactionLabel::RecolorSelection)
+            .expect("begin bad");
+        let err = engine.record_recolor_strokes(
+            &mut doc,
+            op_bad,
+            "page-0",
+            "layer-0",
+            &[
+                ("s1".to_string(), 0xFFAA_1122, 4.0),
+                ("s2".to_string(), 0xFFBB_3344, bad_w),
+            ],
+        );
+        assert!(err.is_err(), "expected invalid width {bad_w} to fail");
+        assert_eq!(doc.state_sha256(), pre_hash);
+        engine.abort_transaction(&mut doc).expect("abort bad");
+    }
+
+    // Valid recolor updates both StrokeRecord and brush_blob, and undo restores bit-for-bit.
+    let hlc_ok = seq.next_hlc(1_000);
+    let op_ok = seq.next_op(hlc_ok);
+    engine
+        .begin_transaction(hlc_ok, TransactionLabel::RecolorSelection)
+        .expect("begin ok");
+    engine
+        .record_recolor_strokes(
+            &mut doc,
+            op_ok,
+            "page-0",
+            "layer-0",
+            &[("s1".to_string(), 0xFFDE_ADBE, 6.375)],
+        )
+        .expect("recolor s1");
+    engine.commit_transaction().expect("commit ok");
+
+    let rec_after = &doc.pages[0].layers[0].strokes[0].record;
+    assert_eq!(rec_after.color_rgba8, 0xFFDE_ADBE);
+    assert_eq!(rec_after.base_width_pt.to_bits(), 6.375_f32.to_bits());
+    let cfg_after = decode_brush_blob(&rec_after.brush_blob.expect("blob")).expect("cfg");
+    assert_eq!(cfg_after.rgba_packed, 0xFFDE_ADBE);
+    assert_eq!(cfg_after.base_width.to_bits(), 6.375_f32.to_bits());
+    assert_eq!(
+        cfg_after.nib_angle_rad.to_bits(),
+        orig_s1_cfg.nib_angle_rad.to_bits()
+    );
+    assert_eq!(
+        cfg_after.streamline.to_bits(),
+        orig_s1_cfg.streamline.to_bits()
+    );
+    assert_eq!(cfg_after.flags, orig_s1_cfg.flags);
+
+    engine.undo(&mut doc).expect("undo recolor");
+    assert_eq!(doc.state_sha256(), pre_hash);
+    let rec_undone = &doc.pages[0].layers[0].strokes[0].record;
+    assert_eq!(rec_undone.brush_blob, Some(orig_s1_blob));
+}
+
+fn save_and_reload_layer_v2(
+    pkg_dir: &std::path::Path,
+    rec_dir: &std::path::Path,
+    doc: &mut InMemoryDocument,
+) -> Vec<StrokeRecord> {
+    let records: Vec<StrokeRecord> = doc.pages[0].layers[0]
+        .strokes
+        .iter()
+        .map(|s| s.record.clone())
+        .collect();
+    let raw_inkb = encode_strokes_inkb(&records).expect("encode raw INKB v2");
+    let chunk_hash = chunk_store::sha256_hex(&raw_inkb);
+    doc.pages[0].layers[0].meta.stroke_chunk = Some(chunk_hash.clone());
+    doc.pages[0].sync_metadata();
+    let mut updated_base = LnotePackager::open_basenote(pkg_dir).expect("open basenote");
+    updated_base.stroke_count_before_saving =
+        u64::from(doc.pages[0].meta.stroke_count_before_saving);
+    LnotePackager::save_dirty_pages(
+        pkg_dir,
+        &updated_base,
+        std::slice::from_ref(&doc.pages[0].meta),
+        &[(chunk_hash, raw_inkb)],
+        rec_dir,
+    )
+    .expect("save dirty pages");
+
+    let reloaded_page = LnotePackager::load_page(pkg_dir, "page-01").expect("load page");
+    let hash = reloaded_page.layers[0]
+        .stroke_chunk
+        .as_deref()
+        .expect("chunk hash");
+    let disk_raw = chunk_store::read_chunk(pkg_dir, hash).expect("read chunk");
+    decode_strokes_inkb(&disk_raw).expect("decode INKB v2 from disk")
+}
+
+fn make_e2e_calligraphy_fixture(
+    pkg_dir: &std::path::Path,
+) -> (
+    BrushConfigC,
+    [u8; BRUSH_BLOB_V1_LEN],
+    InMemoryStroke,
+    InMemoryDocument,
+) {
+    let custom_cfg = BrushConfigC {
+        brush_kind: BrushKind::Calligraphy as u8,
+        width_source: 2,
+        nib_rule: 1,
+        rotation_mode: 3,
+        base_width: 3.125_789,
+        min_width_mul: 0.2,
+        max_width_mul: 2.1,
+        nib_angle_rad: std::f32::consts::FRAC_PI_4,
+        nib_thin: 0.18,
+        streamline: 0.62,
+        opacity: 0.85,
+        rgba_packed: 0xFF12_3456,
+        stamp_spacing: 0.15,
+        flags: 0x0003_0005,
+        reserved: 0,
+    };
+    let custom_blob = encode_brush_blob(&custom_cfg);
+    let stroke = InMemoryStroke {
+        stroke_id: "stroke-callig-1".to_string(),
+        record: StrokeRecord {
+            id: [0x5A; 16],
+            brush: BrushKind::Calligraphy,
+            color_rgba8: custom_cfg.rgba_packed,
+            base_width_pt: custom_cfg.base_width,
+            created_at_ms: 1_765_000_000_500,
+            author_replica: 77,
+            shape_flags: 0x01,
+            brush_blob: Some(custom_blob),
+            points: vec![
+                StrokePoint {
+                    x: 100.25,
+                    y: 200.50,
+                    width: 3.12,
+                    force: 0.0,
+                    tilt_packed: 0x0012_3456,
+                    dt_micros: 0,
+                },
+                StrokePoint {
+                    x: 112.75,
+                    y: 215.00,
+                    width: 2.85,
+                    force: 0.0,
+                    tilt_packed: 0x0012_3488,
+                    dt_micros: 4_167,
+                },
+            ],
+            point_opacities: None,
+        },
+    };
+    let page = make_page("page-01", "a000", &["layer-01"]);
+    let base = BaseNoteMeta {
+        document_id: "doc-inkb-v2-e2e".to_string(),
+        title: "INKB v2 E2E".to_string(),
+        doc_kind: DocumentKind::Notebook,
+        folder_id: None,
+        order_key: "a0".to_string(),
+        cover_id: None,
+        tags: Vec::new(),
+        stroke_count_before_saving: 0,
+        page_order: vec!["page-01".to_string()],
+        page_generations: BTreeMap::new(),
+        default_template: serde_json::json!({ "kind": "blank" }),
+        thumb_file: None,
+        is_locked: false,
+        vault_header_chunk: None,
+        scroll_bookmark: None,
+        created_at_ms: 1_765_000_000_000,
+        updated_hlc: HlcTimestamp {
+            wall_ms: 1_765_000_000_000,
+            logical: 0,
+            replica_id: 77,
+        },
+    };
+    LnotePackager::create_empty(pkg_dir, &base, &page.meta).expect("create empty pkg");
+    (
+        custom_cfg,
+        custom_blob,
+        stroke,
+        InMemoryDocument { pages: vec![page] },
+    )
+}
+
+#[test]
+fn test_end_to_end_draw_delete_undo_recolor_save_undo_resave_reload_brush_blob() {
+    let tmp = TempDir::new().expect("tempdir");
+    let pkg_dir = tmp.path().join("brush_roundtrip.lnote");
+    let rec_dir = tmp.path().join("recovery");
+    let (custom_cfg, custom_blob, stroke, mut doc) = make_e2e_calligraphy_fixture(&pkg_dir);
+
+    let mut engine = UndoEngine::with_defaults();
+    let mut seq = SeqGen::new();
+
+    // 1. Draw stroke -> 2. Delete & undo -> verify exact custom BrushConfigC / brush_blob.
+    let hlc1 = seq.next_hlc(1_000);
+    let op1 = seq.next_op(hlc1);
+    engine
+        .begin_transaction(hlc1, TransactionLabel::DrawStroke)
+        .expect("begin draw");
+    engine
+        .record_add_stroke(&mut doc, op1, "page-01", "layer-01", stroke)
+        .expect("add stroke");
+    engine.commit_transaction().expect("commit draw");
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[0].record.brush_blob,
+        Some(custom_blob)
+    );
+
+    let hlc2 = seq.next_hlc(1_000);
+    let op2 = seq.next_op(hlc2);
+    engine
+        .begin_transaction(hlc2, TransactionLabel::EraseSweep)
+        .expect("begin erase");
+    engine
+        .record_erase_strokes(
+            &mut doc,
+            op2,
+            "page-01",
+            "layer-01",
+            &["stroke-callig-1".to_string()],
+        )
+        .expect("erase");
+    engine.commit_transaction().expect("commit erase");
+    assert_eq!(doc.pages[0].layers[0].strokes.len(), 0);
+
+    engine.undo(&mut doc).expect("undo erase");
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[0].record.brush_blob,
+        Some(custom_blob)
+    );
+    assert_eq!(
+        decode_brush_blob(&doc.pages[0].layers[0].strokes[0].record.brush_blob.unwrap()).unwrap(),
+        custom_cfg
+    );
+
+    // 3. Recolor & resize -> save with encode_strokes_inkb + LnotePackager -> reload & verify.
+    let (new_rgba, new_width) = (0xFF99_4411, 5.625_123);
+    let mut expected_recolored_cfg = custom_cfg;
+    expected_recolored_cfg.rgba_packed = new_rgba;
+    expected_recolored_cfg.base_width = new_width;
+    let expected_recolored_blob = encode_brush_blob(&expected_recolored_cfg);
+
+    let hlc3 = seq.next_hlc(1_000);
+    let op3 = seq.next_op(hlc3);
+    engine
+        .begin_transaction(hlc3, TransactionLabel::RecolorSelection)
+        .expect("begin recolor");
+    engine
+        .record_recolor_strokes(
+            &mut doc,
+            op3,
+            "page-01",
+            "layer-01",
+            &[("stroke-callig-1".to_string(), new_rgba, new_width)],
+        )
+        .expect("recolor");
+    engine.commit_transaction().expect("commit recolor");
+
+    let reloaded_1 = save_and_reload_layer_v2(&pkg_dir, &rec_dir, &mut doc);
+    assert_eq!(reloaded_1[0].color_rgba8, new_rgba);
+    assert_eq!(reloaded_1[0].base_width_pt.to_bits(), new_width.to_bits());
+    assert_eq!(reloaded_1[0].brush_blob, Some(expected_recolored_blob));
+    assert_eq!(
+        decode_brush_blob(&reloaded_1[0].brush_blob.unwrap()).unwrap(),
+        expected_recolored_cfg
+    );
+
+    // 4. Undo recolor -> re-save -> reload from disk -> exact original BrushConfigC / brush_blob!
+    engine.undo(&mut doc).expect("undo recolor");
+    assert_eq!(
+        doc.pages[0].layers[0].strokes[0].record.brush_blob,
+        Some(custom_blob)
+    );
+    let reloaded_2 = save_and_reload_layer_v2(&pkg_dir, &rec_dir, &mut doc);
+    assert_eq!(reloaded_2[0].color_rgba8, custom_cfg.rgba_packed);
+    assert_eq!(
+        reloaded_2[0].base_width_pt.to_bits(),
+        custom_cfg.base_width.to_bits()
+    );
+    assert_eq!(reloaded_2[0].brush_blob, Some(custom_blob));
+    assert_eq!(
+        decode_brush_blob(&reloaded_2[0].brush_blob.unwrap()).unwrap(),
+        custom_cfg
+    );
 }

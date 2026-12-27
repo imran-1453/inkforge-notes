@@ -1,9 +1,14 @@
-//! Canonical `INKS` v1 single-stroke header, `INKB` v1 multi-stroke batch envelope header,
-//! channel bitmasks, brush identifiers, and deterministic codec errors (`CONTRACTS.md` §5.4).
+//! Canonical `INKS` v1 single-stroke header, `INKB` v1/v2 multi-stroke batch envelope header,
+//! channel bitmasks, brush identifiers, `brush_blob` validation, and deterministic codec errors
+//! (`CONTRACTS.md` §5.4–§5.5).
 
-use ink_contracts::{InkCoreError, StrokePoint};
+use ink_contracts::{
+    decode_brush_blob, encode_brush_blob, BrushConfigC, InkCoreError, StrokePoint,
+    BRUSH_BLOB_V1_LEN,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::codec::quantize::MAX_WIDTH_PT;
 use crate::error::DocError;
 
 /// Fixed 4-byte magic for a canonical single-stroke `INKS` v1 stream (`CONTRACTS.md` §5.4).
@@ -12,11 +17,17 @@ pub const INKS_MAGIC: [u8; 4] = *b"INKS";
 /// Canonical `INKS` stream codec version (`0x01`).
 pub const INKS_CODEC_VERSION: u8 = 0x01;
 
-/// Fixed 4-byte magic for a multi-stroke `INKB` v1 batch envelope (`CONTRACTS.md` §5.4).
+/// Fixed 4-byte magic for a multi-stroke `INKB` batch envelope (`CONTRACTS.md` §5.4).
 pub const INKB_MAGIC: [u8; 4] = *b"INKB";
 
-/// Canonical `INKB` batch envelope version (`0x01`).
-pub const INKB_BATCH_VERSION: u8 = 0x01;
+/// Legacy `INKB` batch envelope version (`0x01`, without per-stroke `brush_blob`).
+pub const INKB_BATCH_VERSION_V1: u8 = 0x01;
+
+/// Current `INKB` batch envelope version (`0x02`, with 49-byte canonical `brush_blob`).
+pub const INKB_BATCH_VERSION_V2: u8 = 0x02;
+
+/// Default `INKB` batch envelope version written by the encoder (`0x02`).
+pub const INKB_BATCH_VERSION: u8 = INKB_BATCH_VERSION_V2;
 
 /// Maximum number of strokes permitted in a single `INKB` blob (`OOM` `DoS` guard).
 pub const MAX_STROKES_PER_BLOB: u32 = 250_000;
@@ -144,7 +155,7 @@ impl ChannelMask {
     }
 }
 
-/// Complete persisted stroke record serialized inside an `INKB` v1 batch envelope (`Spec 05` §3).
+/// Complete persisted stroke record serialized inside an `INKB` v1/v2 batch envelope (`Spec 05` §3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrokeRecord {
     /// 128-bit raw `ULID`/`UUID` bytes in canonical big-endian order.
@@ -161,10 +172,126 @@ pub struct StrokeRecord {
     pub author_replica: u64,
     /// Shape metadata flags (`bit0=is_outline_shape`, `bit1=is_filled_shape`, `bit2=closed_path`).
     pub shape_flags: u8,
+    /// Canonical 49-byte `brush_blob` v1 payload (`CONTRACTS.md` §5.5).
+    /// `None` when decoded from legacy `INKB` v1; required (`Some`) when writing `INKB` v2.
+    pub brush_blob: Option<[u8; BRUSH_BLOB_V1_LEN]>,
     /// Persisted 24-byte `StrokePoint` samples.
     pub points: Vec<StrokePoint>,
     /// Optional per-point opacity values (`[0..=255]`), present when [`ChannelMask::OPACITY`] is set.
     pub point_opacities: Option<Vec<u8>>,
+}
+
+impl StrokeRecord {
+    /// Atomically updates `color_rgba8`, `base_width_pt`, and (when present) the embedded
+    /// `brush_blob`'s `rgba_packed` and `base_width` fields.
+    ///
+    /// Rejects non-finite or out-of-range widths (`0.0..=512.0`) and invalid `brush_blob`
+    /// payloads BEFORE mutating `self`.
+    pub fn set_color_and_width(
+        &mut self,
+        color_rgba8: u32,
+        base_width_pt: f32,
+    ) -> Result<(), CodecError> {
+        if !base_width_pt.is_finite() || !(0.0..=MAX_WIDTH_PT).contains(&base_width_pt) {
+            return Err(CodecError::InvalidBrushInput(format!(
+                "base_width_pt must be finite and within 0.0..={MAX_WIDTH_PT}, got {base_width_pt}"
+            )));
+        }
+
+        let updated_blob = if let Some(blob) = self.brush_blob {
+            let mut cfg = decode_brush_blob(&blob)
+                .map_err(|err| CodecError::InvalidBrushInput(err.to_string()))?;
+            validate_brush_config(&cfg).map_err(CodecError::InvalidBrushInput)?;
+            cfg.rgba_packed = color_rgba8;
+            cfg.base_width = base_width_pt;
+            Some(encode_brush_blob(&cfg))
+        } else {
+            None
+        };
+
+        self.color_rgba8 = color_rgba8;
+        self.base_width_pt = base_width_pt;
+        if let Some(blob) = updated_blob {
+            self.brush_blob = Some(blob);
+        }
+        Ok(())
+    }
+}
+
+/// Validates all enum discriminants, finiteness, and numeric invariants of a decoded
+/// [`BrushConfigC`] per `CONTRACTS.md` §5.4 and §5.5.
+pub(crate) fn validate_brush_config(cfg: &BrushConfigC) -> Result<BrushKind, String> {
+    if cfg.reserved != 0 {
+        return Err(format!(
+            "non-zero reserved bytes in brush config: {:#010x}",
+            cfg.reserved
+        ));
+    }
+    let brush = BrushKind::try_from(cfg.brush_kind).map_err(|err| err.to_string())?;
+    if cfg.width_source > 4 {
+        return Err(format!("invalid width_source: {}", cfg.width_source));
+    }
+    if cfg.nib_rule > 2 {
+        return Err(format!("invalid nib_rule: {}", cfg.nib_rule));
+    }
+    if cfg.rotation_mode > 4 {
+        return Err(format!("invalid rotation_mode: {}", cfg.rotation_mode));
+    }
+
+    let float_fields = [
+        ("base_width", cfg.base_width),
+        ("min_width_mul", cfg.min_width_mul),
+        ("max_width_mul", cfg.max_width_mul),
+        ("nib_angle_rad", cfg.nib_angle_rad),
+        ("nib_thin", cfg.nib_thin),
+        ("streamline", cfg.streamline),
+        ("opacity", cfg.opacity),
+        ("stamp_spacing", cfg.stamp_spacing),
+    ];
+    for (name, val) in float_fields {
+        if !val.is_finite() {
+            return Err(format!("non-finite brush field {name}: {val}"));
+        }
+    }
+
+    if !(0.0..=MAX_WIDTH_PT).contains(&cfg.base_width) {
+        return Err(format!(
+            "base_width {} out of range 0.0..={MAX_WIDTH_PT}",
+            cfg.base_width
+        ));
+    }
+    if cfg.min_width_mul < 0.0 {
+        return Err(format!(
+            "min_width_mul {} must be >= 0.0",
+            cfg.min_width_mul
+        ));
+    }
+    if cfg.max_width_mul < cfg.min_width_mul {
+        return Err(format!(
+            "max_width_mul {} < min_width_mul {}",
+            cfg.max_width_mul, cfg.min_width_mul
+        ));
+    }
+    if !(0.0..=1.0).contains(&cfg.nib_thin) {
+        return Err(format!("nib_thin {} out of range 0.0..=1.0", cfg.nib_thin));
+    }
+    if !(0.0..=1.0).contains(&cfg.streamline) {
+        return Err(format!(
+            "streamline {} out of range 0.0..=1.0",
+            cfg.streamline
+        ));
+    }
+    if !(0.0..=1.0).contains(&cfg.opacity) {
+        return Err(format!("opacity {} out of range 0.0..=1.0", cfg.opacity));
+    }
+    if cfg.stamp_spacing < 0.0 {
+        return Err(format!(
+            "stamp_spacing {} must be >= 0.0",
+            cfg.stamp_spacing
+        ));
+    }
+
+    Ok(brush)
 }
 
 /// Canonical 6-byte `INKS` v1 single-stroke header (`CONTRACTS.md` §5.4).
@@ -226,11 +353,11 @@ impl InksStrokeHeader {
     }
 }
 
-/// Canonical 10-byte `INKB` v1 multi-stroke batch envelope header (`CONTRACTS.md` §5.4).
+/// Canonical 10-byte `INKB` v1/v2 multi-stroke batch envelope header (`CONTRACTS.md` §5.4).
 ///
 /// Byte layout:
 /// - `0..4`: `magic` (`b"INKB"`)
-/// - `4`: `batch_version` (`0x01`)
+/// - `4`: `batch_version` (`0x01` or `0x02`)
 /// - `5`: `reserved` (`0x00`; non-zero rejected with [`CodecError::UnsupportedVersion`])
 /// - `6..10`: `stroke_count` (`u32` little-endian, `<= MAX_STROKES_PER_BLOB`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,8 +369,22 @@ pub struct InkbBatchHeader {
 }
 
 impl InkbBatchHeader {
-    /// Constructs a validated `INKB` v1 batch header for `stroke_count`.
+    /// Constructs a validated default (`INKB` v2) batch header for `stroke_count`.
     pub fn new(stroke_count: u32) -> Result<Self, CodecError> {
+        Self::new_v2(stroke_count)
+    }
+
+    /// Constructs a validated legacy `INKB` v1 batch header for `stroke_count`.
+    pub fn new_v1(stroke_count: u32) -> Result<Self, CodecError> {
+        Self::with_version(INKB_BATCH_VERSION_V1, stroke_count)
+    }
+
+    /// Constructs a validated `INKB` v2 batch header for `stroke_count`.
+    pub fn new_v2(stroke_count: u32) -> Result<Self, CodecError> {
+        Self::with_version(INKB_BATCH_VERSION_V2, stroke_count)
+    }
+
+    fn with_version(batch_version: u8, stroke_count: u32) -> Result<Self, CodecError> {
         if stroke_count > MAX_STROKES_PER_BLOB {
             return Err(CodecError::LimitExceeded(
                 "stroke_count exceeds MAX_STROKES_PER_BLOB",
@@ -251,13 +392,13 @@ impl InkbBatchHeader {
         }
         Ok(Self {
             magic: INKB_MAGIC,
-            batch_version: INKB_BATCH_VERSION,
+            batch_version,
             reserved: 0x00,
             stroke_count,
         })
     }
 
-    /// Appends the 10-byte canonical `INKB` v1 header to `out`.
+    /// Appends the 10-byte canonical `INKB` header to `out`.
     #[allow(clippy::trivially_copy_pass_by_ref)]
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.magic);
@@ -266,7 +407,7 @@ impl InkbBatchHeader {
         out.extend_from_slice(&self.stroke_count.to_le_bytes());
     }
 
-    /// Decodes and validates a 10-byte `INKB` v1 header, returning the header and remaining slice.
+    /// Decodes and validates a 10-byte `INKB` v1 or v2 header, returning the header and remaining slice.
     pub fn decode(input: &[u8]) -> Result<(Self, &[u8]), CodecError> {
         let Some((header_bytes, rest)) = input.split_first_chunk::<INKB_HEADER_LEN>() else {
             return Err(CodecError::UnexpectedEof {
@@ -278,7 +419,7 @@ impl InkbBatchHeader {
         if magic != INKB_MAGIC {
             return Err(CodecError::InvalidMagic);
         }
-        if batch_version != INKB_BATCH_VERSION {
+        if batch_version != INKB_BATCH_VERSION_V1 && batch_version != INKB_BATCH_VERSION_V2 {
             return Err(CodecError::UnsupportedVersion(batch_version));
         }
         if reserved != 0x00 {
@@ -302,8 +443,8 @@ impl InkbBatchHeader {
     }
 }
 
-/// Deterministic error catalog for `INKS` v1 and `INKB` v1 binary stroke codec operations
-/// (`Spec 05` §3).
+/// Deterministic error catalog for `INKS` v1 and `INKB` v1/v2 binary stroke codec operations
+/// (`Spec 05` §3, `CONTRACTS.md` §5.4–§5.5).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CodecError {
     #[error("invalid magic header")]
@@ -320,23 +461,39 @@ pub enum CodecError {
     LimitExceeded(&'static str),
     #[error("unknown brush kind: {0}")]
     UnknownBrushKind(u8),
+    #[error("missing required brush_blob for INKB v2 stroke")]
+    MissingBrushBlob,
+    #[error("invalid brush input: {0}")]
+    InvalidBrushInput(String),
+    #[error("invalid or inconsistent brush_blob in INKB v2 payload: {0}")]
+    InvalidBrushBlob(String),
     #[error("zstd error: {0}")]
     Zstd(String),
 }
 
 impl From<CodecError> for DocError {
     fn from(err: CodecError) -> Self {
-        Self::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            err.to_string(),
-        ))
+        let kind = match err {
+            CodecError::MissingBrushBlob | CodecError::InvalidBrushInput(_) => {
+                std::io::ErrorKind::InvalidInput
+            }
+            _ => std::io::ErrorKind::InvalidData,
+        };
+        Self::Io(std::io::Error::new(kind, err.to_string()))
     }
 }
 
 impl From<CodecError> for InkCoreError {
     fn from(err: CodecError) -> Self {
-        Self::CorruptPackage {
-            detail: err.to_string(),
+        match err {
+            CodecError::MissingBrushBlob | CodecError::InvalidBrushInput(_) => {
+                Self::InvalidArgument {
+                    detail: err.to_string(),
+                }
+            }
+            _ => Self::CorruptPackage {
+                detail: err.to_string(),
+            },
         }
     }
 }
@@ -512,16 +669,30 @@ mod tests {
 
     #[test]
     fn inkb_header_encodes_10_bytes_and_enforces_limits() {
-        let header = InkbBatchHeader::new(42).expect("valid count");
+        let header_v1 = InkbBatchHeader::new_v1(42).expect("valid v1 count");
+        let mut buf_v1 = Vec::new();
+        header_v1.encode(&mut buf_v1);
+        assert_eq!(buf_v1.len(), INKB_HEADER_LEN);
+        assert_eq!(
+            buf_v1,
+            [0x49, 0x4E, 0x4B, 0x42, 0x01, 0x00, 42, 0x00, 0x00, 0x00]
+        );
+        let (decoded_v1, rest_v1) =
+            InkbBatchHeader::decode(&buf_v1).expect("decode valid v1 header");
+        assert_eq!(decoded_v1, header_v1);
+        assert_eq!(rest_v1, b"");
+
+        let header = InkbBatchHeader::new(42).expect("valid v2 count");
+        assert_eq!(header, InkbBatchHeader::new_v2(42).expect("v2"));
         let mut buf = Vec::new();
         header.encode(&mut buf);
         assert_eq!(buf.len(), INKB_HEADER_LEN);
         assert_eq!(
             buf,
-            [0x49, 0x4E, 0x4B, 0x42, 0x01, 0x00, 42, 0x00, 0x00, 0x00]
+            [0x49, 0x4E, 0x4B, 0x42, 0x02, 0x00, 42, 0x00, 0x00, 0x00]
         );
 
-        let (decoded, rest) = InkbBatchHeader::decode(&buf).expect("decode valid batch header");
+        let (decoded, rest) = InkbBatchHeader::decode(&buf).expect("decode valid v2 batch header");
         assert_eq!(decoded, header);
         assert_eq!(rest, b"");
 
@@ -552,13 +723,15 @@ mod tests {
             Err(CodecError::UnsupportedVersion(0x01))
         );
 
-        // Wrong version
-        let mut bad_ver = buf.clone();
-        bad_ver[4] = 0x09;
-        assert_eq!(
-            InkbBatchHeader::decode(&bad_ver),
-            Err(CodecError::UnsupportedVersion(0x09))
-        );
+        // Wrong versions (0x00, 0x03, 0x09)
+        for bad_v in [0x00_u8, 0x03, 0x09] {
+            let mut bad_ver = buf.clone();
+            bad_ver[4] = bad_v;
+            assert_eq!(
+                InkbBatchHeader::decode(&bad_ver),
+                Err(CodecError::UnsupportedVersion(bad_v))
+            );
+        }
 
         // Wrong magic
         let mut bad_magic = buf.clone();
@@ -590,5 +763,18 @@ mod tests {
                 detail: err.to_string(),
             }
         );
+
+        assert!(matches!(
+            InkCoreError::from(CodecError::MissingBrushBlob),
+            InkCoreError::InvalidArgument { .. }
+        ));
+        assert!(matches!(
+            InkCoreError::from(CodecError::InvalidBrushInput("bad".to_string())),
+            InkCoreError::InvalidArgument { .. }
+        ));
+        assert!(matches!(
+            InkCoreError::from(CodecError::InvalidBrushBlob("corrupt".to_string())),
+            InkCoreError::CorruptPackage { .. }
+        ));
     }
 }
