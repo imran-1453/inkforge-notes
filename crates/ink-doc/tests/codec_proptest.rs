@@ -4,14 +4,23 @@
 use std::io::Write;
 use std::time::Instant;
 
-use ink_doc::codec::header::{
-    InkbBatchHeader, InksStrokeHeader, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+use ink_contracts::{
+    decode_brush_blob, encode_brush_blob, BrushConfigC, InkCoreError, BRUSH_BLOB_V1_LEN,
 };
-use ink_doc::codec::quantize::{pack_tilt_bits, unpack_tilt_bits};
-use ink_doc::codec::varint::{write_varint_u32, write_zigzag_i32};
+use ink_doc::codec::header::{
+    InkbBatchHeader, InksStrokeHeader, INKB_BATCH_VERSION_V1, INKB_BATCH_VERSION_V2,
+    MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+};
+use ink_doc::codec::quantize::{
+    dequantize_width, pack_tilt_bits, quantize_width, unpack_tilt_bits,
+};
+use ink_doc::codec::varint::{
+    write_varint_u32, write_varint_u64, write_zigzag_i32, write_zigzag_i64,
+};
 use ink_doc::codec::{
-    decode_stroke_points_inks, decode_strokes_zstd, encode_stroke_points_inks, encode_strokes_zstd,
-    BrushKind, ChannelMask, CodecError, StrokePoint, StrokeRecord, DEFAULT_ZSTD_LEVEL,
+    decode_stroke_points_inks, decode_strokes_inkb, decode_strokes_zstd, encode_stroke_points_inks,
+    encode_strokes_inkb, encode_strokes_zstd, BrushKind, ChannelMask, CodecError, StrokePoint,
+    StrokeRecord, DEFAULT_ZSTD_LEVEL,
 };
 use proptest::prelude::*;
 
@@ -56,6 +65,52 @@ const VECTOR_BRUSHES: [BrushKind; 6] = [
     BrushKind::Dashed,
     BrushKind::MaskingTape,
 ];
+
+const ALL_PERSISTENT_BRUSHES: [BrushKind; 9] = [
+    BrushKind::Fountain,
+    BrushKind::Ballpoint,
+    BrushKind::Technical,
+    BrushKind::Calligraphy,
+    BrushKind::Pencil,
+    BrushKind::Highlighter,
+    BrushKind::Watercolor,
+    BrushKind::Dashed,
+    BrushKind::MaskingTape,
+];
+
+fn make_brush_config(
+    brush: BrushKind,
+    color_rgba8: u32,
+    base_width: f32,
+    variant: u8,
+) -> BrushConfigC {
+    BrushConfigC {
+        brush_kind: brush as u8,
+        width_source: variant % 5,
+        nib_rule: variant % 3,
+        rotation_mode: variant % 5,
+        base_width,
+        min_width_mul: 0.25 + f32::from(variant % 4) * 0.1,
+        max_width_mul: 1.5 + f32::from(variant % 5) * 0.2,
+        nib_angle_rad: 0.42 + f32::from(variant) * 0.05,
+        nib_thin: 0.15 + f32::from(variant % 7) * 0.1,
+        streamline: 0.35 + f32::from(variant % 5) * 0.1,
+        opacity: 0.60 + f32::from(variant % 4) * 0.1,
+        rgba_packed: color_rgba8,
+        stamp_spacing: 0.125 * f32::from(variant % 6),
+        flags: 0x1000 | u32::from(variant),
+        reserved: 0,
+    }
+}
+
+fn make_brush_blob(
+    brush: BrushKind,
+    color_rgba8: u32,
+    base_width: f32,
+    variant: u8,
+) -> [u8; BRUSH_BLOB_V1_LEN] {
+    encode_brush_blob(&make_brush_config(brush, color_rgba8, base_width, variant))
+}
 
 fn make_random_points(seed: u64, len: usize) -> (Vec<StrokePoint>, Vec<u8>) {
     let mut rng = SplitMix64::new(seed);
@@ -183,14 +238,18 @@ proptest! {
         // Also exercise full INKB + Zstd batch round-trip on a deterministic 1% sample (~100 batches)
         // so debug test execution remains well under 5 seconds while covering Zstd framing.
         if seed % 100 == 0 {
+            let color_rgba8 = 0xFF11_2233;
+            let base_width_pt = 2.25;
+            let brush_blob = Some(make_brush_blob(brush, color_rgba8, base_width_pt, (seed % 7) as u8));
             let record = StrokeRecord {
                 id: [(seed & 0xFF) as u8; 16],
                 brush,
-                color_rgba8: 0xFF11_2233,
-                base_width_pt: 2.25,
+                color_rgba8,
+                base_width_pt,
                 created_at_ms: 1_765_000_000_000_i64.wrapping_add((seed % 10_000).cast_signed()),
                 author_replica: seed,
                 shape_flags: 0x01,
+                brush_blob,
                 points,
                 point_opacities: None,
             };
@@ -202,7 +261,8 @@ proptest! {
             prop_assert_eq!(dec_rec.id, record.id);
             prop_assert_eq!(dec_rec.brush, brush);
             prop_assert_eq!(dec_rec.color_rgba8, record.color_rgba8);
-            prop_assert!(within_quant_bound(dec_rec.base_width_pt, record.base_width_pt));
+            prop_assert_eq!(dec_rec.base_width_pt.to_bits(), record.base_width_pt.to_bits());
+            prop_assert_eq!(dec_rec.brush_blob, record.brush_blob);
             prop_assert_eq!(dec_rec.created_at_ms, record.created_at_ms);
             prop_assert_eq!(dec_rec.author_replica, record.author_replica);
             prop_assert_eq!(dec_rec.shape_flags, record.shape_flags);
@@ -295,14 +355,17 @@ proptest! {
 
         // Exercise Zstd batch framing on 5% of cases (~100 batches).
         if seed % 20 == 0 {
+            let color_rgba8 = 0xCC44_5566;
+            let base_width_pt = 4.5;
             let record = StrokeRecord {
                 id: [(seed.wrapping_shr(8) & 0xFF) as u8; 16],
                 brush,
-                color_rgba8: 0xCC44_5566,
-                base_width_pt: 4.5,
+                color_rgba8,
+                base_width_pt,
                 created_at_ms: 1_765_123_456_789,
                 author_replica: 99,
                 shape_flags: 0,
+                brush_blob: Some(make_brush_blob(brush, color_rgba8, base_width_pt, (seed % 5) as u8)),
                 points,
                 point_opacities: input_opacities,
             };
@@ -310,6 +373,7 @@ proptest! {
                 .expect("encode zstd batch");
             let decoded_batch = decode_strokes_zstd(&compressed).expect("decode zstd batch");
             prop_assert_eq!(decoded_batch.len(), 1);
+            prop_assert_eq!(decoded_batch[0].brush_blob, record.brush_blob);
             prop_assert_eq!(&decoded_batch[0].point_opacities, &decoded_opacities);
             prop_assert_eq!(decoded_batch[0].points.len(), record.points.len());
         }
@@ -365,6 +429,7 @@ fn make_synthetic_handwriting_strokes(
             created_at_ms: 1_765_000_000_000 + i64::from(s_idx as u32) * 200,
             author_replica: 1,
             shape_flags: 0,
+            brush_blob: Some(make_brush_blob(BrushKind::Fountain, 0xFF00_0000, 2.0, 0)),
             points,
             point_opacities: None,
         });
@@ -532,7 +597,7 @@ fn assert_adversarial_oom_and_header_rejections() {
 
     // Forged INKB with unknown BrushKind (8 = Laser is ephemeral, not persisted).
     let mut forged_unknown_brush = Vec::new();
-    InkbBatchHeader::new(1)
+    InkbBatchHeader::new_v1(1)
         .expect("hdr")
         .encode(&mut forged_unknown_brush);
     forged_unknown_brush.extend_from_slice(&[0u8; 16]); // id
@@ -568,6 +633,7 @@ fn test_fuzz_truncated_and_corrupted_inputs() {
         created_at_ms: 1_765_000_000_000,
         author_replica: 7,
         shape_flags: 0,
+        brush_blob: Some(make_brush_blob(BrushKind::Pencil, 0xFF22_3344, 2.5, 2)),
         points: sample_points,
         point_opacities: Some(sample_ops),
     };
@@ -797,10 +863,11 @@ fn assert_zero_and_one_point_edge_cases() {
             id: [0x01; 16],
             brush: BrushKind::Fountain,
             color_rgba8: 0xFF00_0000,
-            base_width_pt: f32::NAN,
+            base_width_pt: 0.0,
             created_at_ms: -1_000,
             author_replica: 0,
             shape_flags: 0,
+            brush_blob: Some(make_brush_blob(BrushKind::Fountain, 0xFF00_0000, 0.0, 0)),
             points: Vec::new(),
             point_opacities: None,
         },
@@ -808,10 +875,11 @@ fn assert_zero_and_one_point_edge_cases() {
             id: [0x02; 16],
             brush: BrushKind::Pencil,
             color_rgba8: 0xFFFF_FFFF,
-            base_width_pt: f32::INFINITY,
+            base_width_pt: 512.0,
             created_at_ms: 0,
             author_replica: u64::MAX,
             shape_flags: 0x07,
+            brush_blob: Some(make_brush_blob(BrushKind::Pencil, 0xFFFF_FFFF, 512.0, 1)),
             points: Vec::new(),
             point_opacities: Some(Vec::new()),
         },
@@ -823,6 +891,7 @@ fn assert_zero_and_one_point_edge_cases() {
             created_at_ms: 1_765_000_000_000,
             author_replica: 123,
             shape_flags: 0,
+            brush_blob: Some(make_brush_blob(BrushKind::Watercolor, 0x8011_2233, 8.0, 2)),
             points: vec![StrokePoint {
                 x: 42.25,
                 y: -17.75,
@@ -843,10 +912,394 @@ fn assert_zero_and_one_point_edge_cases() {
     assert_eq!(decoded_edge[0].base_width_pt.to_bits(), 0.0_f32.to_bits());
     assert_eq!(decoded_edge[0].created_at_ms, -1_000);
     assert_eq!(decoded_edge[1].points, Vec::new());
+    assert_eq!(decoded_edge[1].base_width_pt.to_bits(), 512.0_f32.to_bits());
     assert_eq!(decoded_edge[1].point_opacities, Some(Vec::new()));
     assert_eq!(decoded_edge[1].author_replica, u64::MAX);
     assert_eq!(decoded_edge[2].points.len(), 1);
     assert_eq!(decoded_edge[2].point_opacities, Some(vec![200]));
     assert!((decoded_edge[2].points[0].x - 42.25).abs() <= 0.005);
     assert!((decoded_edge[2].points[0].y - (-17.75)).abs() <= 0.005);
+}
+
+#[test]
+fn test_inkb_v2_roundtrip_all_nine_persistent_brushes_preserves_exact_brush_config() {
+    let mut records = Vec::with_capacity(ALL_PERSISTENT_BRUSHES.len());
+    for (idx, &brush) in ALL_PERSISTENT_BRUSHES.iter().enumerate() {
+        let color = 0xFF10_0000 | ((idx as u32) << 8) | (0x33 + idx as u32);
+        // Sub-0.01pt f32 width to verify v2 preserves exact f32 from brush_blob.
+        let width = 1.234_567 + (idx as f32) * 0.777_7;
+        let blob = make_brush_blob(brush, color, width, idx as u8);
+        let mask = ChannelMask::for_brush(brush);
+        records.push(StrokeRecord {
+            id: [idx as u8; 16],
+            brush,
+            color_rgba8: color,
+            base_width_pt: width,
+            created_at_ms: 1_765_000_000_000 + i64::from(idx as u32),
+            author_replica: 100 + idx as u64,
+            shape_flags: (idx % 4) as u8,
+            brush_blob: Some(blob),
+            points: vec![StrokePoint {
+                x: 10.0 + idx as f32,
+                y: 20.0 + idx as f32,
+                width,
+                force: 0.5,
+                tilt_packed: pack_tilt_bits(400, 900, 1200),
+                dt_micros: 4_167,
+            }],
+            point_opacities: mask.has(ChannelMask::OPACITY).then(|| vec![210]),
+        });
+    }
+
+    let raw_v2 = encode_strokes_inkb(&records).expect("encode raw INKB v2");
+    assert_eq!(&raw_v2[0..4], b"INKB");
+    assert_eq!(raw_v2[4], INKB_BATCH_VERSION_V2);
+    assert_eq!(raw_v2[5], 0x00);
+
+    let decoded_raw = decode_strokes_inkb(&raw_v2).expect("decode raw INKB v2");
+    let zstd_v2 = encode_strokes_zstd(&records, DEFAULT_ZSTD_LEVEL).expect("encode zstd v2");
+    let decoded_zstd = decode_strokes_zstd(&zstd_v2).expect("decode zstd v2");
+    assert_eq!(decoded_raw, decoded_zstd);
+    assert_eq!(decoded_raw.len(), ALL_PERSISTENT_BRUSHES.len());
+
+    for (orig, dec) in records.iter().zip(decoded_raw.iter()) {
+        assert_eq!(dec.id, orig.id);
+        assert_eq!(dec.brush, orig.brush);
+        assert_eq!(dec.color_rgba8, orig.color_rgba8);
+        assert_eq!(dec.base_width_pt.to_bits(), orig.base_width_pt.to_bits());
+        assert_eq!(dec.brush_blob, orig.brush_blob);
+        let orig_cfg = decode_brush_blob(&orig.brush_blob.unwrap()).expect("orig cfg");
+        let dec_cfg = decode_brush_blob(&dec.brush_blob.unwrap()).expect("dec cfg");
+        assert_eq!(dec_cfg, orig_cfg);
+    }
+
+    // Every strict prefix truncation of raw INKB v2 must return Err without panicking.
+    for cut in 0..raw_v2.len() {
+        assert!(
+            decode_strokes_inkb(&raw_v2[..cut]).is_err(),
+            "truncated raw INKB v2 at len {cut} must fail"
+        );
+    }
+}
+
+#[test]
+fn test_inkb_v1_golden_vector_decodes_with_none_brush_blob() {
+    const GOLDEN_INKS: [u8; 13] = [
+        0x49, 0x4E, 0x4B, 0x53, 0x01, 0x21, 0x01, 0xC8, 0x01, 0x90, 0x03, 0x64, 0x00,
+    ];
+    let mut raw_v1 = Vec::new();
+    InkbBatchHeader::new_v1(1)
+        .expect("v1 header")
+        .encode(&mut raw_v1);
+    assert_eq!(raw_v1[4], INKB_BATCH_VERSION_V1);
+    raw_v1.extend_from_slice(&[0xAB; 16]); // id
+    raw_v1.push(BrushKind::Fountain as u8);
+    raw_v1.push(0x02); // shape_flags
+    raw_v1.extend_from_slice(&0xFF33_4455_u32.to_le_bytes());
+    write_varint_u32(&mut raw_v1, quantize_width(2.75) as u32);
+    write_zigzag_i64(&mut raw_v1, 1_765_000_000_123);
+    write_varint_u64(&mut raw_v1, 77);
+    write_varint_u32(&mut raw_v1, GOLDEN_INKS.len() as u32);
+    raw_v1.extend_from_slice(&GOLDEN_INKS);
+
+    let decoded_raw = decode_strokes_inkb(&raw_v1).expect("decode raw v1");
+    let decoded_zst = decode_strokes_zstd(&zstd_wrap(&raw_v1)).expect("decode zstd v1");
+    assert_eq!(decoded_raw, decoded_zst);
+    assert_eq!(decoded_raw.len(), 1);
+    let rec = &decoded_raw[0];
+    assert_eq!(rec.id, [0xAB; 16]);
+    assert_eq!(rec.brush, BrushKind::Fountain);
+    assert_eq!(rec.shape_flags, 0x02);
+    assert_eq!(rec.color_rgba8, 0xFF33_4455);
+    assert_eq!(rec.base_width_pt.to_bits(), dequantize_width(275).to_bits());
+    assert_eq!(rec.brush_blob, None);
+    assert_eq!(rec.points.len(), 1);
+}
+
+fn build_v2_with_tampered_second(
+    base: &StrokeRecord,
+    valid_blob: [u8; BRUSH_BLOB_V1_LEN],
+    brush_byte: u8,
+    color: u32,
+    width_c01: u32,
+    blob: [u8; BRUSH_BLOB_V1_LEN],
+) -> Vec<u8> {
+    let mut raw = Vec::new();
+    InkbBatchHeader::new_v2(2).expect("v2").encode(&mut raw);
+    let inks = encode_stroke_points_inks(
+        &base.points,
+        ChannelMask::for_brush(BrushKind::Calligraphy),
+        None,
+    )
+    .expect("inks");
+    for (id, b, sf, c, w_c01, bl) in [
+        (
+            base.id,
+            base.brush as u8,
+            base.shape_flags,
+            base.color_rgba8,
+            quantize_width(base.base_width_pt) as u32,
+            valid_blob,
+        ),
+        ([0x22; 16], brush_byte, 0, color, width_c01, blob),
+    ] {
+        raw.extend_from_slice(&id);
+        raw.push(b);
+        raw.push(sf);
+        raw.extend_from_slice(&c.to_le_bytes());
+        write_varint_u32(&mut raw, w_c01);
+        write_zigzag_i64(&mut raw, base.created_at_ms);
+        write_varint_u64(&mut raw, base.author_replica);
+        raw.extend_from_slice(&bl);
+        write_varint_u32(&mut raw, inks.len() as u32);
+        raw.extend_from_slice(&inks);
+    }
+    raw
+}
+
+fn sample_v2_calligraphy_record() -> (BrushConfigC, [u8; BRUSH_BLOB_V1_LEN], StrokeRecord) {
+    let cfg = make_brush_config(BrushKind::Calligraphy, 0xFFAA_BBCC, 3.25, 1);
+    let blob = encode_brush_blob(&cfg);
+    let record = StrokeRecord {
+        id: [0x11; 16],
+        brush: BrushKind::Calligraphy,
+        color_rgba8: cfg.rgba_packed,
+        base_width_pt: cfg.base_width,
+        created_at_ms: 1_765_000_000_000,
+        author_replica: 9,
+        shape_flags: 0,
+        brush_blob: Some(blob),
+        points: vec![StrokePoint {
+            x: 1.0,
+            y: 2.0,
+            width: 3.25,
+            force: 0.0,
+            tilt_packed: 0,
+            dt_micros: 0,
+        }],
+        point_opacities: None,
+    };
+    (cfg, blob, record)
+}
+
+#[test]
+fn test_inkb_v2_rejects_missing_and_corrupt_brush_blob() {
+    let (valid_cfg, valid_blob, base_record) = sample_v2_calligraphy_record();
+
+    let mut missing = base_record.clone();
+    missing.brush_blob = None;
+    let err = encode_strokes_inkb(std::slice::from_ref(&missing)).expect_err("None must fail");
+    assert_eq!(err, CodecError::MissingBrushBlob);
+    assert!(matches!(
+        InkCoreError::from(err),
+        InkCoreError::InvalidArgument { .. }
+    ));
+
+    for bad_w in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 512.01] {
+        let mut bad = base_record.clone();
+        bad.base_width_pt = bad_w;
+        let err = encode_strokes_inkb(std::slice::from_ref(&bad)).expect_err("bad stroke width");
+        assert!(matches!(err, CodecError::InvalidBrushInput(_)));
+        assert!(matches!(
+            InkCoreError::from(err),
+            InkCoreError::InvalidArgument { .. }
+        ));
+    }
+
+    let mut bad_version_blob = valid_blob;
+    bad_version_blob[0] = 0x02;
+    let mut bad_reserved_blob = valid_blob;
+    bad_reserved_blob[45] = 0x01;
+    let mutate_cfg = |f: fn(&mut BrushConfigC)| -> [u8; BRUSH_BLOB_V1_LEN] {
+        let mut c = valid_cfg;
+        f(&mut c);
+        encode_brush_blob(&c)
+    };
+    let corrupt_blobs = [
+        (bad_version_blob, "bad blob version"),
+        (bad_reserved_blob, "non-zero reserved"),
+        (mutate_cfg(|c| c.base_width = f32::NAN), "base_width NaN"),
+        (
+            mutate_cfg(|c| c.base_width = f32::INFINITY),
+            "base_width Inf",
+        ),
+        (mutate_cfg(|c| c.base_width = -0.1), "base_width < 0"),
+        (mutate_cfg(|c| c.base_width = 512.01), "base_width > 512"),
+        (
+            mutate_cfg(|c| c.min_width_mul = f32::NAN),
+            "min_width_mul NaN",
+        ),
+        (mutate_cfg(|c| c.min_width_mul = -0.1), "min_width_mul < 0"),
+        (mutate_cfg(|c| c.max_width_mul = 0.1), "max_width_mul < min"),
+        (
+            mutate_cfg(|c| c.nib_angle_rad = f32::NEG_INFINITY),
+            "nib_angle Inf",
+        ),
+        (mutate_cfg(|c| c.nib_thin = 1.01), "nib_thin > 1"),
+        (mutate_cfg(|c| c.streamline = -0.01), "streamline < 0"),
+        (mutate_cfg(|c| c.opacity = f32::NAN), "opacity NaN"),
+        (mutate_cfg(|c| c.opacity = 1.5), "opacity > 1"),
+        (mutate_cfg(|c| c.stamp_spacing = -0.5), "stamp_spacing < 0"),
+        (mutate_cfg(|c| c.brush_kind = 8), "laser brush_kind=8"),
+        (mutate_cfg(|c| c.brush_kind = 42), "unknown brush_kind"),
+        (mutate_cfg(|c| c.width_source = 5), "width_source > 4"),
+        (mutate_cfg(|c| c.nib_rule = 3), "nib_rule > 2"),
+        (mutate_cfg(|c| c.rotation_mode = 5), "rotation_mode > 4"),
+    ];
+
+    for (blob, label) in corrupt_blobs {
+        let mut write_rec = base_record.clone();
+        write_rec.brush_blob = Some(blob);
+        let write_err = encode_strokes_inkb(std::slice::from_ref(&write_rec)).expect_err(label);
+        assert!(matches!(write_err, CodecError::InvalidBrushInput(_)));
+        assert!(matches!(
+            InkCoreError::from(write_err),
+            InkCoreError::InvalidArgument { .. }
+        ));
+
+        let raw = build_v2_with_tampered_second(
+            &base_record,
+            valid_blob,
+            base_record.brush as u8,
+            base_record.color_rgba8,
+            quantize_width(base_record.base_width_pt) as u32,
+            blob,
+        );
+        let read_err = decode_strokes_inkb(&raw).expect_err(label);
+        assert!(matches!(read_err, CodecError::InvalidBrushBlob(_)));
+        assert!(matches!(
+            InkCoreError::from(read_err),
+            InkCoreError::CorruptPackage { .. }
+        ));
+    }
+}
+
+#[test]
+fn test_inkb_v2_rejects_mismatched_header_vs_brush_blob() {
+    let (valid_cfg, valid_blob, base_record) = sample_v2_calligraphy_record();
+
+    let mut mismatch_brush = base_record.clone();
+    mismatch_brush.brush = BrushKind::Fountain;
+    let mut mismatch_color = base_record.clone();
+    mismatch_color.color_rgba8 = 0xFF00_0001;
+    let mut mismatch_width = base_record.clone();
+    mismatch_width.base_width_pt = 4.00;
+    for (rec, label) in [
+        (&mismatch_brush, "brush mismatch"),
+        (&mismatch_color, "color mismatch"),
+        (&mismatch_width, "width mismatch"),
+    ] {
+        let err = encode_strokes_inkb(std::slice::from_ref(rec)).expect_err(label);
+        assert!(matches!(err, CodecError::InvalidBrushInput(_)));
+        assert!(matches!(
+            InkCoreError::from(err),
+            InkCoreError::InvalidArgument { .. }
+        ));
+    }
+
+    for (brush_b, color, width_c01, label) in [
+        (
+            BrushKind::Fountain as u8,
+            valid_cfg.rgba_packed,
+            quantize_width(valid_cfg.base_width) as u32,
+            "read brush mismatch",
+        ),
+        (
+            valid_cfg.brush_kind,
+            0xFF00_0001,
+            quantize_width(valid_cfg.base_width) as u32,
+            "read color mismatch",
+        ),
+        (
+            valid_cfg.brush_kind,
+            valid_cfg.rgba_packed,
+            quantize_width(4.00) as u32,
+            "read width_c01 mismatch",
+        ),
+    ] {
+        let raw = build_v2_with_tampered_second(
+            &base_record,
+            valid_blob,
+            brush_b,
+            color,
+            width_c01,
+            valid_blob,
+        );
+        let err = decode_strokes_inkb(&raw).expect_err(label);
+        assert!(matches!(err, CodecError::InvalidBrushBlob(_)));
+        assert!(matches!(
+            InkCoreError::from(err),
+            InkCoreError::CorruptPackage { .. }
+        ));
+    }
+}
+
+#[test]
+fn test_inkb_v2_brush_flags_accepts_bits_0_to_12_and_rejects_reserved_bits_13_to_31() {
+    let (valid_cfg, valid_blob, base_record) = sample_v2_calligraphy_record();
+
+    // All assigned bits 0..=12 (individually and all combined = 0x1FFF) MUST be accepted.
+    for bit in 0..=12u32 {
+        let mut cfg = valid_cfg;
+        cfg.flags = 1u32 << bit;
+        let blob = encode_brush_blob(&cfg);
+        let mut rec = base_record.clone();
+        rec.brush_blob = Some(blob);
+        let encoded = encode_strokes_inkb(std::slice::from_ref(&rec))
+            .unwrap_or_else(|e| panic!("flag bit {bit} should be accepted: {e}"));
+        let decoded = decode_strokes_inkb(&encoded)
+            .unwrap_or_else(|e| panic!("flag bit {bit} should decode: {e}"));
+        assert_eq!(decoded[0].brush_blob, Some(blob));
+    }
+    {
+        let mut cfg = valid_cfg;
+        cfg.flags = 0x1FFF;
+        let blob = encode_brush_blob(&cfg);
+        let mut rec = base_record.clone();
+        rec.brush_blob = Some(blob);
+        let encoded = encode_strokes_inkb(std::slice::from_ref(&rec))
+            .expect("all assigned bits 0..=12 (0x1FFF) must be accepted");
+        let decoded = decode_strokes_inkb(&encoded).expect("decode 0x1FFF");
+        assert_eq!(decoded[0].brush_blob, Some(blob));
+    }
+
+    // Every reserved bit 13..=31 MUST be rejected on both write (InvalidArgument)
+    // and read (CorruptPackage).
+    for bit in 13..=31u32 {
+        let mut cfg = valid_cfg;
+        cfg.flags = (1u32 << bit) | 0x0005;
+        let bad_blob = encode_brush_blob(&cfg);
+
+        let mut write_rec = base_record.clone();
+        write_rec.brush_blob = Some(bad_blob);
+        let write_err = encode_strokes_inkb(std::slice::from_ref(&write_rec))
+            .expect_err(&format!("reserved flag bit {bit} must fail write"));
+        assert!(
+            matches!(write_err, CodecError::InvalidBrushInput(_)),
+            "bit {bit} write expected InvalidBrushInput, got {write_err:?}"
+        );
+        assert!(matches!(
+            InkCoreError::from(write_err),
+            InkCoreError::InvalidArgument { .. }
+        ));
+
+        let raw = build_v2_with_tampered_second(
+            &base_record,
+            valid_blob,
+            base_record.brush as u8,
+            base_record.color_rgba8,
+            quantize_width(base_record.base_width_pt) as u32,
+            bad_blob,
+        );
+        let read_err = decode_strokes_inkb(&raw)
+            .expect_err(&format!("reserved flag bit {bit} must fail read"));
+        assert!(
+            matches!(read_err, CodecError::InvalidBrushBlob(_)),
+            "bit {bit} read expected InvalidBrushBlob, got {read_err:?}"
+        );
+        assert!(matches!(
+            InkCoreError::from(read_err),
+            InkCoreError::CorruptPackage { .. }
+        ));
+    }
 }

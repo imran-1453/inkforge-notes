@@ -10,7 +10,8 @@ use crate::basenote::{basenote_filename, page_filename, parse_page_filename, Bas
 use crate::chunk_store::put_chunk_checked;
 use crate::error::DocError;
 use crate::manifest::{
-    LnoteManifest, Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID, MIN_WRITER_READER_VERSION,
+    required_min_reader_for_raw_chunk, LnoteManifest, Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID,
+    MIN_WRITER_READER_VERSION,
 };
 use crate::page::PageRecord;
 
@@ -22,6 +23,25 @@ pub fn write_recovery_snapshot(
     base: &BaseNoteMeta,
     dirty_pages: &[PageRecord],
     new_chunks: &[(Sha256Hex, Vec<u8>)],
+) -> Result<PathBuf, DocError> {
+    write_recovery_snapshot_with_min_reader(
+        recovery_dir,
+        base,
+        dirty_pages,
+        new_chunks,
+        MIN_WRITER_READER_VERSION,
+    )
+}
+
+/// Writes a self-contained emergency `.lnote` recovery snapshot into
+/// `recovery_dir/<doc_id>_<ulid>.lnote/`, preserving a monotonic `minReader` floor across
+/// both `min_reader_floor` and any `INKB` v2 payloads in `new_chunks`.
+pub fn write_recovery_snapshot_with_min_reader(
+    recovery_dir: &Path,
+    base: &BaseNoteMeta,
+    dirty_pages: &[PageRecord],
+    new_chunks: &[(Sha256Hex, Vec<u8>)],
+    min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
     fs::create_dir_all(recovery_dir)?;
 
@@ -81,10 +101,19 @@ pub fn write_recovery_snapshot(
     let page_count = u32::try_from(snapshot_base.page_order.len()).unwrap_or(u32::MAX);
     let pdf_count = u32::try_from(referenced_pdfs.len()).unwrap_or(u32::MAX);
 
+    let chunks_min_reader = new_chunks
+        .iter()
+        .fold(MIN_WRITER_READER_VERSION, |acc, (_, payload)| {
+            acc.max(required_min_reader_for_raw_chunk(payload))
+        });
+    let min_reader = MIN_WRITER_READER_VERSION
+        .max(min_reader_floor)
+        .max(chunks_min_reader);
+
     let manifest = LnoteManifest {
         format: FORMAT_ID.to_string(),
         format_version: CURRENT_FORMAT_VERSION,
-        min_reader: MIN_WRITER_READER_VERSION,
+        min_reader,
         writer_version: format!("inkforge-{}", env!("CARGO_PKG_VERSION")),
         document_id: snapshot_base.document_id.clone(),
         written_at: format_utc_now_iso8601(),
@@ -285,5 +314,59 @@ mod tests {
         assert_eq!(sanitize_dir_component("01JABC-123_X"), "01JABC-123_X");
         assert_eq!(sanitize_dir_component("../evil/doc"), "___evil_doc");
         assert_eq!(sanitize_dir_component(""), "unknown");
+    }
+
+    #[test]
+    fn recovery_snapshot_requires_zero_reserved_for_inkb_v2_min_reader() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let rec_dir = dir.path().join("recovery");
+        let base = BaseNoteMeta {
+            document_id: "01JRECDOC00000000000000001".to_string(),
+            title: "Recovery Header Check".to_string(),
+            doc_kind: crate::basenote::DocumentKind::Notebook,
+            folder_id: None,
+            order_key: "a0".to_string(),
+            cover_id: None,
+            tags: Vec::new(),
+            stroke_count_before_saving: 0,
+            page_order: vec!["01JRECPAGE0000000000000001".to_string()],
+            page_generations: BTreeMap::new(),
+            default_template: serde_json::json!({ "kind": "blank" }),
+            thumb_file: None,
+            is_locked: false,
+            vault_header_chunk: None,
+            scroll_bookmark: None,
+            created_at_ms: 1_765_000_000_000,
+            updated_hlc: ink_contracts::HlcTimestamp {
+                wall_ms: 1_765_000_000_000,
+                logical: 0,
+                replica_id: 1,
+            },
+        };
+
+        let mut bad_reserved = b"INKB".to_vec();
+        bad_reserved.extend_from_slice(&[0x02, 0x01]);
+        bad_reserved.extend_from_slice(&1u32.to_le_bytes());
+        let bad_hash = crate::chunk_store::sha256_hex(&bad_reserved);
+
+        let snap_bad = write_recovery_snapshot(&rec_dir, &base, &[], &[(bad_hash, bad_reserved)])
+            .expect("write recovery snapshot");
+        let manifest_bad =
+            crate::packager::LnotePackager::open_manifest(&snap_bad).expect("open manifest");
+        assert_eq!(manifest_bad.min_reader, MIN_WRITER_READER_VERSION);
+
+        let mut valid_v2 = b"INKB".to_vec();
+        valid_v2.extend_from_slice(&[0x02, 0x00]);
+        valid_v2.extend_from_slice(&1u32.to_le_bytes());
+        let valid_hash = crate::chunk_store::sha256_hex(&valid_v2);
+
+        let snap_valid = write_recovery_snapshot(&rec_dir, &base, &[], &[(valid_hash, valid_v2)])
+            .expect("write recovery snapshot v2");
+        let manifest_valid =
+            crate::packager::LnotePackager::open_manifest(&snap_valid).expect("open manifest v2");
+        assert_eq!(
+            manifest_valid.min_reader,
+            crate::manifest::MIN_READER_VERSION_INKB_V2
+        );
     }
 }

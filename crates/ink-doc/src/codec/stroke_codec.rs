@@ -10,15 +10,16 @@
 
 use std::io::{Read, Write};
 
-use ink_contracts::StrokePoint;
+use ink_contracts::{decode_brush_blob, StrokePoint, BRUSH_BLOB_V1_LEN};
 
 use crate::codec::header::{
-    BrushKind, ChannelMask, CodecError, InkbBatchHeader, InksStrokeHeader, StrokeRecord,
-    MAX_DECOMPRESSED_BLOB_BYTES, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+    validate_brush_config, BrushKind, ChannelMask, CodecError, InkbBatchHeader, InksStrokeHeader,
+    StrokeRecord, INKB_BATCH_VERSION_V1, INKB_BATCH_VERSION_V2, MAX_DECOMPRESSED_BLOB_BYTES,
+    MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
 };
 use crate::codec::quantize::{
     dequantize_coord, dequantize_force, dequantize_width, pack_tilt_bits, quantize_coord,
-    quantize_force, quantize_width, unpack_tilt_bits,
+    quantize_force, quantize_width, unpack_tilt_bits, MAX_WIDTH_PT,
 };
 use crate::codec::varint::{
     read_varint_u32, read_varint_u64, read_zigzag_i32, read_zigzag_i64, write_varint_u32,
@@ -44,10 +45,13 @@ const MAX_ROLL_U11: i64 = 2_047;
 /// + `color_rgba8` (4 B).
 const INKB_ENTRY_FIXED_PREFIX_BYTES: usize = 22;
 
-/// Minimum serialized byte size of a valid `INKB` stroke entry:
+/// Minimum serialized byte size of a valid `INKB` v1 stroke entry:
 /// 22 B fixed prefix + 4 minimum 1-byte varints (`base_width_c01`, `created_at_ms`,
 /// `author_replica`, `inks_len`) + 7 B minimum `INKS` stream (6 B header + 1 B `point_count`).
-const MIN_INKB_STROKE_ENTRY_BYTES: usize = 33;
+const MIN_INKB_V1_STROKE_ENTRY_BYTES: usize = 33;
+
+/// Minimum serialized byte size of a valid `INKB` v2 stroke entry (`33 + 49 = 82` bytes).
+const MIN_INKB_V2_STROKE_ENTRY_BYTES: usize = MIN_INKB_V1_STROKE_ENTRY_BYTES + BRUSH_BLOB_V1_LEN;
 
 /// Encodes a single stroke's [`StrokePoint`] sequence into the canonical `INKS` v1 binary stream
 /// (`docs/CONTRACTS.md` §5.4).
@@ -85,11 +89,9 @@ fn encode_stroke_points_inks_into(
         ));
     }
 
-    if valid_mask.has(ChannelMask::OPACITY) {
-        if let Some(opacities) = point_opacities {
-            if opacities.len() != points.len() {
-                return Err(CodecError::LimitExceeded("point_opacities length mismatch"));
-            }
+    if let Some(opacities) = point_opacities {
+        if opacities.len() != points.len() {
+            return Err(CodecError::InvalidInput("point_opacities length mismatch"));
         }
     }
 
@@ -335,40 +337,76 @@ fn decode_optional_channels(
     }
 }
 
-/// Encodes a batch of [`StrokeRecord`]s into the canonical `INKB` v1 binary envelope and
-/// compresses it with `Zstd` (`include_checksum(true)` for `xxHash64` frame integrity).
-pub fn encode_strokes_zstd(
-    strokes: &[StrokeRecord],
-    zstd_level: i32,
-) -> Result<Vec<u8>, CodecError> {
+/// Encodes a batch of [`StrokeRecord`]s into the raw (uncompressed) canonical `INKB` v2
+/// binary envelope (`CONTRACTS.md` §5.4 & §5.5).
+///
+/// Every stroke MUST carry a valid, consistent 49-byte `brush_blob`; missing or inconsistent
+/// inputs return [`CodecError::MissingBrushBlob`] or [`CodecError::InvalidBrushInput`]
+/// (mapping to `InkCoreError::InvalidArgument`).
+pub fn encode_strokes_inkb(strokes: &[StrokeRecord]) -> Result<Vec<u8>, CodecError> {
     if strokes.len() > MAX_STROKES_PER_BLOB as usize {
         return Err(CodecError::LimitExceeded(
             "stroke_count exceeds MAX_STROKES_PER_BLOB",
         ));
     }
 
-    let header = InkbBatchHeader::new(strokes.len() as u32)?;
+    let header = InkbBatchHeader::new_v2(strokes.len() as u32)?;
     let mut inkb_buf =
-        Vec::with_capacity(10 + strokes.len().min(INITIAL_ALLOC_CAP).saturating_mul(64));
+        Vec::with_capacity(10 + strokes.len().min(INITIAL_ALLOC_CAP).saturating_mul(112));
     header.encode(&mut inkb_buf);
 
     let mut inks_scratch = Vec::with_capacity(256);
 
     for stroke in strokes {
-        inkb_buf.extend_from_slice(&stroke.id);
-        inkb_buf.push(stroke.brush as u8);
-        inkb_buf.push(stroke.shape_flags);
-        inkb_buf.extend_from_slice(&stroke.color_rgba8.to_le_bytes());
+        let Some(blob_bytes) = stroke.brush_blob else {
+            return Err(CodecError::MissingBrushBlob);
+        };
+        if !stroke.base_width_pt.is_finite()
+            || !(0.0..=MAX_WIDTH_PT).contains(&stroke.base_width_pt)
+        {
+            return Err(CodecError::InvalidBrushInput(format!(
+                "stroke base_width_pt out of range 0.0..={MAX_WIDTH_PT}: {}",
+                stroke.base_width_pt
+            )));
+        }
 
-        let base_width_c01 = quantize_width(stroke.base_width_pt) as u32;
-        write_varint_u32(&mut inkb_buf, base_width_c01);
+        let cfg = decode_brush_blob(&blob_bytes)
+            .map_err(|err| CodecError::InvalidBrushInput(err.to_string()))?;
+        let blob_brush = validate_brush_config(&cfg).map_err(CodecError::InvalidBrushInput)?;
+        if blob_brush != stroke.brush {
+            return Err(CodecError::InvalidBrushInput(format!(
+                "brush_blob brush_kind {} does not match stroke brush {}",
+                cfg.brush_kind, stroke.brush as u8
+            )));
+        }
+        if cfg.rgba_packed != stroke.color_rgba8 {
+            return Err(CodecError::InvalidBrushInput(format!(
+                "brush_blob rgba_packed {:#010x} does not match stroke color_rgba8 {:#010x}",
+                cfg.rgba_packed, stroke.color_rgba8
+            )));
+        }
+        let cfg_width_q = quantize_width(cfg.base_width);
+        let stroke_width_q = quantize_width(stroke.base_width_pt);
+        if cfg_width_q != stroke_width_q {
+            return Err(CodecError::InvalidBrushInput(format!(
+                "brush_blob quantized width {cfg_width_q} does not match stroke quantized width {stroke_width_q}"
+            )));
+        }
+
+        inkb_buf.extend_from_slice(&stroke.id);
+        inkb_buf.push(cfg.brush_kind);
+        inkb_buf.push(stroke.shape_flags);
+        inkb_buf.extend_from_slice(&cfg.rgba_packed.to_le_bytes());
+
+        write_varint_u32(&mut inkb_buf, cfg_width_q as u32);
         write_zigzag_i64(&mut inkb_buf, stroke.created_at_ms);
         write_varint_u64(&mut inkb_buf, stroke.author_replica);
+        inkb_buf.extend_from_slice(&blob_bytes);
 
         inks_scratch.clear();
         encode_stroke_points_inks_into(
             &stroke.points,
-            ChannelMask::for_brush(stroke.brush),
+            ChannelMask::for_brush(blob_brush),
             stroke.point_opacities.as_deref(),
             &mut inks_scratch,
         )?;
@@ -376,48 +414,46 @@ pub fn encode_strokes_zstd(
         let inks_len = u32::try_from(inks_scratch.len())
             .map_err(|_| CodecError::LimitExceeded("INKS stream length exceeds u32::MAX"))?;
         write_varint_u32(&mut inkb_buf, inks_len);
+        if inkb_buf.len().saturating_add(inks_scratch.len()) > MAX_DECOMPRESSED_BLOB_BYTES {
+            return Err(CodecError::LimitExceeded(
+                "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+            ));
+        }
         inkb_buf.extend_from_slice(&inks_scratch);
+        if inkb_buf.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+            return Err(CodecError::LimitExceeded(
+                "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+            ));
+        }
     }
 
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), zstd_level)
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-    encoder
-        .include_checksum(true)
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-    encoder
-        .set_pledged_src_size(Some(inkb_buf.len() as u64))
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-    encoder
-        .write_all(&inkb_buf)
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-    encoder
-        .finish()
-        .map_err(|err| CodecError::Zstd(err.to_string()))
-}
-
-/// Decompresses a `Zstd`-framed `INKB` v1 stroke batch (capped at `64 MiB` against decompression
-/// bombs) and decodes all contained [`StrokeRecord`] entries.
-pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, CodecError> {
-    let decoder = zstd::stream::read::Decoder::with_buffer(compressed)
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-    let cap_plus_one = (MAX_DECOMPRESSED_BLOB_BYTES as u64).saturating_add(1);
-    let mut limited = decoder.take(cap_plus_one);
-    let mut decompressed = Vec::with_capacity(compressed.len().saturating_mul(4).min(262_144));
-    limited
-        .read_to_end(&mut decompressed)
-        .map_err(|err| CodecError::Zstd(err.to_string()))?;
-
-    if decompressed.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+    if inkb_buf.len() > MAX_DECOMPRESSED_BLOB_BYTES {
         return Err(CodecError::LimitExceeded(
-            "decompressed INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+            "encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
         ));
     }
 
-    let (header, mut cursor) = InkbBatchHeader::decode(&decompressed)?;
+    Ok(inkb_buf)
+}
+
+/// Decodes a raw (uncompressed) `INKB` v1 or v2 stroke batch envelope (`CONTRACTS.md` §5.4 & §5.5).
+///
+/// - `INKB` v1 yields `brush_blob: None` and quantized `base_width_pt`.
+/// - `INKB` v2 validates every 49-byte `brush_blob` and its consistency with header fields; any
+///   corruption or mismatch rejects the entire batch with [`CodecError::InvalidBrushBlob`]
+///   (`InkCoreError::CorruptPackage`) and NEVER falls back to v1 defaults.
+pub fn decode_strokes_inkb(raw_inkb: &[u8]) -> Result<Vec<StrokeRecord>, CodecError> {
+    let (header, mut cursor) = InkbBatchHeader::decode(raw_inkb)?;
     let stroke_count = header.stroke_count as usize;
 
-    // OOM DoS guard: each valid stroke record requires at least MIN_INKB_STROKE_ENTRY_BYTES.
-    if stroke_count > cursor.len() / MIN_INKB_STROKE_ENTRY_BYTES {
+    let min_entry_bytes = match header.batch_version {
+        INKB_BATCH_VERSION_V1 => MIN_INKB_V1_STROKE_ENTRY_BYTES,
+        INKB_BATCH_VERSION_V2 => MIN_INKB_V2_STROKE_ENTRY_BYTES,
+        other => return Err(CodecError::UnsupportedVersion(other)),
+    };
+
+    // OOM DoS guard: each valid stroke record requires at least min_entry_bytes.
+    if stroke_count > cursor.len() / min_entry_bytes {
         return Err(CodecError::UnexpectedEof {
             context: "INKB stroke entries",
         });
@@ -455,10 +491,15 @@ pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, Codec
         if i64::from(base_width_c01) > MAX_WIDTH_QUANTIZED {
             return Err(CodecError::LimitExceeded("base_width_c01 out of range"));
         }
-        let base_width_pt = dequantize_width(base_width_c01.cast_signed());
 
         let created_at_ms = read_zigzag_i64(&mut cursor, "created_at_ms")?;
         let author_replica = read_varint_u64(&mut cursor, "author_replica")?;
+
+        let (brush_blob, base_width_pt) = if header.batch_version == INKB_BATCH_VERSION_V2 {
+            decode_v2_brush_blob(&mut cursor, brush, color_rgba8, base_width_c01)?
+        } else {
+            (None, dequantize_width(base_width_c01.cast_signed()))
+        };
 
         let inks_len_u32 = read_varint_u32(&mut cursor, "inks_len")?;
         let inks_len = inks_len_u32 as usize;
@@ -467,10 +508,10 @@ pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, Codec
                 context: "INKS payload slice",
             });
         }
-        let (raw_inks, after_inks) = cursor.split_at(inks_len);
+        let (inks_bytes, after_inks) = cursor.split_at(inks_len);
         cursor = after_inks;
 
-        let (_mask, points, point_opacities) = decode_stroke_points_inks(raw_inks)?;
+        let (_mask, points, point_opacities) = decode_stroke_points_inks(inks_bytes)?;
 
         strokes.push(StrokeRecord {
             id,
@@ -480,6 +521,7 @@ pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, Codec
             created_at_ms,
             author_replica,
             shape_flags,
+            brush_blob,
             points,
             point_opacities,
         });
@@ -490,6 +532,91 @@ pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, Codec
     }
 
     Ok(strokes)
+}
+
+#[allow(clippy::type_complexity)]
+fn decode_v2_brush_blob(
+    cursor: &mut &[u8],
+    header_brush: BrushKind,
+    header_color: u32,
+    header_width_c01: u32,
+) -> Result<(Option<[u8; BRUSH_BLOB_V1_LEN]>, f32), CodecError> {
+    let Some((blob_ref, after_blob)) = cursor.split_first_chunk::<BRUSH_BLOB_V1_LEN>() else {
+        return Err(CodecError::UnexpectedEof {
+            context: "INKB v2 brush_blob",
+        });
+    };
+    *cursor = after_blob;
+    let blob_bytes = *blob_ref;
+
+    let cfg = decode_brush_blob(&blob_bytes)
+        .map_err(|err| CodecError::InvalidBrushBlob(err.to_string()))?;
+    let blob_brush = validate_brush_config(&cfg).map_err(CodecError::InvalidBrushBlob)?;
+    if blob_brush != header_brush {
+        return Err(CodecError::InvalidBrushBlob(format!(
+            "brush_blob brush_kind {} does not match header brush {}",
+            cfg.brush_kind, header_brush as u8
+        )));
+    }
+    if cfg.rgba_packed != header_color {
+        return Err(CodecError::InvalidBrushBlob(format!(
+            "brush_blob rgba_packed {:#010x} does not match header color_rgba8 {:#010x}",
+            cfg.rgba_packed, header_color
+        )));
+    }
+    if quantize_width(cfg.base_width) != header_width_c01.cast_signed() {
+        return Err(CodecError::InvalidBrushBlob(format!(
+            "brush_blob quantized width {} does not match header base_width_c01 {}",
+            quantize_width(cfg.base_width),
+            header_width_c01
+        )));
+    }
+    Ok((Some(blob_bytes), cfg.base_width))
+}
+
+/// Encodes a batch of [`StrokeRecord`]s into the canonical `INKB` v2 binary envelope and
+/// compresses it with `Zstd` (`include_checksum(true)` for `xxHash64` frame integrity).
+pub fn encode_strokes_zstd(
+    strokes: &[StrokeRecord],
+    zstd_level: i32,
+) -> Result<Vec<u8>, CodecError> {
+    let inkb_buf = encode_strokes_inkb(strokes)?;
+
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), zstd_level)
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+    encoder
+        .include_checksum(true)
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+    encoder
+        .set_pledged_src_size(Some(inkb_buf.len() as u64))
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+    encoder
+        .write_all(&inkb_buf)
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+    encoder
+        .finish()
+        .map_err(|err| CodecError::Zstd(err.to_string()))
+}
+
+/// Decompresses a `Zstd`-framed `INKB` v1 or v2 stroke batch (capped at `64 MiB` against
+/// decompression bombs) and decodes all contained [`StrokeRecord`] entries.
+pub fn decode_strokes_zstd(compressed: &[u8]) -> Result<Vec<StrokeRecord>, CodecError> {
+    let decoder = zstd::stream::read::Decoder::with_buffer(compressed)
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+    let cap_plus_one = (MAX_DECOMPRESSED_BLOB_BYTES as u64).saturating_add(1);
+    let mut limited = decoder.take(cap_plus_one);
+    let mut decompressed = Vec::with_capacity(compressed.len().saturating_mul(4).min(262_144));
+    limited
+        .read_to_end(&mut decompressed)
+        .map_err(|err| CodecError::Zstd(err.to_string()))?;
+
+    if decompressed.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+        return Err(CodecError::LimitExceeded(
+            "decompressed INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+        ));
+    }
+
+    decode_strokes_inkb(&decompressed)
 }
 
 #[inline]
@@ -718,11 +845,156 @@ mod tests {
 
         let mismatch = encode_stroke_points_inks(&pts, mask, Some(&[200]))
             .expect_err("length mismatch must fail");
-        assert!(matches!(mismatch, CodecError::LimitExceeded(_)));
+        assert!(
+            matches!(mismatch, CodecError::InvalidInput(_)),
+            "expected CodecError::InvalidInput, got {mismatch:?}"
+        );
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument, got {mismatch:?}"
+        );
+
+        // Non-opacity mask must also reject mismatched Some(opacities) with InvalidArgument.
+        let vector_mask = ChannelMask::for_brush(BrushKind::Fountain);
+        let vector_mismatch = encode_stroke_points_inks(&pts, vector_mask, Some(&[200]))
+            .expect_err("non-opacity mask length mismatch must fail");
+        assert!(
+            matches!(vector_mismatch, CodecError::InvalidInput(_)),
+            "expected CodecError::InvalidInput for vector mask, got {vector_mismatch:?}"
+        );
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(vector_mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument for vector mask opacity mismatch, got {vector_mismatch:?}"
+        );
+
+        // encode_strokes_inkb must propagate InvalidArgument on opacity length mismatch too.
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: BrushKind::Pencil as u8,
+            width_source: 1,
+            nib_rule: 0,
+            rotation_mode: 0,
+            base_width: 2.0,
+            min_width_mul: 0.3,
+            max_width_mul: 1.8,
+            nib_angle_rad: 0.0,
+            nib_thin: 0.5,
+            streamline: 0.5,
+            opacity: 1.0,
+            rgba_packed: 0xFF00_0000,
+            stamp_spacing: 0.1,
+            flags: 0,
+            reserved: 0,
+        };
+        let bad_rec = StrokeRecord {
+            id: [0x33; 16],
+            brush: BrushKind::Pencil,
+            color_rgba8: 0xFF00_0000,
+            base_width_pt: 2.0,
+            created_at_ms: 0,
+            author_replica: 1,
+            shape_flags: 0,
+            brush_blob: Some(ink_contracts::encode_brush_blob(&cfg)),
+            points: pts.clone(),
+            point_opacities: Some(vec![200]),
+        };
+        let inkb_mismatch = encode_strokes_inkb(&[bad_rec])
+            .expect_err("encode_strokes_inkb opacity mismatch must fail");
+        assert!(
+            matches!(
+                ink_contracts::InkCoreError::from(inkb_mismatch.clone()),
+                ink_contracts::InkCoreError::InvalidArgument { .. }
+            ),
+            "expected InvalidArgument from encode_strokes_inkb, got {inkb_mismatch:?}"
+        );
 
         let encoded_default = encode_stroke_points_inks(&pts, mask, None).expect("encode default");
         let (_, _, ops) = decode_stroke_points_inks(&encoded_default).expect("decode default");
         assert_eq!(ops, Some(vec![255, 255]));
+    }
+
+    #[test]
+    fn encode_strokes_inkb_rejects_payload_exceeding_64_mib() {
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: BrushKind::Pencil as u8,
+            width_source: 1,
+            nib_rule: 0,
+            rotation_mode: 0,
+            base_width: 2.0,
+            min_width_mul: 0.3,
+            max_width_mul: 1.8,
+            nib_angle_rad: 0.0,
+            nib_thin: 0.5,
+            streamline: 0.5,
+            opacity: 1.0,
+            rgba_packed: 0xFF00_0000,
+            stamp_spacing: 0.1,
+            flags: 0,
+            reserved: 0,
+        };
+        let blob = ink_contracts::encode_brush_blob(&cfg);
+
+        // Build one high-byte-density Pencil stroke (~29 B/pt * 262_144 pts ~= 7.6 MB per stroke).
+        let pt_a = StrokePoint {
+            x: 1_000_000.0,
+            y: 1_000_000.0,
+            width: 512.0,
+            force: 1.0,
+            tilt_packed: pack_tilt_bits(1023, 2047, 2047),
+            dt_micros: u32::MAX,
+        };
+        let pt_b = StrokePoint {
+            x: -1_000_000.0,
+            y: -1_000_000.0,
+            width: 0.0,
+            force: 0.0,
+            tilt_packed: pack_tilt_bits(0, 0, 0),
+            dt_micros: u32::MAX,
+        };
+        let n = MAX_POINTS_PER_STROKE as usize;
+        let mut points = Vec::with_capacity(n);
+        let mut opacities = Vec::with_capacity(n);
+        for i in 0..n {
+            if (i & 1) == 0 {
+                points.push(pt_a);
+                opacities.push(255);
+            } else {
+                points.push(pt_b);
+                opacities.push(0);
+            }
+        }
+
+        let heavy_stroke = StrokeRecord {
+            id: [0x77; 16],
+            brush: BrushKind::Pencil,
+            color_rgba8: 0xFF00_0000,
+            base_width_pt: 2.0,
+            created_at_ms: 1_765_000_000_000,
+            author_replica: 1,
+            shape_flags: 0,
+            brush_blob: Some(blob),
+            points,
+            point_opacities: Some(opacities),
+        };
+
+        // 10 strokes * ~7.6 MB = ~76 MB > 64 MiB; must abort early inside the loop.
+        let batch = vec![heavy_stroke; 10];
+        let err = match encode_strokes_inkb(&batch) {
+            Ok(buf) => panic!(
+                "encode_strokes_inkb must reject payloads > 64 MiB, got Ok({} bytes)",
+                buf.len()
+            ),
+            Err(err) => err,
+        };
+        assert_eq!(
+            err,
+            CodecError::LimitExceeded("encoded INKB blob exceeds MAX_DECOMPRESSED_BLOB_BYTES")
+        );
     }
 
     #[test]
@@ -742,6 +1014,24 @@ mod tests {
 
     #[test]
     fn inkb_zstd_batch_roundtrip_and_trailing_byte_rejection() {
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: BrushKind::Calligraphy as u8,
+            width_source: 1,
+            nib_rule: 1,
+            rotation_mode: 2,
+            base_width: 3.5,
+            min_width_mul: 0.3,
+            max_width_mul: 1.8,
+            nib_angle_rad: 0.6,
+            nib_thin: 0.25,
+            streamline: 0.5,
+            opacity: 1.0,
+            rgba_packed: 0xFF10_2030,
+            stamp_spacing: 0.0,
+            flags: 0,
+            reserved: 0,
+        };
+        let blob = ink_contracts::encode_brush_blob(&cfg);
         let record = StrokeRecord {
             id: [0x11; 16],
             brush: BrushKind::Calligraphy,
@@ -750,6 +1040,7 @@ mod tests {
             created_at_ms: 1_765_000_000_000,
             author_replica: 42,
             shape_flags: 0b0000_0101,
+            brush_blob: Some(blob),
             points: vec![
                 StrokePoint {
                     x: 12.34,
@@ -779,7 +1070,8 @@ mod tests {
         assert_eq!(d.id, record.id);
         assert_eq!(d.brush, BrushKind::Calligraphy);
         assert_eq!(d.color_rgba8, record.color_rgba8);
-        assert!((d.base_width_pt - record.base_width_pt).abs() <= 0.005);
+        assert_eq!(d.base_width_pt.to_bits(), record.base_width_pt.to_bits());
+        assert_eq!(d.brush_blob, Some(blob));
         assert_eq!(d.created_at_ms, record.created_at_ms);
         assert_eq!(d.author_replica, record.author_replica);
         assert_eq!(d.shape_flags, record.shape_flags);

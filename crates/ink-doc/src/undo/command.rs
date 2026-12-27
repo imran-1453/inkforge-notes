@@ -7,11 +7,23 @@
 
 use std::mem::size_of;
 
+use ink_contracts::BRUSH_BLOB_V1_LEN;
 pub use ink_contracts::{Affine2D, HlcTimestamp, OpId};
 
 use crate::manifest::{LayerId, PageId, StrokeId};
 use crate::page::LayerRecord;
 use crate::undo::arena::{ArenaSlotId, PayloadArena};
+
+/// Per-stroke entry in [`UndoCommand::RecolorStrokes`]:
+/// `(stroke_id, old_rgba8, new_rgba8, old_base_width, new_base_width, old_brush_blob)`.
+pub type RecolorChange = (
+    StrokeId,
+    u32,
+    u32,
+    f32,
+    f32,
+    Option<[u8; BRUSH_BLOB_V1_LEN]>,
+);
 
 /// User-facing category label describing an [`UndoCommand`] transaction group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,8 +89,8 @@ pub enum UndoCommand {
         op_id: OpId,
         page_id: PageId,
         layer_id: LayerId,
-        /// `(stroke_id, old_rgba8, new_rgba8, old_base_width, new_base_width)`.
-        changes: Vec<(StrokeId, u32, u32, f32, f32)>,
+        /// `(stroke_id, old_rgba8, new_rgba8, old_base_width, new_base_width, old_brush_blob)`.
+        changes: Vec<RecolorChange>,
     },
     /// Inserts a new layer onto a page.
     AddLayer {
@@ -479,11 +491,9 @@ fn erased_vec_heap_bytes(erased: &[(StrokeId, u32, ArenaSlotId)]) -> usize {
 }
 
 #[inline]
-fn recolor_vec_heap_bytes(changes: &[(StrokeId, u32, u32, f32, f32)]) -> usize {
-    let vec_buf = changes
-        .len()
-        .saturating_mul(size_of::<(StrokeId, u32, u32, f32, f32)>());
-    let ids = changes.iter().fold(0usize, |acc, (sid, _, _, _, _)| {
+fn recolor_vec_heap_bytes(changes: &[RecolorChange]) -> usize {
+    let vec_buf = changes.len().saturating_mul(size_of::<RecolorChange>());
+    let ids = changes.iter().fold(0usize, |acc, (sid, _, _, _, _, _)| {
         acc.saturating_add(sid.capacity())
     });
     vec_buf.saturating_add(ids)
@@ -592,7 +602,7 @@ mod tests {
                 op_id: op(5),
                 page_id: "p1".to_string(),
                 layer_id: "l1".to_string(),
-                changes: vec![("st4".to_string(), 0xFF00_0000, 0xFF00_00FF, 2.0, 4.0)],
+                changes: vec![("st4".to_string(), 0xFF00_0000, 0xFF00_00FF, 2.0, 4.0, None)],
             },
         ]
     }

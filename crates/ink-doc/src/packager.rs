@@ -15,7 +15,8 @@ use crate::chunk_store;
 use crate::error::DocError;
 use crate::format::{detect_format as detect_on_disk_format, OnDiskFormat};
 use crate::manifest::{
-    is_safe_id, is_valid_sha256_hex, LnoteManifest, PageId, Sha256Hex, CURRENT_FORMAT_VERSION,
+    is_safe_id, is_valid_sha256_hex, required_min_reader_for_raw_chunk,
+    validate_raw_inkb_stroke_chunk, LnoteManifest, PageId, Sha256Hex, CURRENT_FORMAT_VERSION,
     FORMAT_ID, MAX_READABLE_FORMAT_VERSION, MIN_WRITER_READER_VERSION,
 };
 use crate::page::{PackageHealthReport, PageRecord};
@@ -58,6 +59,18 @@ impl LnotePackager {
         base: &BaseNoteMeta,
         first_page: &PageRecord,
     ) -> Result<LnoteManifest, DocError> {
+        let manifest_path = package_dir.join("manifest.lnm");
+        if manifest_path.exists() {
+            if let Err(err @ DocError::UnsupportedFormat { .. }) = Self::open_manifest(package_dir)
+            {
+                return Err(err);
+            }
+            return Err(DocError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "manifest.lnm already exists",
+            )));
+        }
+
         first_page.validate()?;
 
         let mut locked_page = first_page.clone();
@@ -100,7 +113,14 @@ impl LnotePackager {
         let basenote_path = package_dir.join(basenote_filename(Some(1)));
         atomic_io::write_atomic(&basenote_path, &basenote_bytes)?;
 
-        let manifest = build_manifest(package_dir, &updated_base, &basenote_bytes, Some(1), None)?;
+        let manifest = build_manifest(
+            package_dir,
+            &updated_base,
+            &basenote_bytes,
+            Some(1),
+            None,
+            MIN_WRITER_READER_VERSION,
+        )?;
         let manifest_bytes = serde_json::to_vec(&manifest)
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
         atomic_io::write_atomic(&package_dir.join("manifest.lnm"), &manifest_bytes)?;
@@ -108,8 +128,12 @@ impl LnotePackager {
         Ok(manifest)
     }
 
-    /// Reads `manifest.lnm` and enforces the forward-compatibility `minReader` gate FIRST.
-    pub fn open_manifest(package_dir: &Path) -> Result<LnoteManifest, DocError> {
+    /// Reads `manifest.lnm` and enforces the forward-compatibility `minReader` gate against
+    /// `max_supported` FIRST.
+    pub fn open_manifest_with_max_reader(
+        package_dir: &Path,
+        max_supported: u32,
+    ) -> Result<LnoteManifest, DocError> {
         let raw = match fs::read(package_dir.join("manifest.lnm")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -124,18 +148,23 @@ impl LnotePackager {
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
         if let Some(min_reader_raw) = value.get("minReader").and_then(serde_json::Value::as_u64) {
             let required_reader = u32::try_from(min_reader_raw).unwrap_or(u32::MAX);
-            if required_reader > MAX_READABLE_FORMAT_VERSION {
+            if required_reader > max_supported {
                 return Err(DocError::UnsupportedFormat {
                     required_reader,
-                    max_supported: MAX_READABLE_FORMAT_VERSION,
+                    max_supported,
                 });
             }
         }
 
         let manifest: LnoteManifest = serde_json::from_value(value)
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
-        manifest.validate_reader_gate()?;
+        manifest.validate_reader_gate_with_max(max_supported)?;
         Ok(manifest)
+    }
+
+    /// Reads `manifest.lnm` and enforces the forward-compatibility `minReader` gate FIRST.
+    pub fn open_manifest(package_dir: &Path) -> Result<LnoteManifest, DocError> {
+        Self::open_manifest_with_max_reader(package_dir, MAX_READABLE_FORMAT_VERSION)
     }
 
     /// Opens `manifest.lnm` (enforcing `minReader` first) and loads the active generation's
@@ -200,7 +229,7 @@ impl LnotePackager {
         recovery_dir: &Path,
         crash_at: Option<SaveCrashPoint>,
     ) -> Result<LnoteManifest, DocError> {
-        let (old_gen, existing_base) = load_existing_state(package_dir)?;
+        let (old_gen, existing_base, existing_min_reader) = load_existing_state(package_dir)?;
         let new_gen = old_gen
             .checked_add(1)
             .ok_or_else(|| DocError::Io(io::Error::other("generation counter overflow")))?;
@@ -218,6 +247,14 @@ impl LnotePackager {
         );
         updated_base.validate()?;
 
+        let required_min_reader = compute_required_min_reader(
+            package_dir,
+            existing_min_reader,
+            &updated_base,
+            &updated_dirty_pages,
+            new_chunks,
+        )?;
+
         let basenote_bytes = serde_json::to_vec(&updated_base)
             .map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
 
@@ -233,8 +270,11 @@ impl LnotePackager {
             &basenote_bytes,
             &serialized_dirty_pages,
             new_chunks,
-            new_gen,
-            crash_at,
+            GenerationWriteOptions {
+                new_gen,
+                required_min_reader,
+                crash_at,
+            },
         )?;
 
         // Step 6: Clean up superseded generation files no longer referenced by active metadata.
@@ -244,11 +284,12 @@ impl LnotePackager {
         if let Err(reason) =
             read_back_verify(package_dir, &manifest, &updated_base, &updated_dirty_pages)
         {
-            let snapshot_path = crate::recovery::write_recovery_snapshot(
+            let snapshot_path = crate::recovery::write_recovery_snapshot_with_min_reader(
                 recovery_dir,
                 &updated_base,
                 &updated_dirty_pages,
                 new_chunks,
+                manifest.min_reader,
             )?;
             return Err(DocError::PostSaveVerificationFailed {
                 recovery_path: snapshot_path.display().to_string(),
@@ -308,6 +349,7 @@ impl LnotePackager {
             &basenote_bytes,
             Some(new_gen),
             Some((existing_manifest.pdf_count, existing_manifest.audio_count)),
+            existing_manifest.min_reader.max(MIN_WRITER_READER_VERSION),
         )?;
         let manifest_bytes = serde_json::to_vec(&manifest)
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
@@ -423,20 +465,26 @@ fn ensure_package_dirs(package_dir: &Path) -> Result<(), DocError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct GenerationWriteOptions {
+    new_gen: u64,
+    required_min_reader: u32,
+    crash_at: Option<SaveCrashPoint>,
+}
+
 fn write_generation_and_swap_manifest(
     package_dir: &Path,
     updated_base: &BaseNoteMeta,
     basenote_bytes: &[u8],
     serialized_dirty_pages: &[(PageRecord, Vec<u8>)],
     new_chunks: &[(Sha256Hex, Vec<u8>)],
-    new_gen: u64,
-    crash_at: Option<SaveCrashPoint>,
+    options: GenerationWriteOptions,
 ) -> Result<LnoteManifest, DocError> {
     // Step 2: Immutable content-addressed chunks first.
     for (expected_hash, raw_payload) in new_chunks {
         chunk_store::put_chunk_checked(package_dir, expected_hash, raw_payload)?;
     }
-    if crash_at == Some(SaveCrashPoint::AfterChunks) {
+    if options.crash_at == Some(SaveCrashPoint::AfterChunks) {
         return Err(DocError::Io(io::Error::other(
             "simulated crash after writing chunks",
         )));
@@ -446,19 +494,19 @@ fn write_generation_and_swap_manifest(
     for (page, page_bytes) in serialized_dirty_pages {
         let target = package_dir
             .join("pages")
-            .join(page_filename(&page.id, Some(new_gen)));
+            .join(page_filename(&page.id, Some(options.new_gen)));
         atomic_io::write_atomic(&target, page_bytes)?;
     }
-    if crash_at == Some(SaveCrashPoint::AfterPages) {
+    if options.crash_at == Some(SaveCrashPoint::AfterPages) {
         return Err(DocError::Io(io::Error::other(
             "simulated crash after writing dirty pages",
         )));
     }
 
     // Step 4: Write new generation basenote (old basenote untouched).
-    let basenote_target = package_dir.join(basenote_filename(Some(new_gen)));
+    let basenote_target = package_dir.join(basenote_filename(Some(options.new_gen)));
     atomic_io::write_atomic(&basenote_target, basenote_bytes)?;
-    if crash_at == Some(SaveCrashPoint::AfterBaseNote) {
+    if options.crash_at == Some(SaveCrashPoint::AfterBaseNote) {
         return Err(DocError::Io(io::Error::other(
             "simulated crash after writing basenote",
         )));
@@ -469,13 +517,14 @@ fn write_generation_and_swap_manifest(
         package_dir,
         updated_base,
         basenote_bytes,
-        Some(new_gen),
+        Some(options.new_gen),
         None,
+        options.required_min_reader,
     )?;
     let manifest_bytes = serde_json::to_vec(&manifest)
         .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
     atomic_io::write_atomic(&package_dir.join("manifest.lnm"), &manifest_bytes)?;
-    if crash_at == Some(SaveCrashPoint::AfterManifestSwap) {
+    if options.crash_at == Some(SaveCrashPoint::AfterManifestSwap) {
         return Err(DocError::Io(io::Error::other(
             "simulated crash after manifest swap",
         )));
@@ -545,10 +594,13 @@ fn verify_page_health(
     Ok(())
 }
 
-fn load_existing_state(package_dir: &Path) -> Result<(u64, Option<BaseNoteMeta>), DocError> {
+fn load_existing_state(
+    package_dir: &Path,
+) -> Result<(u64, Option<BaseNoteMeta>, Option<u32>), DocError> {
     match LnotePackager::open_manifest(package_dir) {
         Ok(manifest) => {
             let old_gen = manifest.active_generation.unwrap_or(0);
+            let existing_min_reader = Some(manifest.min_reader);
             let existing_base = match read_basenote_for_generation(
                 package_dir,
                 manifest.active_generation,
@@ -558,11 +610,120 @@ fn load_existing_state(package_dir: &Path) -> Result<(u64, Option<BaseNoteMeta>)
                 Err(DocError::MissingBaseNote) => None,
                 Err(err) => return Err(err),
             };
-            Ok((old_gen, existing_base))
+            Ok((old_gen, existing_base, existing_min_reader))
         }
-        Err(DocError::MissingManifest) => Ok((0, None)),
+        Err(DocError::MissingManifest) => Ok((0, None, None)),
         Err(err) => Err(err),
     }
+}
+
+fn compute_required_min_reader(
+    package_dir: &Path,
+    existing_min_reader: Option<u32>,
+    updated_base: &BaseNoteMeta,
+    dirty_pages: &[PageRecord],
+    new_chunks: &[(Sha256Hex, Vec<u8>)],
+) -> Result<u32, DocError> {
+    let mut required =
+        MIN_WRITER_READER_VERSION.max(existing_min_reader.unwrap_or(MIN_WRITER_READER_VERSION));
+
+    let mut new_chunks_by_hash: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
+    for (hash, raw_payload) in new_chunks {
+        required = required.max(required_min_reader_for_raw_chunk(raw_payload));
+        new_chunks_by_hash
+            .entry(hash.as_str())
+            .or_default()
+            .push(raw_payload.as_slice());
+    }
+
+    // Always validate every dirty page's referenced `layer.stroke_chunk` (both from `new_chunks`
+    // and on disk) even when `required` is already >= 3 so corrupt/non-INKB stroke chunks are
+    // never silently accepted or written.
+    for page in dirty_pages {
+        inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
+    }
+
+    // When `manifest.lnm` is missing, scan all non-dirty pages in `updated_base.page_order`
+    // so an existing clean page referencing an `INKB` v2 chunk keeps `minReader` at 3.
+    if existing_min_reader.is_none() {
+        let dirty_ids: BTreeSet<&str> = dirty_pages.iter().map(|p| p.id.as_str()).collect();
+        let mut recoverable_pages: Option<BTreeMap<PageId, PageRecord>> = None;
+
+        for page_id in &updated_base.page_order {
+            if dirty_ids.contains(page_id.as_str()) {
+                continue;
+            }
+            let generation = updated_base.page_generations.get(page_id).copied();
+            let clean_page = match read_page_raw(package_dir, page_id, generation) {
+                Ok(page) => Some(page),
+                Err(DocError::MissingPage(_)) => {
+                    if recoverable_pages.is_none() {
+                        let scanned = crate::recovery::scan_recoverable_pages(package_dir)?;
+                        let map: BTreeMap<PageId, PageRecord> =
+                            scanned.into_iter().map(|p| (p.id.clone(), p)).collect();
+                        recoverable_pages = Some(map);
+                    }
+                    recoverable_pages
+                        .as_ref()
+                        .and_then(|map| map.get(page_id))
+                        .cloned()
+                }
+                Err(err) => return Err(err),
+            };
+
+            if let Some(ref page) = clean_page {
+                inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
+            }
+        }
+    }
+
+    Ok(required)
+}
+
+fn inspect_page_stroke_chunks(
+    package_dir: &Path,
+    page: &PageRecord,
+    new_chunks_by_hash: &BTreeMap<&str, Vec<&[u8]>>,
+    required: &mut u32,
+) -> Result<(), DocError> {
+    for layer in &page.layers {
+        let Some(ref hash) = layer.stroke_chunk else {
+            continue;
+        };
+
+        if let Some(payloads) = new_chunks_by_hash.get(hash.as_str()) {
+            for raw_payload in payloads {
+                let chunk_reader =
+                    validate_raw_inkb_stroke_chunk(raw_payload).map_err(|reason| {
+                        DocError::MalformedPage(
+                            page.id.clone(),
+                            format!("invalid stroke_chunk {hash}: {reason}"),
+                        )
+                    })?;
+                *required = (*required).max(chunk_reader);
+            }
+        } else {
+            match chunk_store::read_chunk(package_dir, hash) {
+                Ok(raw_payload) => {
+                    let chunk_reader =
+                        validate_raw_inkb_stroke_chunk(&raw_payload).map_err(|reason| {
+                            DocError::MalformedPage(
+                                page.id.clone(),
+                                format!("invalid stroke_chunk {hash}: {reason}"),
+                            )
+                        })?;
+                    *required = (*required).max(chunk_reader);
+                }
+                Err(DocError::MissingChunk(_)) => {
+                    // Preserve existing missing-chunk recovery snapshot behavior: allow save
+                    // to proceed to `read_back_verify`, which writes a recovery snapshot and
+                    // returns `DocError::PostSaveVerificationFailed`.
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_basenote_for_generation(
@@ -772,6 +933,7 @@ fn build_manifest(
     basenote_bytes: &[u8],
     active_generation: Option<u64>,
     cached_counts: Option<(u32, u32)>,
+    required_min_reader: u32,
 ) -> Result<LnoteManifest, DocError> {
     let (pdf_count, audio_count) = match cached_counts {
         Some(counts) => counts,
@@ -784,7 +946,7 @@ fn build_manifest(
     Ok(LnoteManifest {
         format: FORMAT_ID.to_owned(),
         format_version: CURRENT_FORMAT_VERSION,
-        min_reader: MIN_WRITER_READER_VERSION,
+        min_reader: required_min_reader.max(MIN_WRITER_READER_VERSION),
         writer_version: format!("inkforge-{}", env!("CARGO_PKG_VERSION")),
         document_id: base.document_id.clone(),
         written_at: utc_now_iso8601(),
@@ -941,6 +1103,12 @@ fn read_back_verify(
         return Err(format!(
             "manifest active_generation mismatch: expected {:?}, found {:?}",
             expected_manifest.active_generation, rb_manifest.active_generation
+        ));
+    }
+    if rb_manifest.min_reader != expected_manifest.min_reader {
+        return Err(format!(
+            "manifest min_reader mismatch: expected {}, found {}",
+            expected_manifest.min_reader, rb_manifest.min_reader
         ));
     }
     if rb_manifest.schema_checksum != expected_manifest.schema_checksum {
@@ -1282,5 +1450,43 @@ mod tests {
         let opened = LnotePackager::open_basenote(&pkg)
             .expect("manifest with schemaChecksum: None must open cleanly");
         assert_eq!(opened.title, "Tampered Title");
+    }
+
+    #[test]
+    fn read_back_verify_catches_min_reader_mismatch() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let pkg = dir.path().join("rb_min_reader.lnote");
+
+        let p1 = test_page("01JPAGE0000000000000000001", 2);
+        let base = test_base("01JDOC00000000000000000003", &[&p1.id]);
+        let manifest = LnotePackager::create_empty(&pkg, &base, &p1).expect("create v1");
+        assert_eq!(manifest.min_reader, MIN_WRITER_READER_VERSION);
+
+        // Matching min_reader passes.
+        read_back_verify(&pkg, &manifest, &base, std::slice::from_ref(&p1))
+            .expect("matching manifest should pass read_back_verify");
+
+        // Expected min_reader = 3 while on-disk manifest has 2 -> must fail.
+        let mut expected_v3 = manifest.clone();
+        expected_v3.min_reader = crate::manifest::MIN_READER_VERSION_INKB_V2;
+        let err = read_back_verify(&pkg, &expected_v3, &base, std::slice::from_ref(&p1))
+            .expect_err("mismatched min_reader (expected 3, disk 2) must fail");
+        assert!(
+            err.contains("min_reader mismatch") && err.contains("expected 3, found 2"),
+            "unexpected read_back_verify error: {err}"
+        );
+
+        // On-disk min_reader = 3 while expected manifest has 2 -> must fail.
+        fs::write(
+            pkg.join("manifest.lnm"),
+            serde_json::to_vec(&expected_v3).expect("serialize v3 manifest"),
+        )
+        .expect("write v3 manifest");
+        let err_rev = read_back_verify(&pkg, &manifest, &base, std::slice::from_ref(&p1))
+            .expect_err("mismatched min_reader (expected 2, disk 3) must fail");
+        assert!(
+            err_rev.contains("min_reader mismatch") && err_rev.contains("expected 2, found 3"),
+            "unexpected reverse read_back_verify error: {err_rev}"
+        );
     }
 }
