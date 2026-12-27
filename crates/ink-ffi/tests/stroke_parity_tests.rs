@@ -11,9 +11,10 @@ use ink_contracts::{
 };
 use ink_ffi::packing::unpack_delta;
 use ink_ffi::{
-    ink_engine_create, ink_get_last_error, ink_hit_test_rect, ink_page_clear, ink_push_samples,
-    ink_set_predicted_samples, ink_stroke_begin, ink_stroke_cancel, ink_stroke_end,
-    ink_stroke_export_points, ink_tessellate_into, ink_tessellate_ribbon_into,
+    ink_engine_create, ink_engine_destroy, ink_get_last_error, ink_hit_test_rect, ink_page_clear,
+    ink_page_render_ribbon_into, ink_page_render_stamps_into, ink_page_upsert_stroke,
+    ink_push_samples, ink_set_predicted_samples, ink_stroke_begin, ink_stroke_cancel,
+    ink_stroke_end, ink_stroke_export_points, ink_tessellate_into, ink_tessellate_ribbon_into,
     ink_tessellate_stamps_into, InkEngine,
 };
 use ink_math::TouchPhase;
@@ -568,6 +569,246 @@ fn finished_stroke_equals_the_stroke_reopened_from_its_exported_points() {
             assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
             assert_attributes_are_meaningful(&name, &done.vertices);
         }
+    }
+}
+
+/// # Safety
+/// The page must be live and exclusively accessible.
+unsafe fn upsert(page: *mut InkEngine, hi: u64, cfg: &BrushConfigC, points: &[StrokePoint]) {
+    // SAFETY: The caller owns the page, and the brush and point slice are readable.
+    unsafe {
+        assert_eq!(
+            ink_page_upsert_stroke(
+                page,
+                ID_LO,
+                hi,
+                0,
+                ptr::from_ref(cfg),
+                points.as_ptr(),
+                points.len()
+            ),
+            InkFfiStatus::Ok
+        );
+    }
+}
+
+#[test]
+fn stored_strokes_match_the_finished_geometry_and_patch() {
+    // Reopen on a different page with enough space even for a multi-pass triangle list.
+    let page = ink_engine_create(OUT_CAPACITY, 8192);
+    assert!(!page.is_null());
+    let mut ribbon = vec![InkRibbonVertex::default(); OUT_CAPACITY];
+    let mut stamps = vec![StampInstance::default(); 8192];
+    let mut cases = ribbon_brushes();
+    cases.extend([
+        ("pencil", brush(BrushKind::GraphitePencil, 6.0, 0.8)),
+        ("watercolor", brush(BrushKind::Watercolor, 6.0, 0.8)),
+        ("soft brush", brush(BrushKind::SoftBrush, 6.0, 0.8)),
+    ]);
+    for (name, cfg) in cases {
+        let desc = BrushDescriptor::from_brush_config_c(&cfg);
+        let mut strokes = vec![
+            ("curve", curve()),
+            ("tap", vec![sample(30.0, 30.0, 0.5, 0.0)]),
+        ];
+        if name == "fountain" {
+            strokes.push(("long", endless(1_100)));
+            strokes.push((
+                "shape",
+                along(
+                    &[(20.0, 20.0), (180.0, 20.0), (100.0, 158.0), (20.0, 20.0)],
+                    20,
+                ),
+            ));
+        }
+        for (stroke, samples) in strokes {
+            let case = format!("{name} / {stroke}");
+            let done = Engine::drawing(&cfg, &samples).end();
+            if stroke == "shape" {
+                assert_eq!(done.gesture, 1, "{case}");
+            }
+            // SAFETY: This test owns the page.
+            unsafe { upsert(page, ID_HI, &cfg, &done.points) };
+            let mut patch = StrokePatchHeader::default();
+            REOPENING_ENGINE.with_borrow_mut(|reference| {
+                match reference.render_persisted_stroke(&desc, &done.points, STROKE_SEED) {
+                    Ok(BrushRenderOutput::Ribbon {
+                        vertices, indices, ..
+                    }) => {
+                        // SAFETY: The page is live and both outputs are writable and disjoint.
+                        let packed = unsafe {
+                            ink_page_render_ribbon_into(
+                                page,
+                                ID_LO,
+                                ID_HI,
+                                ribbon.as_mut_ptr(),
+                                ribbon.len(),
+                                &raw mut patch,
+                            )
+                        };
+                        assert_eq!(packed, indices.len() as u64, "{case}");
+                        let drawn = &ribbon[..indices.len()];
+                        assert!(!drawn.is_empty(), "{case}");
+                        assert!(
+                            drawn
+                                .iter()
+                                .copied()
+                                .eq(indices.iter().map(|&i| vertices[i as usize])),
+                            "{case}"
+                        );
+                        assert_same_geometry(&case, drawn, &done.vertices);
+                        assert_eq!(patch, done.patch, "{case}");
+                    }
+                    Ok(BrushRenderOutput::Stamps { instances, .. }) => {
+                        // SAFETY: The page is live and both outputs are writable and disjoint.
+                        let packed = unsafe {
+                            ink_page_render_stamps_into(
+                                page,
+                                ID_LO,
+                                ID_HI,
+                                stamps.as_mut_ptr(),
+                                stamps.len(),
+                                &raw mut patch,
+                            )
+                        };
+                        assert!(!instances.is_empty(), "{case}");
+                        assert_eq!(packed, instances.len() as u64, "{case}");
+                        assert_eq!(&stamps[..instances.len()], instances, "{case}");
+                        assert!(done.vertices.is_empty(), "{case}");
+                        assert_eq!(
+                            patch,
+                            StrokePatchHeader {
+                                stamp_count: instances.len() as u32,
+                                ..done.patch
+                            },
+                            "{case}"
+                        );
+                    }
+                    other => panic!("{case}: {other:?}"),
+                }
+            });
+            assert_eq!((patch.stroke_id_lo, patch.stroke_id_hi), (ID_LO, ID_HI));
+            assert_eq!(patch.first_vertex_offset, 0);
+            assert_eq!(patch.frozen_vertex_count, patch.vertex_count);
+            assert_eq!(patch.vertex_count as usize, done.vertices.len());
+            assert_eq!(patch.stamp_count == 0, !done.vertices.is_empty());
+        }
+    }
+    // SAFETY: Created above and destroyed exactly once.
+    unsafe { ink_engine_destroy(page) };
+}
+
+#[test]
+fn stored_rendering_preserves_live_input_exports_and_page_hits() {
+    let prior = brush(BrushKind::Ballpoint, 3.0, 1.0);
+    let live = brush(BrushKind::Fountain, 4.0, 1.0);
+    let samples = curve();
+    let (first, pending) = samples.split_at(90);
+    let predicted = after(&samples, 4);
+    let run = |replay: bool| {
+        let engine = Engine::drawing(&prior, &sharp_turns());
+        let (status, saved) = engine.finish();
+        assert_eq!(status, InkFfiStatus::Ok);
+        let pencil = brush(BrushKind::GraphitePencil, 6.0, 0.8);
+        let point = StrokePoint {
+            x: 400.0,
+            y: 400.0,
+            width: 6.0,
+            force: 0.5,
+            ..StrokePoint::default()
+        };
+        // SAFETY: All calls are serialized, and the engine and input buffers are live.
+        unsafe {
+            upsert(engine.0, ID_HI + 1, &pencil, &[point]);
+            assert_eq!(
+                ink_stroke_begin(engine.0, 1, 2, 0, &raw const live),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_push_samples(engine.0, first.as_ptr(), first.len()),
+                InkFfiStatus::Ok
+            );
+            assert_ne!(engine.ribbon().0, []);
+            assert_eq!(
+                ink_push_samples(engine.0, pending.as_ptr(), pending.len()),
+                InkFfiStatus::Ok
+            );
+        }
+        engine.predict(&predicted);
+        if replay {
+            let mut ribbon = vec![InkRibbonVertex::default(); saved.vertices.len()];
+            let mut stamps = [StampInstance::default(); 64];
+            // SAFETY: The outputs are disjoint and writable for the specified lengths.
+            unsafe {
+                assert_eq!(
+                    ink_page_render_ribbon_into(
+                        engine.0,
+                        ID_LO,
+                        ID_HI,
+                        ribbon.as_mut_ptr(),
+                        ribbon.len(),
+                        ptr::null_mut()
+                    ),
+                    ribbon.len() as u64
+                );
+                assert_same_geometry("during live stroke", &ribbon, &saved.vertices);
+                let written = ink_page_render_stamps_into(
+                    engine.0,
+                    ID_LO,
+                    ID_HI + 1,
+                    stamps.as_mut_ptr(),
+                    stamps.len(),
+                    ptr::null_mut(),
+                );
+                assert!((1..=64).contains(&written));
+            }
+            assert_saved_page(&engine, &saved.points);
+        }
+        let preview = engine.ribbon();
+        assert!(preview
+            .0
+            .iter()
+            .any(|v| v.flags & VERTEX_FLAG_PREDICTED != 0));
+        let done = engine.end();
+        (preview, done.vertices, done.patch, done.points)
+    };
+    assert_eq!(run(true), run(false));
+}
+
+fn assert_saved_page(engine: &Engine, points: &[StrokePoint]) {
+    let mut exported = vec![StrokePoint::default(); points.len()];
+    let mut count = 0;
+    let (mut lo, mut hi) = ([0; 2], [0; 2]);
+    // SAFETY: The engine is live, and each output covers the requested length.
+    unsafe {
+        assert_eq!(
+            ink_stroke_export_points(
+                engine.0,
+                exported.as_mut_ptr(),
+                exported.len(),
+                &raw mut count
+            ),
+            InkFfiStatus::Ok
+        );
+        assert_eq!(count, points.len());
+        assert_eq!(exported, points);
+        assert_eq!(
+            ink_hit_test_rect(
+                engine.0,
+                0.0,
+                0.0,
+                500.0,
+                500.0,
+                lo.as_mut_ptr(),
+                hi.as_mut_ptr(),
+                2,
+                &raw mut count
+            ),
+            InkFfiStatus::Ok
+        );
+        assert_eq!(count, 2);
+        assert_eq!(lo, [ID_LO; 2]);
+        assert_eq!(hi, [ID_HI, ID_HI + 1]);
     }
 }
 
