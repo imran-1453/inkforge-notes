@@ -621,15 +621,11 @@ fn load_existing_state(
         Ok(manifest) => {
             let old_gen = manifest.active_generation.unwrap_or(0);
             let existing_min_reader = Some(manifest.min_reader);
-            let existing_base = match read_basenote_for_generation(
+            let existing_base = Some(read_basenote_for_generation(
                 package_dir,
                 manifest.active_generation,
                 manifest.schema_checksum.as_deref(),
-            ) {
-                Ok(base) => Some(base),
-                Err(DocError::MissingBaseNote) => None,
-                Err(err) => return Err(err),
-            };
+            )?);
             Ok((old_gen, existing_base, existing_min_reader))
         }
         Err(DocError::MissingManifest) => recover_generations(package_dir),

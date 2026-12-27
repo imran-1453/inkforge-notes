@@ -342,6 +342,15 @@ impl WorkspaceStore {
     }
 }
 
+// Hold the same stripe across the disk generation check and manifest swap in
+// every session. Aliases of a workspace must also serialize the same document.
+fn document_gate(id: &str) -> Result<std::sync::MutexGuard<'static, ()>, ColdCoreError> {
+    static GATES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    static HASH: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
+    let key = HASH.get_or_init(Default::default).hash_one(id);
+    lock_or_err(&GATES[(key as usize) % GATES.len()])
+}
+
 #[derive(Debug)]
 struct OpenDocumentState {
     package_dir: PathBuf,
@@ -442,6 +451,7 @@ impl DocumentSession {
         if doc_id.trim().is_empty() {
             return Err(invalid_arg("doc_id must not be empty"));
         }
+        let _gate = document_gate(&doc_id)?;
         let (doc_row, stroke_count) = {
             let guard = lock_or_err(&self.storage)?;
             let row = guard
@@ -470,7 +480,15 @@ impl DocumentSession {
         let mut sessions = lock_or_err(&self.sessions)?;
         if let Some(existing) = sessions.get(&doc_id).cloned() {
             drop(sessions);
-            *lock_or_err(&existing)? = new_state;
+            let mut state = lock_or_err(&existing)?;
+            if state.pending_strokes.is_empty() {
+                *state = new_state;
+            } else if state.active_generation != active_generation {
+                return Err(ColdCoreError::SyncConflict {
+                    doc_id,
+                    remote_etag: active_generation.to_string(),
+                });
+            }
         } else {
             sessions.insert(doc_id, Arc::new(Mutex::new(new_state)));
         }
@@ -562,14 +580,24 @@ impl DocumentSession {
     }
 
     pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
+        let _gate = document_gate(&doc_id)?;
         let doc_lock = self.get_open_doc_lock(&doc_id)?;
         let mut state = lock_or_err(&doc_lock)?;
         let disk_manifest = LnotePackager::open_manifest(&state.package_dir)?;
+        if LnotePackager::open_basenote(&state.package_dir)?.document_id != doc_id {
+            return Err(corrupt_pkg("basenote document id mismatch"));
+        }
         if disk_manifest.document_id != doc_id {
             return Err(corrupt_pkg(format!("manifest id mismatch for '{doc_id}'")));
         }
         let disk_gen = disk_manifest.active_generation.unwrap_or(0);
-        if state.needs_storage_reconcile || disk_gen > state.active_generation {
+        if disk_gen != state.active_generation {
+            return Err(ColdCoreError::SyncConflict {
+                doc_id,
+                remote_etag: disk_gen.to_string(),
+            });
+        }
+        if state.needs_storage_reconcile {
             self.reconcile_storage_from_disk(&doc_id, &mut state, disk_gen)?;
         }
 
@@ -612,13 +640,18 @@ impl DocumentSession {
         ) {
             Ok(m) => m,
             Err(err) => {
-                if matches!(err, DocError::PostSaveVerificationFailed { .. }) {
-                    state.needs_storage_reconcile = true;
+                if let Ok(committed) = LnotePackager::open_manifest(&state.package_dir) {
+                    let current = committed.active_generation.unwrap_or(0);
+                    if current > disk_gen {
+                        state.active_generation = current;
+                        state.needs_storage_reconcile = true;
+                    }
                 }
                 return Err(err.into());
             }
         };
 
+        state.active_generation = manifest.active_generation.unwrap_or(0);
         let saved_base = match self.verify_and_sync_after_swap(
             &doc_id,
             &state,
@@ -633,10 +666,7 @@ impl DocumentSession {
             }
         };
 
-        let new_gen = manifest
-            .active_generation
-            .unwrap_or_else(|| state.active_generation.saturating_add(1));
-        state.active_generation = new_gen;
+        let new_gen = state.active_generation;
         state.basenote = saved_base;
         for page in dirty_pages {
             state.pages.insert(page.id.clone(), page);
@@ -1919,6 +1949,79 @@ mod tests {
             .find(|d| d.doc_id == d2.doc_id)
             .expect("r2");
         assert_eq!(r2.folder_id, Some(fb.folder_id));
+    }
+
+    fn pending_note(dir: &TestDir) -> (Arc<DocumentSession>, String, String, PageStrokeRecord) {
+        let session = DocumentSession::open(dir.path_str()).unwrap();
+        let doc = session.create_document("Note".into(), None).unwrap().doc_id;
+        let pid = session.list_pages(doc.clone()).unwrap()[0].page_id.clone();
+        let stroke = mk_stroke((10, 20), 1, fountain_blob(), 5000, 0, sample_pts(0.));
+        session
+            .write_page_strokes(doc.clone(), pid.clone(), vec![stroke.clone()])
+            .unwrap();
+        (session, doc, pid, stroke)
+    }
+
+    #[test]
+    fn guard_reopen_retains_pending_ink() {
+        let dir = TestDir::new("pending");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.open_document(id.clone()).unwrap();
+        assert_eq!(s.read_page_strokes(id, pid).unwrap(), vec![stroke]);
+    }
+
+    #[test]
+    fn guard_stale_session_cannot_replace_committed_ink() {
+        let dir = TestDir::new("stale");
+        let (s, id, pid, _) = pending_note(&dir);
+        let other = DocumentSession::open(dir.path_str()).unwrap();
+        other.open_document(id.clone()).unwrap();
+        other
+            .write_page_strokes(id.clone(), pid.clone(), vec![])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert!(other.save_document_atomic(id.clone()).is_err());
+        assert_eq!(other.pending_page_count(&id), 1);
+        assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn guard_missing_active_base_blocks_save() {
+        let dir = TestDir::new("missing_base");
+        let (s, id, _, _) = pending_note(&dir);
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        fs::remove_file(pkg.join("basenote.v1.json")).unwrap();
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        assert_eq!(s.pending_page_count(&id), 1);
+        assert_eq!(
+            LnotePackager::open_manifest(&pkg)
+                .unwrap()
+                .active_generation,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn guard_five_thousand_stroke_save() {
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let dir = TestDir::new("save_5000");
+            let (s, id, pid, stroke) = pending_note(&dir);
+            let input = (0..5000)
+                .map(|i| PageStrokeRecord {
+                    stroke_id_lo: i,
+                    ..stroke.clone()
+                })
+                .collect();
+            let start = std::time::Instant::now();
+            s.write_page_strokes(id.clone(), pid.clone(), input)
+                .unwrap();
+            s.save_document_atomic(id.clone()).unwrap();
+            times.push(start.elapsed());
+            assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 5000);
+        }
+        times.sort();
+        eprintln!("5000 strokes median {:?}, samples {times:?}", times[2]);
     }
 
     #[test]
