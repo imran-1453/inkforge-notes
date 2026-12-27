@@ -191,10 +191,11 @@ final class StrokeRendererTests: XCTestCase {
         let bench = try makeBench()
         let renderer = bench.renderer
         let strokes = try samplePage(bench, text: [0.1, 0.1, 0.12, 1])
-        let regions = (0..<4).map { i in
-            RenderRegion(
-                origin: CGPoint(x: (i % 2) * 150, y: (i / 2) * 200), scale: 1.5 + CGFloat(i) / 2,
-                pixelWidth: 256 + 40 * i, pixelHeight: 300
+        let regions = (0..<4).map { (i: Int) -> RenderRegion in
+            let origin = CGPoint(x: CGFloat(i % 2) * 150, y: CGFloat(i / 2) * 200)
+            let scale: CGFloat = 1.5 + CGFloat(i) / 2
+            return RenderRegion(
+                origin: origin, scale: scale, pixelWidth: 256 + 40 * i, pixelHeight: 300
             )
         }
         let expected = try regions.map { try Picture(renderer.image(of: strokes, in: $0)) }
