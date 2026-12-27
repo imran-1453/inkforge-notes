@@ -1,0 +1,839 @@
+//! A stroke must look the same in every C-ABI path: live 24-byte ribbon, live 56-byte full,
+//! `ink_stroke_end`, and reopened from `ink_stroke_export_points`.
+
+use core::ptr;
+
+use ink_brushes::{BrushDescriptor, BrushEngine, BrushKind, BrushRenderOutput, UnderlinePattern};
+use ink_contracts::{
+    pack_premul_rgba8, unpack_premul_rgba8, BrushConfigC, InkFfiStatus, InkRibbonVertex, InkVertex,
+    RawTouchSample, StampInstance, StrokePatchHeader, StrokePoint,
+};
+use ink_ffi::packing::unpack_delta;
+use ink_ffi::{
+    ink_engine_create, ink_engine_destroy, ink_get_last_error, ink_push_samples,
+    ink_set_predicted_samples, ink_stroke_begin, ink_stroke_end, ink_stroke_export_points,
+    ink_tessellate_into, ink_tessellate_ribbon_into, ink_tessellate_stamps_into, InkEngine,
+};
+use ink_math::TouchPhase;
+
+const ID_LO: u64 = 0x1122_3344_5566_7788;
+const ID_HI: u64 = 0x99AA_BBCC_DDEE_FF00;
+const STROKE_SEED: u64 = ID_LO ^ ID_HI.rotate_left(17);
+const VERTEX_FLAG_PREDICTED: u32 = 1 << 1;
+const OUT_CAPACITY: usize = 200_000;
+
+struct Finished {
+    vertices: Vec<InkVertex>,
+    points: Vec<StrokePoint>,
+    patch: StrokePatchHeader,
+    gesture: u8,
+}
+
+struct Engine(*mut InkEngine);
+
+impl Engine {
+    fn drawing(brush: &BrushConfigC, samples: &[RawTouchSample]) -> Self {
+        let engine = Self(ink_engine_create(16_384, 4096));
+        assert!(!engine.0.is_null());
+        // SAFETY: The engine is live and both inputs are valid for reads.
+        unsafe {
+            assert_eq!(
+                ink_stroke_begin(engine.0, ID_LO, ID_HI, 0, ptr::from_ref(brush)),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_push_samples(engine.0, samples.as_ptr(), samples.len()),
+                InkFfiStatus::Ok
+            );
+        }
+        engine
+    }
+
+    fn predict(&self, samples: &[RawTouchSample]) {
+        // SAFETY: The engine is live and `samples` is valid for reads.
+        let status = unsafe { ink_set_predicted_samples(self.0, samples.as_ptr(), samples.len()) };
+        assert_eq!(status, InkFfiStatus::Ok);
+    }
+
+    fn collect<T: Copy + Default>(
+        &self,
+        tessellate: unsafe extern "C" fn(
+            *mut InkEngine,
+            *mut T,
+            usize,
+            *mut StrokePatchHeader,
+        ) -> u64,
+    ) -> (Vec<T>, StrokePatchHeader) {
+        let mut out = vec![T::default(); OUT_CAPACITY];
+        let mut patch = StrokePatchHeader::default();
+        // SAFETY: The engine is live and `out` is writable for its whole length.
+        let packed = unsafe { tessellate(self.0, out.as_mut_ptr(), out.len(), &raw mut patch) };
+        // SAFETY: The engine is live.
+        let error = unsafe { ink_get_last_error(self.0) };
+        let (offset, count) = unpack_delta(packed).unwrap_or_else(|| panic!("failed: {error:?}"));
+        assert_eq!(offset, 0);
+        out.truncate(count as usize);
+        (out, patch)
+    }
+
+    fn ribbon(&self) -> (Vec<InkRibbonVertex>, StrokePatchHeader) {
+        self.collect(ink_tessellate_ribbon_into)
+    }
+
+    fn full(&self) -> (Vec<InkVertex>, StrokePatchHeader) {
+        self.collect(ink_tessellate_into)
+    }
+
+    fn stamps(&self) -> (Vec<StampInstance>, StrokePatchHeader) {
+        self.collect(ink_tessellate_stamps_into)
+    }
+
+    fn end(self) -> Finished {
+        let mut vertices = vec![InkVertex::default(); OUT_CAPACITY];
+        let mut patch = StrokePatchHeader::default();
+        let mut gesture = 99;
+        let mut points = vec![StrokePoint::default(); 20_000];
+        let mut written = 0;
+        // SAFETY: The engine is live and every output is writable for the length passed with it.
+        unsafe {
+            assert_eq!(
+                ink_stroke_end(
+                    self.0,
+                    vertices.as_mut_ptr(),
+                    vertices.len(),
+                    &raw mut patch,
+                    &raw mut gesture
+                ),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_stroke_export_points(
+                    self.0,
+                    points.as_mut_ptr(),
+                    points.len(),
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+        }
+        vertices.truncate(patch.vertex_count as usize);
+        points.truncate(written);
+        Finished {
+            vertices,
+            points,
+            patch,
+            gesture,
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: Created by `ink_engine_create` and destroyed exactly once.
+        unsafe { ink_engine_destroy(self.0) };
+    }
+}
+
+// MARK: Brushes and strokes
+
+fn brush(kind: BrushKind, width: f32, opacity: f32) -> BrushConfigC {
+    let mut cfg = BrushDescriptor::preset(kind).to_brush_config_c();
+    cfg.base_width = width;
+    cfg.opacity = opacity;
+    cfg.rgba_packed = pack_premul_rgba8(200, 120, 40, 255);
+    cfg
+}
+
+fn patterned(kind: BrushKind, pattern: UnderlinePattern, snap: bool, lock: bool) -> BrushConfigC {
+    let mut desc = BrushDescriptor::preset(kind);
+    desc.underline_pattern = pattern;
+    desc.straight_line_snap = snap;
+    desc.horizontal_lock = lock;
+    desc.to_brush_config_c()
+}
+
+/// The ballpoint always draws its base width, whatever width range the configuration carries.
+fn ballpoint_with_width_range(width: f32) -> BrushConfigC {
+    BrushConfigC {
+        width_source: 1,
+        min_width_mul: 0.4,
+        max_width_mul: 2.02,
+        ..brush(BrushKind::Ballpoint, width, 1.0)
+    }
+}
+
+/// Every brush that is drawn as a ribbon, including the pattern and snapping variants.
+fn ribbon_brushes() -> Vec<(&'static str, BrushConfigC)> {
+    use UnderlinePattern as P;
+    vec![
+        ("fountain", brush(BrushKind::Fountain, 3.0, 1.0)),
+        ("fountain 0.5", brush(BrushKind::Fountain, 6.0, 0.5)),
+        ("flow", brush(BrushKind::Flow, 4.0, 0.8)),
+        ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 1.0)),
+        ("ballpoint with range", ballpoint_with_width_range(3.0)),
+        ("ballpoint 0.6", brush(BrushKind::Ballpoint, 1.5, 0.6)),
+        ("calligraphy", brush(BrushKind::ItalicCalligraphy, 5.0, 0.9)),
+        ("highlighter", brush(BrushKind::Highlighter, 14.0, 0.35)),
+        ("technical", brush(BrushKind::TechnicalUnderline, 2.0, 0.7)),
+        ("dashed", brush(BrushKind::DashedPen, 2.0, 0.7)),
+        ("dotted", brush(BrushKind::DottedPen, 3.0, 0.7)),
+        ("tape", brush(BrushKind::MaskingTape, 16.0, 0.9)),
+        (
+            "wave",
+            patterned(BrushKind::Ballpoint, P::Wave, false, false),
+        ),
+        (
+            "zigzag",
+            patterned(BrushKind::Ballpoint, P::ZigZag, false, false),
+        ),
+        (
+            "double",
+            patterned(BrushKind::Ballpoint, P::Double, false, false),
+        ),
+        (
+            "straight highlighter",
+            patterned(BrushKind::Highlighter, P::Single, true, false),
+        ),
+        (
+            "locked underline",
+            patterned(BrushKind::TechnicalUnderline, P::Single, false, true),
+        ),
+    ]
+}
+
+fn sample(x: f32, y: f32, force: f32, time_sec: f64) -> RawTouchSample {
+    RawTouchSample {
+        x,
+        y,
+        force,
+        altitude: 1.1,
+        azimuth: 0.4,
+        roll_angle: 0.1,
+        timestamp_sec: 1.0 + time_sec,
+        phase: TouchPhase::Moved as u8,
+        zoom_scale: 1.0,
+        ..RawTouchSample::default()
+    }
+}
+
+/// Handwriting-like curve with changing pressure and speed.
+fn curve() -> Vec<RawTouchSample> {
+    (0..180_u16)
+        .map(|i| {
+            let t = f32::from(i) / 179.0;
+            let eased = t + 0.08 * (t * 18.0).sin();
+            sample(
+                20.0 + 220.0 * eased,
+                60.0 + 24.0 * (eased * 17.0).cos() + 9.0 * (eased * 5.0).sin(),
+                0.45 + 0.4 * (t * 21.0).sin(),
+                f64::from(i) / 240.0,
+            )
+        })
+        .collect()
+}
+
+/// Uneven spikes with corners far sharper than the 45 degree split angle.
+fn sharp_turns() -> Vec<RawTouchSample> {
+    let corners = [
+        (20.0_f32, 20.0_f32),
+        (52.0, 88.0),
+        (66.0, 31.0),
+        (104.0, 60.0),
+        (112.0, 12.0),
+        (170.0, 95.0),
+        (181.0, 40.0),
+    ];
+    let mut out = Vec::new();
+    for pair in corners.windows(2) {
+        for step in 0..14_u16 {
+            let t = f32::from(step) / 14.0;
+            let i = out.len() as f64;
+            out.push(sample(
+                pair[0].0 + (pair[1].0 - pair[0].0) * t,
+                pair[0].1 + (pair[1].1 - pair[0].1) * t,
+                0.3 + 0.5 * t,
+                i / 240.0,
+            ));
+        }
+    }
+    out
+}
+
+fn short_strokes() -> Vec<(&'static str, Vec<RawTouchSample>)> {
+    vec![
+        ("tap", vec![sample(30.0, 30.0, 0.5, 0.0)]),
+        (
+            "two samples",
+            vec![sample(30.0, 30.0, 0.4, 0.0), sample(30.6, 30.3, 0.6, 0.004)],
+        ),
+        (
+            "comma",
+            (0..6_u16)
+                .map(|i| {
+                    let t = f32::from(i);
+                    sample(
+                        30.0 - 0.1 * t * t,
+                        30.0 + 0.9 * t,
+                        0.7 - 0.1 * t,
+                        f64::from(i) / 240.0,
+                    )
+                })
+                .collect(),
+        ),
+    ]
+}
+
+fn all_strokes() -> Vec<(&'static str, Vec<RawTouchSample>)> {
+    let mut strokes = vec![("curve", curve()), ("sharp turns", sharp_turns())];
+    strokes.extend(short_strokes());
+    strokes
+}
+
+fn after(samples: &[RawTouchSample], count: u16) -> Vec<RawTouchSample> {
+    let last = samples[samples.len() - 1];
+    (1..=count)
+        .map(|i| {
+            let t = f32::from(i);
+            let mut s = sample(last.x + 3.0 * t, last.y + 1.5 * t, last.force, 0.0);
+            s.timestamp_sec = last.timestamp_sec + f64::from(i) / 240.0;
+            s.phase = TouchPhase::Predicted as u8;
+            s
+        })
+        .collect()
+}
+
+// MARK: Measuring meshes
+
+/// Position-only view of an expanded triangle list.
+fn positions<V>(verts: &[V], pos: impl Fn(&V) -> [f32; 2]) -> Vec<[f32; 2]> {
+    verts.iter().map(pos).collect()
+}
+
+fn full_positions(verts: &[InkVertex]) -> Vec<[f32; 2]> {
+    positions(verts, |v| v.pos)
+}
+
+fn ribbon_positions(verts: &[InkRibbonVertex]) -> Vec<[f32; 2]> {
+    positions(verts, |v| v.pos)
+}
+
+/// Grid cells covered by a mesh.
+struct Coverage {
+    covered: Vec<bool>,
+    columns: usize,
+}
+
+const CELL: f64 = 0.1;
+
+impl Coverage {
+    /// Rasterizes two meshes on one grid.
+    fn pair(first: &[[f32; 2]], second: &[[f32; 2]]) -> [Self; 2] {
+        // A few empty cells on every side keep neighbour lookups on the grid.
+        let margin = 5.0 * CELL as f32;
+        let mut lo = [f32::INFINITY; 2];
+        let mut hi = [f32::NEG_INFINITY; 2];
+        for p in first.iter().chain(second) {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis] - margin);
+                hi[axis] = hi[axis].max(p[axis] + margin);
+            }
+        }
+        let cells = |axis: usize| (f64::from(hi[axis] - lo[axis]) / CELL).ceil() as usize;
+        let (columns, rows) = (cells(0), cells(1));
+        [first, second].map(|mesh| {
+            let mut covered = vec![false; columns * rows];
+            for tri in mesh.as_chunks::<3>().0 {
+                let [a, b, c] =
+                    tri.map(|p| [0, 1].map(|axis| f64::from(p[axis] - lo[axis]) / CELL));
+                let from = |i: usize| a[i].min(b[i]).min(c[i]).floor() as usize;
+                let to = |i: usize| a[i].max(b[i]).max(c[i]).ceil() as usize;
+                for y in from(1)..to(1) {
+                    for x in from(0)..to(0) {
+                        let p = [x as f64 + 0.5, y as f64 + 0.5];
+                        let side = |u: [f64; 2], v: [f64; 2]| {
+                            (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0])
+                        };
+                        if side(a, b) > 0.0 && side(b, c) > 0.0 && side(c, a) > 0.0 {
+                            covered[y * columns + x] = true;
+                        }
+                    }
+                }
+            }
+            Self { covered, columns }
+        })
+    }
+
+    fn area(&self) -> usize {
+        self.covered.iter().filter(|&&c| c).count()
+    }
+
+    /// Cells inside `self` more than 3 cells away from anything `other` covers.
+    fn cells_missing_from(&self, other: &Self) -> usize {
+        let is_near = |i: usize| {
+            (0..7).any(|dy| {
+                let row = i + dy * self.columns - 3 * self.columns;
+                other.covered[row - 3..=row + 3].contains(&true)
+            })
+        };
+        (0..self.covered.len())
+            .filter(|&i| self.covered[i] && !other.covered[i] && !is_near(i))
+            .count()
+    }
+}
+
+/// Width of the ink along `normal` through `at`.
+fn ink_width(triangles: &[[f32; 2]], at: [f64; 2], normal: [f64; 2]) -> f64 {
+    let tangent = [normal[1], -normal[0]];
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    for tri in triangles.as_chunks::<3>().0 {
+        let local = tri.map(|p| {
+            let d = [f64::from(p[0]) - at[0], f64::from(p[1]) - at[1]];
+            [
+                d[0] * tangent[0] + d[1] * tangent[1],
+                d[0] * normal[0] + d[1] * normal[1],
+            ]
+        });
+        let mut cuts = Vec::new();
+        for i in 0..3 {
+            let (p, q) = (local[i], local[(i + 1) % 3]);
+            if (p[0] <= 0.0) != (q[0] <= 0.0) {
+                cuts.push(p[1] + (q[1] - p[1]) * (-p[0] / (q[0] - p[0])));
+            }
+        }
+        if let [u, v] = cuts[..] {
+            spans.push([u.min(v), u.max(v)]);
+        }
+    }
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut total: Option<[f64; 2]> = None;
+    for span in spans {
+        total = match total {
+            Some([lo, hi]) if span[0] <= hi + 1e-3 => Some([lo, hi.max(span[1])]),
+            Some(done) if done[1] >= 0.0 => return done[1] - done[0],
+            _ => Some(span),
+        };
+    }
+    total.map_or(0.0, |[lo, hi]| hi - lo)
+}
+
+fn max_component_difference(full: [f32; 4], packed: u32) -> f32 {
+    unpack_premul_rgba8(packed)
+        .iter()
+        .zip(full)
+        .map(|(&byte, value)| (f32::from(byte) / 255.0 - value).abs())
+        .fold(0.0, f32::max)
+}
+
+fn assert_same_geometry(name: &str, ribbon: &[InkRibbonVertex], full: &[InkVertex]) {
+    assert_eq!(ribbon.len(), full.len(), "{name}: vertex count");
+    for (i, (r, f)) in ribbon.iter().zip(full).enumerate() {
+        assert_eq!(r.pos, f.pos, "{name}: position {i}");
+        assert!(
+            max_component_difference(f.color, r.rgba_packed) < 1e-6,
+            "{name}: colour {i}: {:?} against {:08x}",
+            f.color,
+            r.rgba_packed
+        );
+        assert!((r.edge_dist - f.edge_aa).abs() < 1e-6, "{name}: edge {i}");
+        assert!(
+            (r.arc_length - f.arc_length).abs() < 1e-6,
+            "{name}: arc {i}"
+        );
+        assert_eq!(r.flags, f.brush_flags, "{name}: flags {i}");
+    }
+}
+
+fn assert_attributes_are_meaningful(name: &str, verts: &[InkVertex]) {
+    for (i, v) in verts.iter().enumerate() {
+        let length = v.normal[0].hypot(v.normal[1]);
+        assert!(
+            (length - 1.0).abs() < 1e-3,
+            "{name}: normal {i} {:?}",
+            v.normal
+        );
+        assert!(v.width.is_finite() && v.width > 0.0, "{name}: width {i}");
+        assert!(v.arc_length >= 0.0, "{name}: arc {i}");
+        let along = v.arc_length / v.width;
+        assert!(
+            (v.uv[0] - along).abs() <= 1e-3 * along.max(1.0),
+            "{name}: uv {i}"
+        );
+        assert!((v.uv[1] - v.edge_aa).abs() < 1e-6, "{name}: uv {i}");
+    }
+}
+
+fn reopened(brush: &BrushConfigC, points: &[StrokePoint]) -> Vec<InkRibbonVertex> {
+    let mut engine = BrushEngine::new();
+    let desc = BrushDescriptor::from_brush_config_c(brush);
+    match engine.render_persisted_stroke(&desc, points, STROKE_SEED) {
+        Ok(BrushRenderOutput::Ribbon {
+            vertices, indices, ..
+        }) => indices.iter().map(|&i| vertices[i as usize]).collect(),
+        other => panic!("expected a ribbon, got {other:?}"),
+    }
+}
+
+// MARK: Tests
+
+#[test]
+fn live_full_path_equals_live_ribbon_path_for_every_ribbon_brush() {
+    for (brush_name, cfg) in ribbon_brushes() {
+        for (stroke_name, samples) in all_strokes() {
+            let name = format!("{brush_name} / {stroke_name}");
+            let engine = Engine::drawing(&cfg, &samples);
+            let (ribbon, ribbon_patch) = engine.ribbon();
+            let (full, full_patch) = engine.full();
+            assert!(!ribbon.is_empty(), "{name}: no ink");
+            assert_same_geometry(&name, &ribbon, &full);
+            assert_attributes_are_meaningful(&name, &full);
+            assert_eq!(ribbon_patch, full_patch, "{name}");
+        }
+    }
+}
+
+#[test]
+fn live_ribbon_path_is_what_the_brush_engine_draws() {
+    // The FFI bakes first and draws the baked points. That must stay a pure refactoring of
+    // `BrushEngine::render_stroke`, which the pen lab uses directly.
+    let points: Vec<StrokePoint> = (0..900_u16)
+        .map(|i| {
+            let t = f32::from(i) / 60.0;
+            StrokePoint {
+                x: 10.0 + 9.0 * t,
+                y: 60.0 + 20.0 * (t * 1.7).sin(),
+                width: 9.0,
+                force: 0.5 + 0.4 * (t * 3.0).cos(),
+                tilt_packed: 0x1234_5678,
+                dt_micros: 4_167,
+            }
+        })
+        .collect();
+    for (name, cfg) in ribbon_brushes() {
+        let desc = BrushDescriptor::from_brush_config_c(&cfg);
+        for count in [1, 2, 40, 900] {
+            let mut engine = BrushEngine::new();
+            let live: Vec<InkRibbonVertex> =
+                match engine.render_stroke(&desc, &points[..count], STROKE_SEED) {
+                    Ok(BrushRenderOutput::Ribbon {
+                        vertices, indices, ..
+                    }) => indices.iter().map(|&i| vertices[i as usize]).collect(),
+                    other => panic!("{name}: {other:?}"),
+                };
+            let mut baked = vec![StrokePoint::default(); count];
+            let written = engine
+                .bake_ribbon_widths(&desc, &points[..count], &mut baked)
+                .expect("room for every point");
+            assert_eq!(written, count);
+            assert_eq!(live, reopened(&cfg, &baked), "{name} with {count} points");
+        }
+    }
+}
+
+#[test]
+fn finished_stroke_equals_the_stroke_reopened_from_its_exported_points() {
+    for (brush_name, cfg) in ribbon_brushes() {
+        for (stroke_name, samples) in all_strokes() {
+            let name = format!("{brush_name} / {stroke_name}");
+            let done = Engine::drawing(&cfg, &samples).end();
+            assert_eq!(done.gesture, 0, "{name}: test stroke must stay ink");
+            assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+            assert_attributes_are_meaningful(&name, &done.vertices);
+        }
+    }
+}
+
+#[test]
+fn lifting_the_pen_changes_neither_colour_nor_silhouette() {
+    for (brush_name, cfg) in ribbon_brushes() {
+        for (stroke_name, samples) in all_strokes() {
+            let name = format!("{brush_name} / {stroke_name}");
+            let engine = Engine::drawing(&cfg, &samples);
+            let live = engine.ribbon().0;
+            let done = engine.end();
+
+            let colour = live[0].rgba_packed;
+            for v in &done.vertices {
+                assert!(max_component_difference(v.color, colour) < 1e-6, "{name}");
+            }
+
+            // Lifting the pen simplifies the last points. That can shift a repeating pattern
+            // along the line and turn the flat end of a stroke shorter than the pen is wide.
+            let repeats = matches!(brush_name, "dashed" | "dotted" | "wave" | "zigzag");
+            let is_tiny = stroke_name == "comma";
+            let [before, after] =
+                Coverage::pair(&ribbon_positions(&live), &full_positions(&done.vertices));
+            let (a, b) = (before.area() as f64, after.area() as f64);
+            let tolerance = if repeats || is_tiny { 0.08 } else { 0.02 };
+            assert!(
+                (a - b).abs() <= tolerance * a + 4.0,
+                "{name}: area {a} became {b}"
+            );
+            if !repeats {
+                let moved = before.cells_missing_from(&after) + after.cells_missing_from(&before);
+                let allowed = if is_tiny { 0.03 * a } else { 0.0 };
+                assert!(
+                    moved as f64 <= allowed,
+                    "{name}: {moved} of {a} cells moved by more than 0.3 pt"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_width_pens_keep_their_nominal_width_and_opacity() {
+    // Gentle bend: straight enough to measure, too curved to snap to a line.
+    let samples: Vec<RawTouchSample> = (0..120_u16)
+        .map(|i| {
+            let t = f32::from(i) / 119.0;
+            sample(
+                20.0 + 200.0 * t,
+                60.0 + 30.0 * (t * 6.0).sin(),
+                0.2 + 0.7 * t,
+                f64::from(i) / 240.0,
+            )
+        })
+        .collect();
+    for (kind, cfg) in [
+        ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 1.0)),
+        ("ballpoint with range", ballpoint_with_width_range(3.0)),
+        ("thin ballpoint", brush(BrushKind::Ballpoint, 1.0, 0.5)),
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+    ] {
+        let (width, opacity) = (cfg.base_width, cfg.opacity);
+        let engine = Engine::drawing(&cfg, &samples);
+        let live = ribbon_positions(&engine.ribbon().0);
+        let full = engine.full().0;
+        let done = engine.end();
+        assert_eq!(done.gesture, 0);
+        for (path, mesh) in [
+            ("live ribbon", live),
+            ("live full", full_positions(&full)),
+            ("finished", full_positions(&done.vertices)),
+        ] {
+            for i in [25_usize, 45, 60, 80, 100] {
+                let (p, q) = (samples[i - 1], samples[i + 1]);
+                let d = [f64::from(q.x - p.x), f64::from(q.y - p.y)];
+                let len = d[0].hypot(d[1]);
+                let at = [f64::from(samples[i].x), f64::from(samples[i].y)];
+                let measured = ink_width(&mesh, at, [-d[1] / len, d[0] / len]);
+                assert!(
+                    (measured - f64::from(width)).abs() < 0.03 * f64::from(width) + 0.02,
+                    "{kind:?} {path}: {measured} pt instead of {width} pt"
+                );
+            }
+        }
+        for v in full.iter().chain(&done.vertices) {
+            assert!(
+                (v.color[3] - opacity).abs() < 0.003,
+                "{kind:?}: {:?}",
+                v.color
+            );
+            assert!((v.width - width).abs() < 1e-3, "{kind:?}: {}", v.width);
+        }
+    }
+}
+
+#[test]
+fn full_vertex_normals_point_out_of_the_stroke() {
+    // Vertical, so a constant `(0, 1)` normal cannot pass.
+    let samples: Vec<RawTouchSample> = (0..60_u16)
+        .map(|i| sample(50.0, 20.0 + 1.5 * f32::from(i), 0.5, f64::from(i) / 240.0))
+        .collect();
+    for (name, kind) in [
+        ("ballpoint", BrushKind::Ballpoint),
+        ("dashed", BrushKind::DashedPen),
+        ("dotted", BrushKind::DottedPen),
+        ("highlighter", BrushKind::Highlighter),
+        ("laser", BrushKind::LaserPointer),
+    ] {
+        let engine = Engine::drawing(&brush(kind, 4.0, 1.0), &samples);
+        let (full, _) = engine.full();
+        assert!(!full.is_empty(), "{name}");
+        for v in full.iter().filter(|v| v.edge_aa.abs() > 0.99) {
+            let side = v.pos[0] - 50.0;
+            if side.abs() > 0.5 {
+                assert!(v.normal[0] * side > 0.0, "{name}: {v:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn predicted_tail_is_identical_in_both_live_paths_and_joins_the_ink() {
+    for (brush_name, cfg) in ribbon_brushes() {
+        if !BrushDescriptor::from_brush_config_c(&cfg).accepts_predicted_samples() {
+            continue;
+        }
+        for (stroke_name, samples) in all_strokes() {
+            let name = format!("{brush_name} / {stroke_name}");
+            let engine = Engine::drawing(&cfg, &samples);
+            engine.predict(&after(&samples, 4));
+            let (ribbon, ribbon_patch) = engine.ribbon();
+            let (full, full_patch) = engine.full();
+            assert_same_geometry(&name, &ribbon, &full);
+            assert_attributes_are_meaningful(&name, &full);
+            assert_eq!(ribbon_patch, full_patch, "{name}");
+
+            let frozen = full_patch.frozen_vertex_count as usize;
+            assert!(full[..frozen]
+                .iter()
+                .all(|v| v.brush_flags & VERTEX_FLAG_PREDICTED == 0));
+            assert!(full[frozen..]
+                .iter()
+                .all(|v| v.brush_flags & VERTEX_FLAG_PREDICTED != 0));
+
+            let continuous = matches!(
+                brush_name,
+                "fountain" | "fountain 0.5" | "flow" | "ballpoint"
+            );
+            if continuous {
+                let tail = &full[frozen..];
+                assert!(!tail.is_empty(), "{name}");
+                let end = full[..frozen]
+                    .iter()
+                    .max_by(|a, b| a.arc_length.total_cmp(&b.arc_length))
+                    .expect("ink");
+                let start = tail
+                    .iter()
+                    .min_by(|a, b| a.arc_length.total_cmp(&b.arc_length))
+                    .expect("tail");
+                assert!(
+                    (end.width - start.width).abs() < 0.02,
+                    "{name}: tail starts {} pt wide on ink ending {} pt wide",
+                    start.width,
+                    end.width
+                );
+            }
+
+            // Prediction must leave no trace in the finished stroke.
+            let with = engine.end();
+            let without = Engine::drawing(&cfg, &samples).end();
+            assert_eq!(with.points, without.points, "{name}");
+            assert_eq!(with.vertices, without.vertices, "{name}");
+        }
+    }
+}
+
+#[test]
+fn stamp_brushes_never_produce_a_solid_ribbon() {
+    let samples = curve();
+    for kind in [BrushKind::GraphitePencil, BrushKind::Watercolor] {
+        let engine = Engine::drawing(&brush(kind, 6.0, 0.8), &samples);
+        let (stamps, live_patch) = engine.stamps();
+        assert!(stamps.len() > 50);
+        assert!(engine.ribbon().0.is_empty(), "{kind:?}: ribbon path");
+        assert!(engine.full().0.is_empty(), "{kind:?}: full path");
+
+        let done = engine.end();
+        assert_eq!(done.gesture, 0);
+        assert!(done.vertices.is_empty(), "{kind:?}: stroke end");
+        assert_eq!(done.patch.stamp_count, 0, "no stamps were written");
+        assert!(done.points.len() > 2, "{kind:?}: points must be kept");
+        // The caller still learns which part of the page to redraw.
+        for axis in 0..2 {
+            assert!((done.patch.dirty_min[axis] - live_patch.dirty_min[axis]).abs() < 1.0);
+            assert!((done.patch.dirty_max[axis] - live_patch.dirty_max[axis]).abs() < 1.0);
+        }
+
+        let desc = BrushDescriptor::from_brush_config_c(&brush(kind, 6.0, 0.8));
+        let mut engine = BrushEngine::new();
+        match engine.render_persisted_stroke(&desc, &done.points, STROKE_SEED) {
+            Ok(BrushRenderOutput::Stamps { instances, .. }) => {
+                let ratio = instances.len() as f64 / stamps.len() as f64;
+                assert!((ratio - 1.0).abs() < 0.03, "{kind:?}: {ratio}");
+            }
+            other => panic!("{kind:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn snapped_shape_uses_the_width_of_the_ink_it_replaces() {
+    let circle: Vec<RawTouchSample> = (0..=72_u16)
+        .map(|i| {
+            let a = core::f32::consts::TAU * f32::from(i) / 72.0;
+            sample(
+                120.0 + 50.0 * a.cos(),
+                80.0 + 50.0 * a.sin(),
+                0.8,
+                f64::from(i) / 120.0,
+            )
+        })
+        .collect();
+    for (name, cfg) in [
+        ("fountain", brush(BrushKind::Fountain, 4.0, 0.7)),
+        ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 1.0)),
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+    ] {
+        let engine = Engine::drawing(&cfg, &circle);
+        let live = engine.ribbon().0;
+        let done = engine.end();
+        assert_eq!(done.gesture, 1, "{name}: circle must snap");
+        assert_same_geometry(name, &reopened(&cfg, &done.points), &done.vertices);
+        let [live, snapped] =
+            Coverage::pair(&ribbon_positions(&live), &full_positions(&done.vertices))
+                .map(|c| c.area() as f64);
+        assert!(
+            (snapped / live - 1.0).abs() < 0.08,
+            "{name}: ink area {live} became {snapped}"
+        );
+    }
+}
+
+/// About 5 pt per sample, without lifting the pen.
+fn endless(count: u16) -> Vec<RawTouchSample> {
+    (0..count)
+        .map(|i| {
+            let t = f32::from(i) * 0.05;
+            sample(
+                160.0 + 130.0 * (t * 1.03).sin(),
+                80.0 + 70.0 * (t * 0.71).cos(),
+                0.5,
+                f64::from(i) / 240.0,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn finishing_works_even_when_the_stroke_outgrew_the_live_buffers() {
+    let samples = endless(4_000);
+    let done = Engine::drawing(&brush(BrushKind::Ballpoint, 1.0, 1.0), &samples).end();
+    let last = samples[samples.len() - 1];
+    let end = done.points[done.points.len() - 1];
+    assert!((end.x - last.x).hypot(end.y - last.y) < 0.5);
+    let arc = done
+        .vertices
+        .iter()
+        .map(|v| v.arc_length)
+        .fold(0.0, f32::max);
+    assert!(arc > 16_000.0, "{arc}");
+}
+
+#[test]
+fn very_long_strokes_are_drawn_to_the_end_in_every_path() {
+    // Longer than one tessellator pass (4,096 samples, 1 pt apart) can hold.
+    let samples = endless(1_100);
+    let last = samples[samples.len() - 1];
+    for (name, cfg) in [
+        ("ballpoint", brush(BrushKind::Ballpoint, 1.0, 1.0)),
+        ("fountain", brush(BrushKind::Fountain, 1.5, 1.0)),
+    ] {
+        let engine = Engine::drawing(&cfg, &samples);
+        let ribbon = engine.ribbon().0;
+        let full = engine.full().0;
+        assert_same_geometry(name, &ribbon, &full);
+        let done = engine.end();
+        assert_eq!(done.gesture, 0);
+        for mesh in [&full, &done.vertices] {
+            let near = mesh
+                .iter()
+                .map(|v| (v.pos[0] - last.x).hypot(v.pos[1] - last.y))
+                .fold(f32::INFINITY, f32::min);
+            assert!(near < 2.0, "{name}: ink stops {near} pt before the pen");
+            let arc = mesh.iter().map(|v| v.arc_length).fold(0.0, f32::max);
+            assert!(arc > 4_500.0, "{name}: arc length restarts, max {arc}");
+        }
+    }
+}

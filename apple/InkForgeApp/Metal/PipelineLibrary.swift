@@ -46,11 +46,9 @@ public enum InkCompositeMode: UInt32, CaseIterable, Sendable {
 public struct StrokeStyleUniforms: Sendable, Equatable {
     /// Extra opacity of the whole active stroke, normally `1`.
     ///
-    /// Not the place for `BrushConfigC.opacity`. Rust multiplies that into the colours or stamp
-    /// opacities of `ink_tessellate_ribbon_into`, `ink_tessellate_stamps_into` and every pattern
-    /// or laser brush. Known Rust bug, to be fixed before T-017: for all other brushes
-    /// `ink_tessellate_into` and `ink_stroke_end` ignore it, so a 0.35 highlighter arrives opaque.
-    /// Pencil and watercolour lose it as ribbons too; draw them as stamps.
+    /// Not the place for `BrushConfigC.opacity`: Rust already multiplies that into the vertex
+    /// colours and stamp opacities of every path. Pencil and watercolour exist only as stamps;
+    /// the ribbon paths and `ink_stroke_end` return no vertices for them.
     public var activeOpacity: Float
     /// Radius of the laser's hot core relative to the stroke; `0` draws a plain stroke.
     public var laserCoreRatio: Float

@@ -24,7 +24,7 @@ pub mod width;
 
 pub use arena::{ChunkBuffer, FixedRing, HotPathScratch, ScratchSlab};
 pub use clean::{CleanOutputSlice, CleanStage};
-pub use geometry::{OutlineDebugTrace, RibbonTessellator, StrokeMeshCounts};
+pub use geometry::{OutlineDebugTrace, RibbonTessellator, RibbonVertexFrame, StrokeMeshCounts};
 pub use ink_contracts::{
     BrushConfigC, CleanSample, EraserSplitDescriptorC, InkRibbonVertex, InkVertex, RawTouchSample,
     StampInstance, StrokePatchHeader, StrokePoint,
