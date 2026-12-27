@@ -136,7 +136,7 @@ final class WatchdogTests: XCTestCase {
     }
 
     @MainActor
-    func testTelemetryHUDRendersAndAttachesScreenshot() async throws {
+    func testTelemetryHUDRendersAndAttachesScreenshot() throws {
         let suiteName = "com.inkforge.tests.hud.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -167,35 +167,20 @@ final class WatchdogTests: XCTestCase {
         XCTAssertEqual(model.snapshot.liveMetalCanvases, 1)
         XCTAssertEqual(model.snapshot.rendererLockWaits, 1)
 
-        let windowSize = CGSize(width: 420, height: 360)
-        let host = UIHostingController(rootView: ZStack {
-            InkTheme.surfaceGrouped.ignoresSafeArea()
-            TelemetryHUD(model: model, refreshIntervalSec: 60.0).padding(20)
-        })
-        host.view.frame = CGRect(origin: .zero, size: windowSize)
+        // Render TelemetryHUD in-process via SwiftUI ImageRenderer (immune to simulator drawHierarchy stalls).
+        let canvas = ZStack {
+            InkTheme.surfaceGrouped
+            TelemetryHUD(model: model, refreshIntervalSec: 60.0)
+                .padding(24)
+        }
+        .frame(width: 420, height: 360)
 
-        let sceneDeadline = ContinuousClock.now + .seconds(5)
-        while UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first == nil,
-              ContinuousClock.now < sceneDeadline
-        {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
-            throw XCTSkip("No window scene in the test host")
-        }
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: windowSize)
-        window.rootViewController = host
-        window.isHidden = false
-        defer { window.isHidden = true }
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-
-        let image = UIGraphicsImageRenderer(size: windowSize).image { _ in
-            _ = window.drawHierarchy(in: CGRect(origin: .zero, size: windowSize), afterScreenUpdates: true)
-        }
+        let renderer = ImageRenderer(content: canvas)
+        renderer.scale = 2.0
+        let image = try XCTUnwrap(renderer.uiImage, "ImageRenderer returned nil for TelemetryHUD")
         XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertGreaterThan(image.size.height, 0)
+
         let attachment = XCTAttachment(image: image)
         attachment.name = "telemetry-hud"
         attachment.lifetime = .keepAlways

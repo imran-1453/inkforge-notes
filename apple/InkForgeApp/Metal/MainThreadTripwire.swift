@@ -19,13 +19,13 @@ public struct MainThreadViolation: Sendable, Equatable {
 }
 
 /// Debug-only tripwire catching off-main `UIView.setNeedsLayout` and `CALayer.setNeedsLayout` calls.
-/// Swizzling is installed at most once, invokes cached original `IMP`s directly (race-safe with
-/// `uninstall()`), and adds zero heap allocations on the main-thread fast path.
+/// Swizzling is installed at most once, invokes cached original `IMP`s directly on the main thread
+/// (zero heap allocations on the fast path, race-safe with `uninstall()`), and bounces off-main
+/// calls safely onto the main queue instead of invoking UIKit/Core Animation off-main.
 public enum MainThreadTripwire {
     private typealias SetNeedsLayoutIMP = @convention(c) (AnyObject, Selector) -> Void
 
     private static let logger = Logger(subsystem: "com.inkforge.notes", category: "tripwire")
-    private static let reentrancyKey = "com.inkforge.tripwire.reentrancyDepth"
     private static var setNeedsLayoutSelector: Selector { #selector(CALayer.setNeedsLayout) }
     private static let maxStoredViolations = 64
 
@@ -117,9 +117,6 @@ public enum MainThreadTripwire {
     }
 
     fileprivate static func recordOffMainViolation(targetClass: String, selectorName: String) {
-        let depth = (Thread.current.threadDictionary[reentrancyKey] as? Int) ?? 0
-        guard depth == 0 else { return }
-
         let violation = MainThreadViolation(
             targetClass: targetClass, selectorName: selectorName, queueLabel: currentQueueLabel()
         )
@@ -139,13 +136,30 @@ public enum MainThreadTripwire {
         }
     }
 
-    fileprivate static func withOffMainReentrancyGuard(_ body: () -> Void) {
-        let dict = Thread.current.threadDictionary
-        let depth = (dict[reentrancyKey] as? Int) ?? 0
-        dict[reentrancyKey] = depth + 1
-        defer { dict[reentrancyKey] = depth }
-        body()
+    fileprivate static func bounceViewLayoutToMain(_ view: UIView) {
+        let weakRef = WeakAnyObject(view)
+        DispatchQueue.main.async {
+            if let target = weakRef.object {
+                invokeOriginalViewLayout(target)
+            }
+        }
     }
+
+    fileprivate static func bounceLayerLayoutToMain(_ layer: CALayer) {
+        let weakRef = WeakAnyObject(layer)
+        DispatchQueue.main.async {
+            if let target = weakRef.object {
+                invokeOriginalLayerLayout(target)
+            }
+        }
+    }
+}
+
+/// Concurrency safety (`@unchecked Sendable`): carries only a weak object reference so a
+/// caught off-main layout call can be safely bounced to the main queue without retaining it.
+private final class WeakAnyObject: @unchecked Sendable {
+    weak var object: AnyObject?
+    init(_ object: AnyObject) { self.object = object }
 }
 
 fileprivate extension UIView {
@@ -157,9 +171,7 @@ fileprivate extension UIView {
         MainThreadTripwire.recordOffMainViolation(
             targetClass: String(describing: type(of: self)), selectorName: "setNeedsLayout"
         )
-        MainThreadTripwire.withOffMainReentrancyGuard {
-            MainThreadTripwire.invokeOriginalViewLayout(self)
-        }
+        MainThreadTripwire.bounceViewLayoutToMain(self)
     }
 }
 
@@ -172,9 +184,7 @@ fileprivate extension CALayer {
         MainThreadTripwire.recordOffMainViolation(
             targetClass: String(describing: type(of: self)), selectorName: "setNeedsLayout"
         )
-        MainThreadTripwire.withOffMainReentrancyGuard {
-            MainThreadTripwire.invokeOriginalLayerLayout(self)
-        }
+        MainThreadTripwire.bounceLayerLayoutToMain(self)
     }
 }
 #endif

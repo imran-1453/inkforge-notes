@@ -198,6 +198,10 @@ public struct TelemetryHUD: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(minWidth: 260, maxWidth: 340, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay, style: .continuous)
+                .fill(InkTheme.glassPanelTint)
+        )
         .inkGlassPanelSurface(cornerRadius: InkTheme.Radius.floatingOverlay)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Developer Telemetry HUD")
