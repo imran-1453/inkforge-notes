@@ -1072,9 +1072,12 @@ impl InkEngine {
                         None
                     };
 
-                if let Some(mut shape) = recognized {
-                    distribute_duration_across_snapped(&mut shape.snapped_points, total_dt_us);
-                    (GESTURE_AUTO_SHAPE_SNAPPED, shape.snapped_points, Vec::new())
+                if let Some(shape) = recognized {
+                    // Bare corners would make the brush's curve bulge between them, here and in
+                    // every reopened document.
+                    let mut points = shape.render_points();
+                    distribute_duration_across_snapped(&mut points, total_dt_us);
+                    (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
                 } else {
                     let points = self.finished_points(active)?;
                     (GESTURE_NORMAL_STROKE, points, Vec::new())

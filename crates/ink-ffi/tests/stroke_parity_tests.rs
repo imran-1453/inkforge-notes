@@ -952,9 +952,38 @@ fn along(corners: &[(f32, f32)], per_side: u16) -> Vec<RawTouchSample> {
     out
 }
 
+/// Farthest vertex outside the straight lines between `points`, measured from their border.
+fn overshoot(points: &[StrokePoint], verts: &[InkRibbonVertex]) -> f32 {
+    verts
+        .iter()
+        .map(|v| {
+            points
+                .windows(2)
+                .map(|pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    let (dx, dy) = (b.x - a.x, b.y - a.y);
+                    let along = (v.pos[0] - a.x) * dx + (v.pos[1] - a.y) * dy;
+                    let t = (along / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                    (v.pos[0] - a.x - t * dx).hypot(v.pos[1] - a.y - t * dy) - 0.5 * a.width
+                })
+                .fold(f32::INFINITY, f32::min)
+        })
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
 #[test]
 fn long_segments_are_finished_drawn_to_the_end_and_reopened() {
     let straight = |length: f32| along(&[(10.0, 20.0), (10.0 + length, 20.0)], 240);
+    let rectangle = along(
+        &[
+            (20.0, 20.0),
+            (2_520.0, 20.0),
+            (2_520.0, 1_020.0),
+            (20.0, 1_020.0),
+            (20.0, 20.0),
+        ],
+        40,
+    );
     for (name, cfg) in [
         ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 0.5)),
         ("fountain", brush(BrushKind::Fountain, 3.0, 1.0)),
@@ -962,10 +991,11 @@ fn long_segments_are_finished_drawn_to_the_end_and_reopened() {
         ("tape", brush(BrushKind::MaskingTape, 16.0, 0.9)),
         ("dashed", brush(BrushKind::DashedPen, 2.0, 1.0)),
     ] {
-        // A dash pattern may end in a gap.
+        // A dash pattern may end in a gap, and snapping evens out a rectangle by about 1 %.
         for (stroke, samples, reach, tolerance) in [
             ("3,000 pt line", straight(3_000.0), 3_010.0, 16.0),
             ("9,000 pt line", straight(9_000.0), 9_010.0, 16.0),
+            ("rectangle", rectangle.clone(), 2_520.0, 40.0),
         ] {
             let name = format!("{name} / {stroke}");
             let engine = Engine::drawing(&cfg, &samples);
@@ -1120,6 +1150,83 @@ fn a_shaky_tap_leaves_the_same_dot_in_every_path() {
                     "{name}: {area} pt², not {dot}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn snapped_shapes_keep_straight_edges_after_saving() {
+    let star: Vec<(f32, f32)> = (0..=10_u16)
+        .map(|i| {
+            let angle = core::f32::consts::TAU * f32::from(i) / 10.0 - core::f32::consts::FRAC_PI_2;
+            let r = if i % 2 == 0 { 90.0 } else { 38.0 };
+            (200.0 + r * angle.cos(), 200.0 + r * angle.sin())
+        })
+        .collect();
+    let shapes: [(&str, Vec<(f32, f32)>); 6] = [
+        (
+            "rectangle",
+            vec![
+                (40.0, 40.0),
+                (120.0, 40.0),
+                (120.0, 100.0),
+                (40.0, 100.0),
+                (40.0, 40.0),
+            ],
+        ),
+        (
+            "large rectangle",
+            vec![
+                (50.0, 50.0),
+                (650.0, 50.0),
+                (650.0, 450.0),
+                (50.0, 450.0),
+                (50.0, 50.0),
+            ],
+        ),
+        (
+            "triangle",
+            vec![(20.0, 20.0), (180.0, 20.0), (100.0, 158.0), (20.0, 20.0)],
+        ),
+        (
+            "arrow",
+            vec![
+                (20.0, 120.0),
+                (220.0, 120.0),
+                (185.4, 100.0),
+                (220.0, 120.0),
+                (185.4, 140.0),
+            ],
+        ),
+        ("star", star),
+        ("long line", vec![(20.0, 20.0), (3_000.0, 400.0)]),
+    ];
+    for (name, corners) in shapes {
+        for cfg in [
+            brush(BrushKind::Ballpoint, 2.0, 1.0),
+            brush(BrushKind::Fountain, 3.0, 1.0),
+            brush(BrushKind::Highlighter, 8.0, 0.35),
+        ] {
+            let name = format!("{name}, brush {}", cfg.brush_kind);
+            let done = Engine::drawing(&cfg, &along(&corners, 20)).end();
+            assert_eq!(done.gesture, 1, "{name}: must snap");
+            let shown = reopened(&cfg, &done.points);
+            assert_same_geometry(&name, &shown, &done.vertices);
+            let bulge = overshoot(&done.points, &shown);
+            assert!(bulge < 0.05, "{name}: {bulge} pt outside its edges");
+
+            // The file format rounds to 0.01 pt.
+            let mask = ink_doc::ChannelMask(ink_doc::ChannelMask::WIDTH);
+            let bytes = ink_doc::encode_stroke_points_inks(&done.points, mask, None)
+                .expect("exported points must be storable");
+            let saved = ink_doc::decode_stroke_points_inks(&bytes)
+                .expect("round trip")
+                .1;
+            let bulge = overshoot(&done.points, &reopened(&cfg, &saved));
+            assert!(
+                bulge < 0.1,
+                "{name}: {bulge} pt outside its edges after saving"
+            );
         }
     }
 }
