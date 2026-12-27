@@ -3,6 +3,7 @@
 //!
 //! Owned by Dev B (Süleyman). See `docs/specs/05_document_format_storage_and_undo.md` (`T-027`..`T-028`).
 
+pub mod assets;
 pub mod db;
 pub mod doc_repo;
 pub mod error;
@@ -12,6 +13,7 @@ pub mod migrations;
 pub mod page_repo;
 pub mod search_repo;
 pub mod sync_repo;
+pub mod template;
 pub mod trash_repo;
 pub mod ui_prefs_repo;
 
