@@ -378,6 +378,7 @@ fn highlighter_no_buildup_and_straight_snap() {
                 indices,
                 no_buildup,
                 blend: out_blend,
+                ..
             } => {
                 assert!(no_buildup, "Highlighter must always set no_buildup = true");
                 assert_eq!(out_blend, blend);
@@ -401,6 +402,7 @@ fn highlighter_no_buildup_and_straight_snap() {
                 indices,
                 no_buildup,
                 blend: out_blend,
+                ..
             } => {
                 assert!(
                     no_buildup,
@@ -1145,12 +1147,14 @@ fn same_seed_bit_exact_determinism_across_all_brushes() {
                     indices: ia,
                     no_buildup: na,
                     blend: ba,
+                    ..
                 },
                 BrushRenderOutput::Ribbon {
                     vertices: vb,
                     indices: ib,
                     no_buildup: nb,
                     blend: bb,
+                    ..
                 },
             ) => {
                 assert_valid_ribbon(va, ia);

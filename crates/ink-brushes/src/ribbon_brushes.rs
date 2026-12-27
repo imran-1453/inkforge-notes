@@ -13,7 +13,7 @@
 use core::f64::consts::{PI, TAU};
 
 use ink_contracts::{pack_premul_rgba8, unpack_premul_rgba8, InkRibbonVertex, StrokePoint};
-use ink_math::geometry::RibbonTessellator;
+use ink_math::geometry::{RibbonTessellator, RibbonVertexFrame};
 use ink_math::options::{CapStyle, CentreLineCurve, CentreLineOptions, OutlineOptions};
 use ink_math::width::{
     back_adjust_tail, clamp_radius_cone, clamp_width_rate, force_and_speed_multiplier,
@@ -92,6 +92,8 @@ pub struct RibbonBrushScratch {
     pub tessellator: RibbonTessellator,
     /// Output 24-byte vector ribbon vertices for the most recent render call.
     pub vertices: Vec<InkRibbonVertex>,
+    /// Normal and local width of the vertex at the same index of `vertices`.
+    pub frames: Vec<RibbonVertexFrame>,
     /// Output CCW triangle indices for the most recent render call.
     pub indices: Vec<u32>,
     /// Hard upper bound on point scratch buffers (`points_buf`, `aux_buf`, `seg_buf`).
@@ -108,9 +110,11 @@ pub struct RibbonBrushScratch {
     pub(crate) radii_buf: Vec<f64>,
     /// Internal `(x, y)` scratch buffer for zero-allocation `back_adjust_tail`.
     pub(crate) positions_buf: Vec<(f64, f64)>,
-    /// Pre-filled zero-copy slice buffer passed to `RibbonTessellator::tessellate_ribbon_into`.
+    /// Pre-filled zero-copy slice buffer passed to `RibbonTessellator::tessellate_framed_into`.
     pub(crate) sub_vertices: Vec<InkRibbonVertex>,
-    /// Pre-filled zero-copy index slice buffer passed to `RibbonTessellator::tessellate_ribbon_into`.
+    /// Pre-filled zero-copy frame slice buffer passed to `RibbonTessellator::tessellate_framed_into`.
+    pub(crate) sub_frames: Vec<RibbonVertexFrame>,
+    /// Pre-filled zero-copy index slice buffer passed to `RibbonTessellator::tessellate_framed_into`.
     pub(crate) sub_indices: Vec<u32>,
 }
 
@@ -143,6 +147,7 @@ impl RibbonBrushScratch {
             aux_buf: Vec::with_capacity(max_points),
             tessellator: RibbonTessellator::default(),
             vertices: Vec::with_capacity(max_vertices),
+            frames: Vec::with_capacity(max_vertices),
             indices: Vec::with_capacity(max_indices),
             max_points,
             max_vertices,
@@ -152,6 +157,7 @@ impl RibbonBrushScratch {
             radii_buf: Vec::with_capacity(max_points),
             positions_buf: Vec::with_capacity(max_points),
             sub_vertices: vec![InkRibbonVertex::default(); max_vertices],
+            sub_frames: vec![RibbonVertexFrame::default(); max_vertices],
             sub_indices: vec![0_u32; max_indices],
         }
     }
@@ -162,6 +168,7 @@ impl RibbonBrushScratch {
         self.aux_buf.clear();
         self.tessellator.reset();
         self.vertices.clear();
+        self.frames.clear();
         self.indices.clear();
         self.seg_buf.clear();
         self.normals_buf.clear();
@@ -184,8 +191,10 @@ impl RibbonBrushScratch {
             arc_offset,
             &mut self.tessellator,
             &mut self.sub_vertices,
+            &mut self.sub_frames,
             &mut self.sub_indices,
             &mut self.vertices,
+            &mut self.frames,
             &mut self.indices,
             self.max_vertices,
             self.max_indices,
@@ -207,8 +216,10 @@ impl RibbonBrushScratch {
             arc_offset,
             &mut self.tessellator,
             &mut self.sub_vertices,
+            &mut self.sub_frames,
             &mut self.sub_indices,
             &mut self.vertices,
+            &mut self.frames,
             &mut self.indices,
             self.max_vertices,
             self.max_indices,
@@ -230,8 +241,10 @@ impl RibbonBrushScratch {
             arc_offset,
             &mut self.tessellator,
             &mut self.sub_vertices,
+            &mut self.sub_frames,
             &mut self.sub_indices,
             &mut self.vertices,
+            &mut self.frames,
             &mut self.indices,
             self.max_vertices,
             self.max_indices,
@@ -661,6 +674,7 @@ fn render_predicted_constant_width<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, flags, prior_s as f32)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup,
         blend,
@@ -711,6 +725,7 @@ pub fn render_ribbon_brush_baked<'a>(
             scratch.tessellate_points_buf_append(rgba_packed, 0, 0.0)?;
             Ok(BrushRenderOutput::Ribbon {
                 vertices: &scratch.vertices,
+                frames: &scratch.frames,
                 indices: &scratch.indices,
                 no_buildup: desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
                 blend: HighlighterBlendMode::Normal,
@@ -728,6 +743,7 @@ pub fn render_ribbon_brush_baked<'a>(
             scratch.tessellate_points_buf_append(rgba_packed, 0, 0.0)?;
             Ok(BrushRenderOutput::Ribbon {
                 vertices: &scratch.vertices,
+                frames: &scratch.frames,
                 indices: &scratch.indices,
                 no_buildup: desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
                 blend: HighlighterBlendMode::Normal,
@@ -779,6 +795,7 @@ fn render_fountain_or_flow<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, 0, prior_s as f32)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
         blend: HighlighterBlendMode::Normal,
@@ -826,6 +843,7 @@ fn render_ballpoint<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, 0, arc_offset)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: false,
         blend: HighlighterBlendMode::Normal,
@@ -867,6 +885,7 @@ fn render_calligraphy<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, 0, prior_s as f32)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
         blend: HighlighterBlendMode::Normal,
@@ -914,6 +933,7 @@ fn render_highlighter<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, VERTEX_FLAG_HIGHLIGHTER, arc_offset)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: true,
         blend: desc.highlighter_blend,
@@ -953,6 +973,7 @@ fn render_fallback_ribbon<'a>(
     scratch.tessellate_points_buf_append(rgba_packed, flags, arc_offset)?;
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
         blend: HighlighterBlendMode::Normal,
@@ -1342,8 +1363,10 @@ fn tessellate_slice_append(
     arc_offset: f32,
     tessellator: &mut RibbonTessellator,
     sub_vertices: &mut [InkRibbonVertex],
+    sub_frames: &mut [RibbonVertexFrame],
     sub_indices: &mut [u32],
     dst_verts: &mut Vec<InkRibbonVertex>,
+    dst_frames: &mut Vec<RibbonVertexFrame>,
     dst_indices: &mut Vec<u32>,
     max_vertices: usize,
     max_indices: usize,
@@ -1359,15 +1382,21 @@ fn tessellate_slice_append(
     let Some(v_slice) = sub_vertices.get_mut(..avail_v) else {
         return Err(BrushRenderError::BufferTooSmall);
     };
+    let Some(f_slice) = sub_frames.get_mut(..avail_v) else {
+        return Err(BrushRenderError::BufferTooSmall);
+    };
     let Some(i_slice) = sub_indices.get_mut(..avail_i) else {
         return Err(BrushRenderError::BufferTooSmall);
     };
 
     let counts = tessellator
-        .tessellate_ribbon_into(points, rgba_packed, vertex_flags, v_slice, i_slice)
+        .tessellate_framed_into(points, rgba_packed, vertex_flags, v_slice, f_slice, i_slice)
         .map_err(|_| BrushRenderError::BufferTooSmall)?;
 
     let Some(src_verts) = sub_vertices.get(..counts.vertex_count) else {
+        return Err(BrushRenderError::BufferTooSmall);
+    };
+    let Some(src_frames) = sub_frames.get(..counts.vertex_count) else {
         return Err(BrushRenderError::BufferTooSmall);
     };
     let Some(src_indices) = sub_indices.get(..counts.index_count) else {
@@ -1378,10 +1407,12 @@ fn tessellate_slice_append(
 
     append_sub_mesh_bounded(
         dst_verts,
+        dst_frames,
         dst_indices,
         max_vertices,
         max_indices,
         src_verts,
+        src_frames,
         src_indices,
         arc_offset,
     )
@@ -1389,19 +1420,24 @@ fn tessellate_slice_append(
 
 /// Appends a tessellated sub-ribbon mesh into `(dst_verts, dst_indices)` with vertex index
 /// rebasing and strict zero-reallocation bounds checking.
-pub(crate) fn append_sub_mesh_bounded(
+#[allow(clippy::too_many_arguments)]
+fn append_sub_mesh_bounded(
     dst_verts: &mut Vec<InkRibbonVertex>,
+    dst_frames: &mut Vec<RibbonVertexFrame>,
     dst_indices: &mut Vec<u32>,
     max_vertices: usize,
     max_indices: usize,
     src_verts: &[InkRibbonVertex],
+    src_frames: &[RibbonVertexFrame],
     src_indices: &[u32],
     arc_offset: f32,
 ) -> Result<(), BrushRenderError> {
     if src_verts.is_empty() || src_indices.is_empty() {
         return Ok(());
     }
-    let vert_cap = max_vertices.min(dst_verts.capacity());
+    let vert_cap = max_vertices
+        .min(dst_verts.capacity())
+        .min(dst_frames.capacity());
     let idx_cap = max_indices.min(dst_indices.capacity());
     if dst_verts
         .len()
@@ -1441,6 +1477,7 @@ pub(crate) fn append_sub_mesh_bounded(
         };
         dst_verts.push(copy);
     }
+    dst_frames.extend_from_slice(src_frames);
 
     for &idx in src_indices {
         let Some(rebased) = base.checked_add(idx) else {
@@ -1475,6 +1512,7 @@ fn empty_ribbon_output<'a>(
     let is_highlighter = desc.kind == BrushKind::Highlighter;
     BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup: is_highlighter || desc.capabilities.contains(BrushCapabilities::NO_BUILDUP),
         blend: if is_highlighter {
