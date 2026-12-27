@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **`T-013`** | Sıfır-Kopya Rust-to-Swift C-ABI (`crates/ink-ffi/`) ve `.xcframework` Paketleme | `crates/ink-ffi/`, `scripts/build_xcframework.sh` | FFI çağrı süresi `< 5 ns`, 0 panik sızıntısı, 16 KB ELF Android hazırlığı |
 | **`T-014`** | Apple Silicon Birleşik Bellek Üçlü-Tamponlu `MTLBuffer` Halkası | `apple/InkForgeApp/Metal/TripleBufferRing.swift` | 0 CPU→GPU kopyası, `DispatchSemaphore(value: 3)`, p99 `< 250 µs` CPU |
-| **`T-015`** | Tam Metal 3 Shader Paketi (`Shaders.metal`: Şerit, Damga, Çift-Doku, Geçici) | `apple/InkForgeApp/Metal/Shaders.metal` | `fwidth` AA, `half4` FP16 damgalar, `is_null_texture` hızlı yol |
+| **`T-015`** | Tam Metal 3 Shader Paketi (`Shaders.metal`: Şerit, Damga, Çift-Doku, Geçici) | `apple/InkForgeApp/Metal/Shaders.metal` | Türevle analitik AA, `half4` FP16 damgalar, `is_null_texture` hızlı yol |
 | **`T-016`** | 0-CPU OKLab / HSV Akıllı Karanlık Mod ve Prosedürel Kağıt Şablonu Shader'ı | `apple/InkForgeApp/Metal/DarkModePaperShaders.metal` | `< 0,5 ms` GPU karanlık mod, 0 bulanık PDF ölçekleme, `isBitmapAllBlack` |
 | **`T-017`** | Tembel `MetalCanvasView`, Çift Katmanlı Tiling ve `VectorTemporaryLayer` | `apple/InkForgeApp/Canvas/` | 20–45 MB/sayfa VRAM tasarrufu, `fadeDuration = 0.0 s`, `16384 px / 100 MP` tavan |
 | **`T-018`** | Deterministik Bellek Zırhı, Stall Watchdog ve Android GLES 3.2 Parite Arayüzü | `apple/InkForgeApp/Metal/MemoryBudgetGuard.swift`, `crates/ink-contracts/` | `avail/4` bitmap tavanı, `Watchdog 0,4 s`, `MainThreadTripwire` |
@@ -597,29 +597,24 @@ public final class FrameSynchronizer {
 ## `T-015`: Tam Metal 3 Shader Paketi (`apple/InkForgeApp/Metal/Shaders.metal`)
 
 ### 1. Görev Özeti & Kapsam
-CollaNote'un 15 shader'lı `default.metallib` ve Freenotes'un modern instanced/quad-segment boru hattı derslerini tek, temiz, dallanması en aza indirilmiş (`[[function_constant]]`) bir **Metal 3 (`MSL 3.2`)** shader paketinde birleştiriyoruz.
+Tüm mürekkep çizimi tek, temiz, dallanması en aza indirilmiş (`[[function_constant]]`) bir **Metal 3** shader paketinde toplanır. Yalnızca **MSL 3.1** özellikleri kullanılır: MSL 3.2 iOS 18 ister, en düşük hedefimiz iOS 17'dir.
 - **4 Zorunlu Shader Ailesi:**
-  1. **Değişken Genişlikli Analitik Anti-Aliased Vektör Şerit Shader'ı** (`vertex_stroke_ribbon` / `fragment_stroke_ribbon`): `edge_dist ∈ [-1, +1]` üzerinde `fwidth()` analitik kenar yumuşatma (MSAA kapalı offscreen hedeflerde bile jilet gibi kenarlar!).
-  2. **Nokta-Sprite + Donanım Örneklemeli (Instanced) Damga Shader'ı**:
-     - `2.0 * max(size.x, size.y) * zoomScale <= 511.0` için 1 köşe = 1 damga (`MTLPrimitiveType.point`, `fragment` içinde `fast::sin`/`fast::cos` UV döndürmesi → 4×–6× bant genişliği tasarrufu).
-     - `2.0 * max(size.x, size.y) * zoomScale > 511.0` (Apple GPU `point_size` tavanı) veya dikdörtgen/dekoratif damgalar için `[[instance_id]]` donanım örneklemeli 4-köşeli quad (`vertex_instanced_stamp`, köşe başına tek `sin`/`cos`).
-     - Çok renkli / 3D / suluboya fırçaları için **`half4` (FP16)** fragment çıktısı (`fragment_stamp_multicolor`) — TBDR yazmaç baskısını azaltır.
-     - Dokusuz düz fırçalar için 0-doku-okumalı dallanmasız SDF çemberi (`fragment_stamp_disc`).
-  3. **Çift-Dokulu Tek-Geçişli Porter-Duff Kompozitörü (`texBase` + `texActiveStroke`)**:
-     - Yarı saydam fosforlu kalem (`Highlighter`), suluboya (`Watercolor`) ve yumuşak fırçalarda aynı vuruş içi alfa yığılmasını (**alpha buildup**) kökten yok eder!
-     - Aktif vuruş izole `texActiveStroke` hedefine maksimum/tam opaklıkla veya fırça harmanlamasıyla çizilir; ekrana sunulurken `fragment_dual_compositor` tek geçişte `texBase` üzerine `SourceOver` veya `Multiply` olarak bindirir.
-     - Aktif vuruş yoksa `is_null_texture(texActiveStroke)` hızlı yolu ikinci doku örneklemesini tamamen atlar (`CollaNote` `air.is_null_texture_2d` dersi).
-  4. **Geçici Tahmin Kuyruğu ve Lazer İzi Shader'ı (`fragment_ephemeral_overlay`)**:
-     - `predictedTouches` kuyruğunu kalıcı dokuya dokunmadan üst katmana çizer; lazer işaretçi için üstel zaman sönümlemesi (`exp(-age / decay)`) + parlak iç çekirdek + renkli dış hare üretir.
+  1. **Değişken genişlikli şerit** (`vertex_stroke_ribbon` / `vertex_stroke_full` + `fragment_stroke_ribbon`): `edge_dist ∈ [-1, +1]` üzerinde türevle analitik kenar yumuşatma. MSAA gerekmez.
+  2. **Damgalar:** yuvarlak ve en çok 511 px damgalar nokta-sprite (`vertex_point_stamp`), daha büyük veya `size.x != size.y` olanlar donanım örneklemeli quad (`vertex_instanced_stamp`). İki yolun da dokulu ve dokusuz (analitik disk) sürümü vardır.
+  3. **Çift dokulu tek geçişli birleştirici** (`fragment_dual_compositor`): izole `texActiveStroke`, bitmiş mürekkep `texBase` üzerine `SourceOver`, `Multiply`, `Screen` veya `Erase` ile bindirilir. Aktif vuruş yoksa `is_null_texture` hızlı yolu ikinci dokuyu hiç okumaz.
+  4. **Geçici katman** (`fragment_ephemeral_overlay`): tahmin kuyruğu ve lazer izi (beyaz çekirdek + renkli hare).
 
 ### 2. Kesin Dosya & Modül Haritası
 
 ```text
 apple/InkForgeApp/Metal/
-├── ShaderTypes.h                   # Metal + Swift paylaşımlı sabitler ve buffer indeksleri
-├── Shaders.metal                   # 4 çekirdek shader ailesi (Ribbon, Stamp, DualCompositor, Ephemeral)
-└── PipelineLibrary.swift           # MTLFunctionConstantValues uzmanlaştırma + MTLRenderPipelineState önbelleği
+├── ShaderTypes.h          # İndeksler ve bellek yerleşimleri (yalnızca Shaders.metal içerir)
+├── Shaders.metal          # 4 shader ailesi (tek doğruluk kaynağı bu dosyadır)
+├── PipelineLibrary.swift  # İndekslerin Swift aynası + uzmanlaştırılmış MTLRenderPipelineState üretimi
+└── BrushTipAtlas.swift    # Yordamsal fırça uçları (texture_atlas_id 1, 2, 3)
 ```
+
+Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olmadan içe aktaramaz. Bu yüzden indeksler Swift'te aynalanır ve `testShaderReflectionMatchesSwiftMirrors` iki tarafı pipeline yansımasıyla (indeks, struct boyutu, alan ofseti) karşılaştırır. Pipeline'lar `MetalDeviceContext`'in mevcut önbelleğinde tutulur; ikinci önbellek yoktur.
 
 ### 3. Tam MSL Bağlama Tablosu ve Shader Sözleşmesi
 
@@ -628,374 +623,70 @@ apple/InkForgeApp/Metal/
 | Tür | İndeks | İsim | Tip / Boyut | Açıklama |
 | :--- | :---: | :--- | :--- | :--- |
 | `[[buffer(0)]]` | `0` | `kBufVertices` | `InkRibbonVertex[]` (24 B) / `InkVertex[]` (56 B) / `StampInstance[]` (32 B) | Ana geometri / damga tamponu |
-| `[[buffer(1)]]` | `1` | `kBufUniforms` | `FrameUniforms` (80 B) | Ortografik `viewProjection`, `viewportSizePx`, `zoomScale`, `timeSec` |
-| `[[buffer(2)]]` | `2` | `kBufStyle` | `StrokeStyleUniforms` (32 B) | Kesikli desen periyodu, aktif vuruş opaklığı, lazer çekirdek oranı |
-| `[[texture(0)]]` | `0` | `kTexBase` / `kTexBrush` | `texture2d<half>` | Kompozitörde `texBase`, damga geçişinde fırça ucu dokusu |
-| `[[texture(1)]]` | `1` | `kTexActiveStroke` | `texture2d<half>` | Canlı çizilen izole aktif vuruş dokusu (null olabilir) |
-| `[[sampler(0)]]` | `0` | `kSamplerLinear` | `sampler` | Bilineer, clamp-to-edge |
+| `[[buffer(1)]]` | `1` | `kBufUniforms` | `FrameUniforms` (80 B) | `viewProjection`, `viewportSizePx`, `zoomScale` (sayfa puntosu başına çizim pikseli), `timeSec` |
+| `[[buffer(2)]]` | `2` | `kBufStyle` | `StrokeStyleUniforms` (32 B) | `activeOpacity` (+0), `laserCoreRatio` (+4), `laserCoreColor` (+16) |
+| `[[texture(0)]]` | `0` | `kTexBase` / `kTexBrush` | `texture2d<half>` | Birleştiricide `texBase`, damga geçişinde fırça ucu |
+| `[[texture(1)]]` | `1` | `kTexActiveStroke` | `texture2d<half>` | İzole aktif vuruş (`nil` olabilir) |
 | `[[function_constant(0)]]` | `0` | `kHasTexture` | `bool` | Damga dokusu var mı? |
-| `[[function_constant(1)]]` | `1` | `kBlendMode` | `uint` | `0 = SourceOver`, `1 = Multiply (Highlighter)`, `2 = Erase` |
-| `[[function_constant(2)]]` | `2` | `kIsDashed` | `bool` | Şerit üzerinde prosedürel kesikli/noktalı maske |
-| `[[function_constant(3)]]` | `3` | `kDebugPredictedTint` | `bool` | Hata ayıklamada tahmin kuyruğunu farklı renkte boya |
+| `[[function_constant(1)]]` | `1` | `kBlendMode` | `uint` | `0 = SourceOver`, `1 = Multiply`, `2 = Erase`, `3 = Screen` |
+| `[[function_constant(2)]]` | `2` | `kDebugPredictedTint` | `bool` | Hata ayıklamada tahmin kuyruğunu camgöbeği boyar |
 
-#### B. Tam Metal 3 Shader Kaynak Sözleşmesi (`apple/InkForgeApp/Metal/Shaders.metal`)
+#### B. Shader Kuralları (Rust çıktısına göre doğrulanmış)
 
-```metal
-#include <metal_stdlib>
-using namespace metal;
+- **Geometri:** Rust açılmış bir üçgen **listesi** yazar (`.triangle`). Kesik ve noktalar ayrı geometridir, lazerin zamanla solması köşe alfasındadır; shader bunları tekrar uygulamaz.
+- **Kenar yumuşatma:** `coverage = saturate((1 - |d|) / |∇d| + 0.5)`. Merkezi tam sınırda olan pikselin gerçek kapsaması yarımdır. Rust `edge_dist = ±1` değerini tam geometri sınırına koyar ve dışarıda pay bırakmaz; rampanın dış yarısı bu yüzden hiç çizilmez.
+  - Bilinen sınır: çizgi ortalama `0.25 px`, kötü konumda yaklaşık `0.6 px` ince görünür. `1 px`'ten ince çizgiler piksel merkezleri arasına denk gelince kaybolur (`0.5 px` çizgi konumların yarısında). Kalın çizgilerin kenarı da gerçek kapsamadan biraz daha basamaklıdır. Shader bunu kapatamaz; Rust'ın geometriyi kenardan yarım piksel taşırması gerekir.
+- **Diskler:** Kapsama türevden değil, bilinen yarıçaptan hesaplanır. Dokusuz damganın geometrisi her yanda yarım piksel büyütülür, böylece rampanın iki yarısı da çizilir.
+- **Renk:** İki köşe tipinde de premultiplied ve ekrana kodlanmış (`byte / 255`). Hedefler sRGB olmayan biçimde olmalıdır (`bgra8Unorm`). Çok renkli damga dokuları da (`texture_slot_and_seed` bit 15) premultiplied'dır.
+- **Damga yolu seçimi:** `InkShader.stamp(radii:zoomScale:textured:)`; `size.x == size.y` ve `2 * size.x * zoomScale <= 511` ise nokta, değilse quad. Bir yığının tamamı, en büyük damgasına göre tek yoldan çizilebilir.
+- **Damga yönü:** Pozitif `rotation_rad`, y ekseni aşağı bakan sayfada saat yönüdür. Quad geometriyi `R(θ)` ile, nokta-sprite doku koordinatını `R(-θ)` ile döndürür; resim 511 px geçişinde dönmez.
+- **Fırça ucu kuralı:** Uç dokusu, içine çizilen çemberin dışında **boş** olmalıdır; nokta karesi dönen köşeleri kapsayacak kadar büyümez. Dolu köşeli bir doku gerekiyorsa quad yolu zorlanır.
+- **Birleştirme** (`s` = vuruş, `b` = zemin, ikisi de premultiplied, `a = s.a + b.a - s.a*b.a`):
+  - `SourceOver`: `s + b*(1 - s.a)`
+  - `Multiply`: `s*(1 - b.a) + b*(1 - s.a) + s*b`
+  - `Screen`: `s + b - s*b`
+  - `Erase`: `b*(1 - s.a)` (alfa dahil)
+- **Fosforlu kalemin `Automatic` modu** shader'da yoktur: çağıran açık kâğıtta `Multiply`, koyu kâğıtta `Screen` seçer.
+- **`activeOpacity`:** Bütün aktif vuruşa ek opaklıktır, normalde `1`. `BrushConfigC.opacity` buraya yazılmaz.
+- **Fırça opaklığı hangi yolda uygulanıyor?**
 
-constant bool kHasTexture         [[function_constant(0)]];
-constant uint kBlendMode          [[function_constant(1)]]; // 0=SrcOver, 1=Multiply, 2=Erase
-constant bool kIsDashed           [[function_constant(2)]];
-constant bool kDebugPredictedTint [[function_constant(3)]];
+  | C-ABI yolu | Desen/lazer fırçaları (teknik, kesikli, lazer) | Diğer fırçalar |
+  | :--- | :---: | :---: |
+  | `ink_tessellate_ribbon_into` | evet | evet; kurşun kalem ve suluboya hariç (damga yolunu kullan) |
+  | `ink_tessellate_stamps_into` | — | evet (`StampInstance.opacity`) |
+  | `ink_tessellate_into`, `ink_stroke_end` | evet | **hayır** |
 
-struct FrameUniforms {
-    float4x4 viewProjection;
-    float2   viewportSizePx;
-    float    zoomScale;
-    float    timeSec;
-};
-
-struct StrokeStyleUniforms {
-    float  dashLengthPt;     // Kesik uzunluğu (pt)
-    float  gapLengthPt;      // Boşluk uzunluğu (pt)
-    float  activeOpacity;    // Çift-doku kompozitörde aktif vuruşun hedef opaklığı [0..1]
-    float  laserCoreRatio;   // Lazer iç çekirdek yarıçap oranı (ör. 0.42)
-    float4 laserCoreColor;   // Varsayılan (1, 1, 1, 1)
-};
-
-// crates/ink-contracts::InkRibbonVertex ile bit-birebir (24 B, align 4)
-struct InkRibbonVertex {
-    packed_float2 pos;        // +0x00 (8 B)
-    uint          rgbaPacked; // +0x08 (4 B)
-    float         edgeDist;   // +0x0C (4 B)
-    float         arcLength;  // +0x10 (4 B)
-    uint          flags;      // +0x14 (4 B)
-};
-
-// crates/ink-contracts::InkVertex ile bit-birebir (56 B, align 4 — tam özellikli yol)
-// KRİTİK: Metal'de normal `float4` 16-bayt hizalıdır (offsetof(color) == 32, sizeof == 64 -> Rust 56 B ile kayar!).
-// `packed_float2` ve `packed_float4` 4-bayt hizalama zorlayarak offsetof(color) == 24 ve sizeof == 56 sabitler.
-struct InkVertex {
-    packed_float2 pos;        // +0x00 (8 B)
-    packed_float2 normal;     // +0x08 (8 B)
-    packed_float2 uv;         // +0x10 (8 B)
-    packed_float4 color;      // +0x18 (16 B) — ofset 24!
-    float         width;      // +0x28 (4 B)
-    float         arcLength;  // +0x2C (4 B)
-    float         edgeAA;     // +0x30 (4 B)
-    uint          brushFlags; // +0x34 (4 B)
-};
-
-// crates/ink-contracts::StampInstance ile bit-birebir (32 B, align 4)
-struct StampInstance {
-    packed_float2 center;             // +0x00 (8 B)
-    packed_float2 size;               // +0x08 (8 B — yarıçap_x, yarıçap_y)
-    float         rotationRad;        // +0x10 (4 B)
-    float         opacity;            // +0x14 (4 B)
-    uint          rgbaPacked;         // +0x18 (4 B)
-    uint          textureSlotAndSeed; // +0x1C (4 B — alt 16 bit: slot ID, bit15=multicolor FP16; üst 16 bit: LCG seed)
-};
-
-// Derleme zamanı Metal 3 ABI yerleşim kilitleri (Rust crates/ink-contracts ile bit-birebir)
-static_assert(sizeof(InkRibbonVertex) == 24, "InkRibbonVertex must be 24 bytes");
-static_assert(sizeof(InkVertex) == 56, "InkVertex must be 56 bytes");
-static_assert(offsetof(InkVertex, color) == 24, "InkVertex::color must be at byte offset 24");
-static_assert(offsetof(InkVertex, brushFlags) == 52, "InkVertex::brushFlags must be at byte offset 52");
-static_assert(sizeof(StampInstance) == 32, "StampInstance must be 32 bytes");
-
-static inline half4 unpackPremulRGBA8(uint packed) {
-    return half4(
-        half( packed        & 0xFFu) / half(255.0h),
-        half((packed >>  8) & 0xFFu) / half(255.0h),
-        half((packed >> 16) & 0xFFu) / half(255.0h),
-        half((packed >> 24) & 0xFFu) / half(255.0h)
-    );
-}
-
-// ============================================================================
-// 1. DEĞİŞKEN GENİŞLİKLİ ANALİTİK AA VEKTÖR ŞERİT SHADER'I
-// ============================================================================
-struct RibbonOut {
-    float4 position [[position]];
-    half4  color;
-    float  edgeDist;
-    float  arcLength;
-};
-
-vertex RibbonOut vertex_stroke_ribbon(
-    const device InkRibbonVertex* verts    [[buffer(0)]],
-    constant FrameUniforms&       uniforms [[buffer(1)]],
-    uint                          vid      [[vertex_id]])
-{
-    InkRibbonVertex v = verts[vid];
-    RibbonOut out;
-    out.position  = uniforms.viewProjection * float4(float2(v.pos), 0.0, 1.0);
-    out.color     = unpackPremulRGBA8(v.rgbaPacked);
-    out.edgeDist  = v.edgeDist;
-    out.arcLength = v.arcLength;
-    return out;
-}
-
-vertex RibbonOut vertex_stroke_full(
-    const device InkVertex*   verts    [[buffer(0)]],
-    constant FrameUniforms&   uniforms [[buffer(1)]],
-    uint                      vid      [[vertex_id]])
-{
-    InkVertex v = verts[vid];
-    RibbonOut out;
-    out.position  = uniforms.viewProjection * float4(float2(v.pos), 0.0, 1.0);
-    out.color     = half4(float4(v.color));
-    out.edgeDist  = v.edgeAA;
-    out.arcLength = v.arcLength;
-    return out;
-}
-
-fragment half4 fragment_stroke_ribbon(
-    RibbonOut                    in    [[stage_in]],
-    constant StrokeStyleUniforms& style [[buffer(2)]])
-{
-    // Analitik fwidth kenar yumuşatma (0.75 piksel yumuşak geçiş)
-    float fw = max(fwidth(in.edgeDist), 1e-4);
-    float edgeCoverage = 1.0 - smoothstep(1.0 - fw * 0.75, 1.0 + fw * 0.75, abs(in.edgeDist));
-
-    float dashCoverage = 1.0;
-    if (kIsDashed) {
-        float period = max(style.dashLengthPt + style.gapLengthPt, 1e-3);
-        float phase  = fmod(in.arcLength, period);
-        float dfw    = max(fwidth(in.arcLength), 1e-3);
-        float enter  = smoothstep(0.0, dfw, phase);
-        float leave  = 1.0 - smoothstep(style.dashLengthPt - dfw, style.dashLengthPt + dfw, phase);
-        dashCoverage = enter * leave;
-    }
-
-    half cov = half(edgeCoverage * dashCoverage);
-    return in.color * cov; // Premultiplied çıktı
-}
-
-// ============================================================================
-// 2A. NOKTA-SPRITE DAMGA SHADER'I (2 * max(size.x, size.y) * zoomScale <= 511.0 px)
-// ============================================================================
-struct PointStampOut {
-    float4 position  [[position]];
-    float  pointSize [[point_size]];
-    half4  color;
-    float  rotationRad;
-    half   opacity;
-    uint   slotAndSeed;
-};
-
-vertex PointStampOut vertex_point_stamp(
-    const device StampInstance* stamps   [[buffer(0)]],
-    constant FrameUniforms&     uniforms [[buffer(1)]],
-    uint                        vid      [[vertex_id]])
-{
-    StampInstance s = stamps[vid];
-    PointStampOut out;
-    out.position    = uniforms.viewProjection * float4(float2(s.center), 0.0, 1.0);
-    float2 stampSize = float2(s.size);
-    float diameter  = 2.0 * max(stampSize.x, stampSize.y);
-    out.pointSize   = clamp(diameter * uniforms.zoomScale, 1.0, 511.0);
-    out.color       = unpackPremulRGBA8(s.rgbaPacked);
-    out.rotationRad = s.rotationRad;
-    out.opacity     = half(s.opacity);
-    out.slotAndSeed = s.textureSlotAndSeed;
-    return out;
-}
-
-fragment half4 fragment_point_stamp(
-    PointStampOut    in         [[stage_in]],
-    texture2d<half>  brushTex   [[texture(0), function_constant(kHasTexture)]],
-    float2           pointCoord [[point_coord]])
-{
-    float2 centered = pointCoord - float2(0.5);
-    if (!kHasTexture) {
-        // 0-doku okumalı analitik AA çember
-        float r  = length(centered);
-        float fw = max(fwidth(r), 1e-3);
-        half cov = half(1.0 - smoothstep(0.5 - fw, 0.5 + fw, r));
-        return in.color * (cov * in.opacity);
-    }
-
-    constexpr sampler linSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    float sn = fast::sin(in.rotationRad);
-    float cs = fast::cos(in.rotationRad);
-    float2 rotUV = float2(centered.x * cs - centered.y * sn,
-                          centered.x * sn + centered.y * cs) + float2(0.5);
-    // Döndürme sonrası [0,1] dışındaki köşeleri sıfırla
-    if (rotUV.x < 0.0 || rotUV.x > 1.0 || rotUV.y < 0.0 || rotUV.y > 1.0) {
-        discard_fragment();
-    }
-
-    half4 texel = brushTex.sample(linSampler, rotUV);
-    bool isMulticolor = (in.slotAndSeed & 0x8000u) != 0u;
-    if (isMulticolor) {
-        // FP16 half4 orijinal çok-renkli 3D/gökkuşağı fırçası
-        half a = texel.a * in.color.a * in.opacity;
-        return half4(texel.rgb * a, a);
-    }
-    // Tek renkli dokulu fırça (kurşun kalem, suluboya, kaligrafi)
-    half mask = texel.a * in.opacity;
-    return in.color * mask;
-}
-
-// ============================================================================
-// 2B. DONANIM ÖRNEKLEMELİ (INSTANCED) BÜYÜK DAMGA SHADER'I (> 511 px)
-// ============================================================================
-struct InstancedStampOut {
-    float4 position [[position]];
-    float2 uv;
-    half4  color;
-    half   opacity;
-    uint   slotAndSeed;
-};
-
-vertex InstancedStampOut vertex_instanced_stamp(
-    const device StampInstance* stamps   [[buffer(0)]],
-    constant FrameUniforms&     uniforms [[buffer(1)]],
-    uint                        vid      [[vertex_id]],   // 0..3 (triangle_strip birim quad)
-    uint                        iid      [[instance_id]])
-{
-    constexpr float2 kUnitQuad[4] = {
-        float2(-1.0, -1.0), float2( 1.0, -1.0),
-        float2(-1.0,  1.0), float2( 1.0,  1.0)
-    };
-    StampInstance s = stamps[iid];
-    float2 local = kUnitQuad[vid] * float2(s.size); // size = (yarıçap_x, yarıçap_y)
-    float sn = fast::sin(s.rotationRad);
-    float cs = fast::cos(s.rotationRad);
-    float2 rotated = float2(local.x * cs - local.y * sn,
-                            local.x * sn + local.y * cs);
-
-    InstancedStampOut out;
-    out.position    = uniforms.viewProjection * float4(float2(s.center) + rotated, 0.0, 1.0);
-    out.uv          = kUnitQuad[vid] * 0.5 + float2(0.5);
-    out.color       = unpackPremulRGBA8(s.rgbaPacked);
-    out.opacity     = half(s.opacity);
-    out.slotAndSeed = s.textureSlotAndSeed;
-    return out;
-}
-
-fragment half4 fragment_instanced_stamp(
-    InstancedStampOut in       [[stage_in]],
-    texture2d<half>   brushTex [[texture(0)]])
-{
-    constexpr sampler linSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    half4 texel = brushTex.sample(linSampler, in.uv);
-    if ((in.slotAndSeed & 0x8000u) != 0u) {
-        half a = texel.a * in.color.a * in.opacity;
-        return half4(texel.rgb * a, a);
-    }
-    return in.color * (texel.a * in.opacity);
-}
-
-// ============================================================================
-// 3. ÇİFT-DOKULU TEK-GEÇİŞLİ PORTER-DUFF KOMPOZİTÖRÜ (texBase + texActiveStroke)
-// ============================================================================
-struct FullscreenOut {
-    float4 position [[position]];
-    float2 uv;
-};
-
-// Buffersız tam ekran dev üçgen (2x2 pixel-quad diyagonal overdraw kaybı sıfır!)
-vertex FullscreenOut vertex_fullscreen_triangle(uint vid [[vertex_id]]) {
-    constexpr float2 kTri[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
-    FullscreenOut out;
-    out.position = float4(kTri[vid], 0.0, 1.0);
-    // Metal texture UV: sol-üst (0, 0), sağ-alt (1, 1)
-    out.uv = float2(kTri[vid].x * 0.5 + 0.5, 1.0 - (kTri[vid].y * 0.5 + 0.5));
-    return out;
-}
-
-fragment half4 fragment_dual_compositor(
-    FullscreenOut                 in              [[stage_in]],
-    texture2d<half>               texBase         [[texture(0)]],
-    texture2d<half>               texActiveStroke [[texture(1)]],
-    constant StrokeStyleUniforms& style           [[buffer(2)]])
-{
-    constexpr sampler linSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    half4 base = texBase.sample(linSampler, in.uv);
-
-    // Hızlı yol: aktif vuruş yoksa 2. doku okuması yapılmaz!
-    if (is_null_texture(texActiveStroke)) {
-        return base;
-    }
-
-    half4 stroke = texActiveStroke.sample(linSampler, in.uv) * half(style.activeOpacity);
-
-    if (kBlendMode == 1u) {
-        // Fosforlu kalem (Highlighter) Multiply harmanlama — alttaki siyah metni karartmaz!
-        half3 unpremulStroke = (stroke.a > 1e-4h) ? (stroke.rgb / stroke.a) : half3(1.0h);
-        half3 multiplied = base.rgb * mix(half3(1.0h), unpremulStroke, stroke.a);
-        half  outA = stroke.a + base.a * (1.0h - stroke.a);
-        return half4(multiplied, outA);
-    }
-    if (kBlendMode == 2u) {
-        // Canlı silgi önizleme (Porter-Duff Destination-Out)
-        return base * (1.0h - stroke.a);
-    }
-
-    // Varsayılan: Premultiplied Porter-Duff Source-Over
-    half invA = 1.0h - stroke.a;
-    return half4(stroke.rgb + base.rgb * invA,
-                 stroke.a   + base.a   * invA);
-}
-
-// ============================================================================
-// 4. GEÇİCİ TAHMİN KUYRUĞU & LAZER İZİ SHADER'I
-// ============================================================================
-fragment half4 fragment_ephemeral_overlay(
-    RibbonOut                     in    [[stage_in]],
-    constant StrokeStyleUniforms& style [[buffer(2)]])
-{
-    float d  = abs(in.edgeDist);
-    float fw = max(fwidth(d), 1e-4);
-    float outerCov = 1.0 - smoothstep(1.0 - fw, 1.0 + fw, d);
-
-    if (kDebugPredictedTint) {
-        return half4(0.0h, 0.85h, 1.0h, 0.75h) * half(outerCov);
-    }
-
-    // Lazer parıltısı: dış renkli hare + beyaz sıcak iç çekirdek
-    if (style.laserCoreRatio > 0.0) {
-        float coreMask = 1.0 - smoothstep(style.laserCoreRatio - fw, style.laserCoreRatio + fw, d);
-        half4 halo = in.color * half(outerCov);
-        half4 core = half4(style.laserCoreColor) * half(coreMask * in.color.a);
-        return clamp(halo + core, half4(0.0h), half4(1.0h));
-    }
-
-    return in.color * half(outerCov);
-}
-```
+  Son satır bilinen bir Rust hatasıdır: `%35` fosforlu kalem bu yoldan alfa `1.0` ile gelir ve vuruş bitince opaklaşır. Aynı yol şeridi de baştan sona farklı kalınlıkta üretir (`3 pt` tükenmez kalem yaklaşık `4.2 pt`). `T-017`'den önce Rust'ta düzeltilmelidir; shader'da telafi edilmez.
 
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 
-| Pipeline | `sourceRGBBlendFactor` | `destinationRGBBlendFactor` | `rgbBlendOperation` | Kullanım |
-| :--- | :--- | :--- | :--- | :--- |
-| **Opak / Normal Şerit (`texActiveStroke` üzerine)** | `.one` | `.oneMinusSourceAlpha` | `.add` | Premultiplied Source-Over |
-| **Fosforlu / Suluboya (`texActiveStroke` içine biriktirme)** | `.one` | `.one` | `.max` *(veya alfa tavanlı)* | **Aynı vuruş içi alfa yığılmasını sıfırlar!** |
-| **Canlı Silgi (`texActiveStroke` maske)** | `.zero` | `.oneMinusSourceAlpha` | `.add` | Destination-Out |
-| **Çift-Doku Kompozitör (`CAMetalLayer` üzerine)** | `.one` | `.oneMinusSourceAlpha` | `.add` | Tek geçişte `texBase` + `texActiveStroke` |
+| `InkBlend` | Kaynak / hedef çarpanı | İşlem | Kullanım |
+| :--- | :--- | :--- | :--- |
+| `.sourceOver` | `.one` / `.oneMinusSourceAlpha` | `.add` | Normal mürekkep, kurşun kalem, geçici katman ve birleştirici |
+| `.maximum` | (yok sayılır) | `.max` | `texActiveStroke` içine fosforlu, suluboya **ve silgi maskesi**: vuruş kendini kesince koyulaşmaz |
+| `.destinationOut` | `.zero` / `.oneMinusSourceAlpha` | `.add` | Yalnızca bitmiş silgi vuruşunu `texBase` üzerine işlemek |
 
-- **Apple GPU Nokta-Boyutu Geçiş Eşiği:** `2.0 * max(StampInstance.size.x, StampInstance.size.y) * uniforms.zoomScale > 511.0` olan damgalar CPU'da (Rust veya Swift sınıflandırıcıda) otomatik olarak `instancedStampBuffer` kuyruğuna yönlendirilir; böylece %800 yakınlaştırmada bile damgalar kesilmez.
+- **Canlı silgi:** `.destinationOut` temizlenmiş bir dokuya hiçbir şey yazmaz. Önizlemede maske `.maximum` ile `texActiveStroke` içine birikir ve birleştirici `Erase` ile düşer.
+- **`Multiply` / `Screen` işleme:** Sabit harmanlama birimi bunları yapamaz; birleştiricinin çıktısı ikinci bir dokuya çizilir.
+
+#### Fırça uçları (`BrushTipAtlas`)
+`1 = kurşun kalem`, `2 = suluboya`, `3 = yumuşak fırça`. `128×128` `a8Unorm`, `8×8`'e kadar mip, uç başına yaklaşık `22 KB`. Başlangıçta sabit tohumlu gürültüyle üretilir; depoda görsel dosyası yoktur. Suluboyada koyu kenar halkası bilerek yoktur: üst üste binen damgalar zincir gibi görünür.
 
 ### 5. Test Planı & Kabul Kriterleri
-- **Offline Shader Derleme (Mac CI):**
-  ```bash
-  xcrun -sdk iphoneos metal -std=metal3.2 -ffast-math -c apple/InkForgeApp/Metal/Shaders.metal -o /tmp/Shaders.air
-  xcrun -sdk iphoneos metallib /tmp/Shaders.air -o /tmp/default.metallib
-  ```
-- **Görsel / Piksel Doğrulama Testleri (Offscreen `MTLTexture` Readback):**
-  1. `testHighlighterNoAlphaBuildup`: Aynı çizgi üzerinde kendiyle kesişen %35 opaklıklı sarı fosforlu kalem çizildiğinde kesişim pikselinin alfası kesinlikle `0.35 ± 0.01` kalır (`0.58` olmaz!).
-  2. `testDualCompositorNullActiveFastPath`: `texActiveStroke = nil` bağlandığında `fragment_dual_compositor` bit-birebir `texBase` döner.
-  3. `testLargeStampExceeding511PxUsesInstancedQuad`: `sizePt = 120, zoomScale = 6.0` (`720 px > 511 px`) durumunda tam `720×720 px` kesilmemiş damga üretilir.
-  4. `testRibbonFwidthAAZeroJaggies`: 45° eğik ince (`1.5 pt`) şeritte kenar pikselleri pürüzsüz alfa gradyanı içerir (`0 < a < 1`).
-  5. `testInkVertexConsecutiveTwoVertexStrideParity`: Rust tarafından 56 baytlık adımla `.storageModeShared` `MTLBuffer`'a yazılan art arda iki `InkVertex` (`verts[0]` ve `verts[1]`, farklı `pos`/`color`/`edgeAA`/`brushFlags` ile) Metal shader'da `packed_float2`/`packed_float4` üzerinden okunduğunda her iki köşenin `color` (ofset `24`) ve `brushFlags` (ofset `52`) değerlerinin bit-birebir eşleştiğini ve MSL `static_assert(sizeof(InkVertex) == 56 && offsetof(InkVertex, color) == 24)` derlemesinin geçtiğini doğrular.
+Shader'lar Xcode derlemesinde (`macos-15` CI) derlenir; testler (`apple/InkForgeTests/DevA/ShaderRenderTests.swift`) Metal API doğrulaması açıkken ekran dışı çizip pikselleri okur ve her aile için PNG ekler.
+  1. `testHighlighterNoAlphaBuildup`: kendini kesen %35 sarı vuruşta kesişim alfası `0.35 ± 0.01` kalır (`0.58` olmaz).
+  2. `testDualCompositorNullActiveFastPath`: `texActiveStroke = nil` iken sonuç bit-birebir `texBase`'tir.
+  3. `testLargeStampExceeding511PxUsesInstancedQuad`: yarıçap `60 pt`, `zoomScale = 6` durumunda tam `720×720 px` kesilmemiş damga.
+  4. `testRibbonFwidthAAZeroJaggies`: 45° eğik `1.5 px` şeritte merkez dolu, kenarlar ara alfa içerir.
+  5. `testInkVertexConsecutiveTwoVertexStrideParity`: GPU, gerçek başlıktaki `InkVertex` ile art arda iki köşeyi bit-birebir geri verir.
+  6. `testRibbonWidthMatchesTruePixelCoverage`: `1.5`, `2` ve `3 px` çizgiler 6 açı ve 8 alt piksel konumunda, piksel ile ideal çizginin ortak alanına göre ölçülür. Ortalama kalınlık `gerçek - 0.25 ± 0.06 px`.
+  7. Ek testler: `1 px` altı sınır, birleştirme formülleri, `Screen`, silgi maskesi, damga yönü, disk ve oval damga, fırça uçları, lazer, gerçek Rust geometrisi, yansıma eşliği ve pipeline önbelleği.
 
 ### 6. Hata Tuzakları & Yapılmayacaklar
-- **YAPMA:** `fragment_dual_compositor` içinde `is_null_texture` kontrolünü atlayıp boş bir 2732×2048 şeffaf doku bağlama — gereksiz bellek bant genişliği ve 20 MB VRAM israfıdır.
-- **YAPMA:** Premultiplied ve straight (un-premultiplied) alfa kanallarını karıştırma; tüm Metal tamponlarımız ve ara dokularımız katı biçimde **premultiplied RGBA** kullanır. Yalnızca `Multiply` ve OKLab dönüşümü öncesi `rgb / max(a, 1e-4)` ile güvenli çözme yapılır.
-- **YAPMA:** `Shaders.metal` içinde `discard_fragment()` komutunu ana şerit/kompozitör yolunda gereksiz yere kullanma (Apple TBDR GPU'larda early-Z optimizasyonunu devre dışı bırakabilir); yalnızca döndürülmüş damga dış köşelerinde kullan.
+- **YAPMA:** Aktif vuruş yokken boş bir 2732×2048 doku bağlama; `nil` bağla. Aksi hâlde gereksiz bant genişliği ve 20 MB VRAM gider.
+- **YAPMA:** Premultiplied ve düz alfayı karıştırma; tüm tampon ve ara dokular **premultiplied RGBA**'dır.
+- **YAPMA:** `discard_fragment()` kullanma (Apple TBDR GPU'larda erken-Z'yi kapatır); uçlar çember dışında boş olduğu için damgalarda da gerekmez.
+- **YAPMA:** `_srgb` hedef biçimi kullanma; renkler zaten ekrana kodlanmıştır.
 
 ---
 
