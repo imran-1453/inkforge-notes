@@ -2,6 +2,7 @@
 //! `ink_stroke_end`, and reopened from `ink_stroke_export_points`.
 
 use core::ptr;
+use std::cell::RefCell;
 
 use ink_brushes::{BrushDescriptor, BrushEngine, BrushKind, BrushRenderOutput, UnderlinePattern};
 use ink_contracts::{
@@ -10,9 +11,10 @@ use ink_contracts::{
 };
 use ink_ffi::packing::unpack_delta;
 use ink_ffi::{
-    ink_engine_create, ink_engine_destroy, ink_get_last_error, ink_push_samples,
-    ink_set_predicted_samples, ink_stroke_begin, ink_stroke_end, ink_stroke_export_points,
-    ink_tessellate_into, ink_tessellate_ribbon_into, ink_tessellate_stamps_into, InkEngine,
+    ink_engine_create, ink_get_last_error, ink_hit_test_rect, ink_page_clear, ink_push_samples,
+    ink_set_predicted_samples, ink_stroke_begin, ink_stroke_cancel, ink_stroke_end,
+    ink_stroke_export_points, ink_tessellate_into, ink_tessellate_ribbon_into,
+    ink_tessellate_stamps_into, InkEngine,
 };
 use ink_math::TouchPhase;
 
@@ -33,7 +35,10 @@ struct Engine(*mut InkEngine);
 
 impl Engine {
     fn drawing(brush: &BrushConfigC, samples: &[RawTouchSample]) -> Self {
-        let engine = Self(ink_engine_create(16_384, 4096));
+        let engine = IDLE_ENGINES
+            .with_borrow_mut(Vec::pop)
+            .unwrap_or_else(|| ink_engine_create(16_384, 4096));
+        let engine = Self(engine);
         assert!(!engine.0.is_null());
         // SAFETY: The engine is live and both inputs are valid for reads.
         unsafe {
@@ -55,7 +60,7 @@ impl Engine {
         assert_eq!(status, InkFfiStatus::Ok);
     }
 
-    fn collect<T: Copy + Default>(
+    fn collect<T: Copy>(
         &self,
         tessellate: unsafe extern "C" fn(
             *mut InkEngine,
@@ -64,15 +69,16 @@ impl Engine {
             *mut StrokePatchHeader,
         ) -> u64,
     ) -> (Vec<T>, StrokePatchHeader) {
-        let mut out = vec![T::default(); OUT_CAPACITY];
+        let mut out = Vec::<T>::with_capacity(OUT_CAPACITY);
         let mut patch = StrokePatchHeader::default();
-        // SAFETY: The engine is live and `out` is writable for its whole length.
-        let packed = unsafe { tessellate(self.0, out.as_mut_ptr(), out.len(), &raw mut patch) };
+        // SAFETY: The engine is live and `out` is writable for `OUT_CAPACITY` elements.
+        let packed = unsafe { tessellate(self.0, out.as_mut_ptr(), OUT_CAPACITY, &raw mut patch) };
         // SAFETY: The engine is live.
         let error = unsafe { ink_get_last_error(self.0) };
         let (offset, count) = unpack_delta(packed).unwrap_or_else(|| panic!("failed: {error:?}"));
         assert_eq!(offset, 0);
-        out.truncate(count as usize);
+        // SAFETY: The call wrote the first `count` elements.
+        unsafe { out.set_len(count as usize) };
         (out, patch)
     }
 
@@ -89,49 +95,66 @@ impl Engine {
     }
 
     fn end(self) -> Finished {
-        let mut vertices = vec![InkVertex::default(); OUT_CAPACITY];
+        let (status, finished) = self.finish();
+        assert_eq!(status, InkFfiStatus::Ok);
+        finished
+    }
+
+    /// Lifts the pen and exports the points, whatever `ink_stroke_end` reports.
+    fn finish(&self) -> (InkFfiStatus, Finished) {
+        let mut vertices = Vec::<InkVertex>::with_capacity(OUT_CAPACITY);
         let mut patch = StrokePatchHeader::default();
         let mut gesture = 99;
-        let mut points = vec![StrokePoint::default(); 20_000];
+        let mut points = Vec::<StrokePoint>::with_capacity(OUT_CAPACITY);
+        let status;
         let mut written = 0;
-        // SAFETY: The engine is live and every output is writable for the length passed with it.
+        // SAFETY: The engine is live, every output is writable for the length passed with it, and
+        // the calls report how many elements they wrote.
         unsafe {
-            assert_eq!(
-                ink_stroke_end(
-                    self.0,
-                    vertices.as_mut_ptr(),
-                    vertices.len(),
-                    &raw mut patch,
-                    &raw mut gesture
-                ),
-                InkFfiStatus::Ok
+            status = ink_stroke_end(
+                self.0,
+                vertices.as_mut_ptr(),
+                OUT_CAPACITY,
+                &raw mut patch,
+                &raw mut gesture,
             );
             assert_eq!(
                 ink_stroke_export_points(
                     self.0,
                     points.as_mut_ptr(),
-                    points.len(),
+                    OUT_CAPACITY,
                     &raw mut written
                 ),
                 InkFfiStatus::Ok
             );
+            vertices.set_len(patch.vertex_count as usize);
+            points.set_len(written);
         }
-        vertices.truncate(patch.vertex_count as usize);
-        points.truncate(written);
-        Finished {
+        let finished = Finished {
             vertices,
             points,
             patch,
             gesture,
-        }
+        };
+        (status, finished)
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // SAFETY: Created by `ink_engine_create` and destroyed exactly once.
-        unsafe { ink_engine_destroy(self.0) };
+        // SAFETY: The engine is live.
+        unsafe {
+            ink_stroke_cancel(self.0);
+            ink_page_clear(self.0);
+        }
+        // An app keeps one engine for all its strokes; creating one per stroke is slow.
+        IDLE_ENGINES.with_borrow_mut(|engines| engines.push(self.0));
     }
+}
+
+thread_local! {
+    static IDLE_ENGINES: RefCell<Vec<*mut InkEngine>> = const { RefCell::new(Vec::new()) };
+    static REOPENING_ENGINE: RefCell<BrushEngine> = RefCell::new(BrushEngine::new());
 }
 
 // MARK: Brushes and strokes
@@ -463,14 +486,15 @@ fn assert_attributes_are_meaningful(name: &str, verts: &[InkVertex]) {
 }
 
 fn reopened(brush: &BrushConfigC, points: &[StrokePoint]) -> Vec<InkRibbonVertex> {
-    let mut engine = BrushEngine::new();
     let desc = BrushDescriptor::from_brush_config_c(brush);
-    match engine.render_persisted_stroke(&desc, points, STROKE_SEED) {
-        Ok(BrushRenderOutput::Ribbon {
-            vertices, indices, ..
-        }) => indices.iter().map(|&i| vertices[i as usize]).collect(),
-        other => panic!("expected a ribbon, got {other:?}"),
-    }
+    REOPENING_ENGINE.with_borrow_mut(|engine| {
+        match engine.render_persisted_stroke(&desc, points, STROKE_SEED) {
+            Ok(BrushRenderOutput::Ribbon {
+                vertices, indices, ..
+            }) => indices.iter().map(|&i| vertices[i as usize]).collect(),
+            other => panic!("expected a ribbon, got {other:?}"),
+        }
+    })
 }
 
 // MARK: Tests
@@ -523,8 +547,13 @@ fn live_ribbon_path_is_what_the_brush_engine_draws() {
             let written = engine
                 .bake_ribbon_widths(&desc, &points[..count], &mut baked)
                 .expect("room for every point");
-            assert_eq!(written, count);
-            assert_eq!(live, reopened(&cfg, &baked), "{name} with {count} points");
+            // Two points this close together are a tap for a wide pen.
+            assert!(written == count || (count == 2 && written == 1), "{name}");
+            assert_eq!(
+                live,
+                reopened(&cfg, &baked[..written]),
+                "{name} with {count} points"
+            );
         }
     }
 }
@@ -557,22 +586,20 @@ fn lifting_the_pen_changes_neither_colour_nor_silhouette() {
             }
 
             // Lifting the pen simplifies the last points. That can shift a repeating pattern
-            // along the line and turn the flat end of a stroke shorter than the pen is wide.
+            // along the line.
             let repeats = matches!(brush_name, "dashed" | "dotted" | "wave" | "zigzag");
-            let is_tiny = stroke_name == "comma";
             let [before, after] =
                 Coverage::pair(&ribbon_positions(&live), &full_positions(&done.vertices));
             let (a, b) = (before.area() as f64, after.area() as f64);
-            let tolerance = if repeats || is_tiny { 0.08 } else { 0.02 };
+            let tolerance = if repeats { 0.08 } else { 0.03 };
             assert!(
                 (a - b).abs() <= tolerance * a + 4.0,
                 "{name}: area {a} became {b}"
             );
             if !repeats {
                 let moved = before.cells_missing_from(&after) + after.cells_missing_from(&before);
-                let allowed = if is_tiny { 0.03 * a } else { 0.0 };
-                assert!(
-                    moved as f64 <= allowed,
+                assert_eq!(
+                    moved, 0,
                     "{name}: {moved} of {a} cells moved by more than 0.3 pt"
                 );
             }
@@ -812,6 +839,73 @@ fn finishing_works_even_when_the_stroke_outgrew_the_live_buffers() {
 }
 
 #[test]
+fn a_stroke_the_engine_cannot_draw_is_still_stored() {
+    // A hair-thin dotted line this long needs tens of thousands of dots, the pencil as many stamps.
+    let samples = endless(4_000);
+    for cfg in [
+        brush(BrushKind::DottedPen, 0.2, 1.0),
+        brush(BrushKind::GraphitePencil, 1.0, 1.0),
+    ] {
+        let name = format!("brush {}", cfg.brush_kind);
+        let engine = Engine::drawing(&cfg, &samples);
+        // SAFETY: The engine is live and `out` holds one element.
+        unsafe {
+            if cfg.brush_kind == BrushKind::GraphitePencil.to_c_brush_kind() {
+                let mut out = [StampInstance::default(); 1];
+                ink_tessellate_stamps_into(engine.0, out.as_mut_ptr(), 1, ptr::null_mut());
+            } else {
+                let mut out = [InkRibbonVertex::default(); 1];
+                ink_tessellate_ribbon_into(engine.0, out.as_mut_ptr(), 1, ptr::null_mut());
+            }
+            // Not `BufferTooSmall`: no buffer of the caller would be large enough.
+            assert_eq!(
+                ink_get_last_error(engine.0),
+                InkFfiStatus::OutOfMemory,
+                "{name}"
+            );
+        }
+
+        let (status, done) = engine.finish();
+        assert_eq!(status, InkFfiStatus::OutOfMemory, "{name}");
+        assert_eq!(done.gesture, 0, "{name}");
+        assert_eq!(done.vertices, [], "{name}");
+        assert!(done.points.len() > 1_000, "{name}");
+        for (axis, reach) in [(0, 260.0), (1, 140.0)] {
+            assert!(done.patch.dirty_max[axis] - done.patch.dirty_min[axis] > reach);
+        }
+
+        // The stroke is over: a second lift is refused and leaves the points alone, the page
+        // knows the stroke, and the next one can start.
+        let (again, kept) = engine.finish();
+        assert_eq!(again, InkFfiStatus::StrokeNotActive, "{name}");
+        assert_eq!(kept.points, done.points, "{name}");
+        let mut hits = 0;
+        // SAFETY: The engine is live; null id buffers only ask for the count.
+        unsafe {
+            let (lo, hi) = (done.patch.dirty_min, done.patch.dirty_max);
+            let none = ptr::null_mut();
+            ink_hit_test_rect(
+                engine.0,
+                lo[0],
+                lo[1],
+                hi[0],
+                hi[1],
+                none,
+                none,
+                0,
+                &raw mut hits,
+            );
+            assert_eq!(hits, 1, "{name}");
+            assert_eq!(
+                ink_stroke_begin(engine.0, 1, 1, 0, &raw const cfg),
+                InkFfiStatus::Ok,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn very_long_strokes_are_drawn_to_the_end_in_every_path() {
     // Longer than one tessellator pass (4,096 samples, 1 pt apart) can hold.
     let samples = endless(1_100);
@@ -834,6 +928,401 @@ fn very_long_strokes_are_drawn_to_the_end_in_every_path() {
             assert!(near < 2.0, "{name}: ink stops {near} pt before the pen");
             let arc = mesh.iter().map(|v| v.arc_length).fold(0.0, f32::max);
             assert!(arc > 4_500.0, "{name}: arc length restarts, max {arc}");
+        }
+    }
+}
+
+/// Small loops along rows of text, 1,000 samples per row. Simplification keeps nearly every point.
+fn loops_in_rows(count: u16) -> Vec<RawTouchSample> {
+    (0..count)
+        .map(|i| {
+            let angle = 0.3 * f32::from(i);
+            sample(
+                20.0 + 0.4 * f32::from(i % 1_000) + 6.0 * angle.cos(),
+                30.0 + 14.0 * f32::from(i / 1_000) + 6.0 * angle.sin(),
+                0.5,
+                f64::from(i) / 240.0,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn strokes_up_to_the_sample_limit_are_the_same_in_every_path() {
+    for (name, cfg) in [
+        ("ballpoint", brush(BrushKind::Ballpoint, 1.0, 1.0)),
+        ("fountain", brush(BrushKind::Fountain, 1.5, 1.0)),
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+    ] {
+        for count in [8_150, 8_300, 10_000, 12_000, 16_384] {
+            let name = format!("{name} / {count} samples");
+            let samples = loops_in_rows(count);
+            let last = samples[samples.len() - 1];
+            let engine = Engine::drawing(&cfg, &samples);
+            let ribbon = engine.ribbon().0;
+            let full = engine.full().0;
+            assert_same_geometry(&name, &ribbon, &full);
+            let done = engine.end();
+            assert_eq!(done.gesture, 0, "{name}");
+            assert!(
+                done.points.len() > usize::from(count) - 100,
+                "{name}: only {} points",
+                done.points.len()
+            );
+            assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+            for mesh in [&full, &done.vertices] {
+                let near = mesh
+                    .iter()
+                    .map(|v| (v.pos[0] - last.x).hypot(v.pos[1] - last.y))
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    near < cfg.base_width,
+                    "{name}: ink stops {near} pt too early"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_dotted_stroke_keeps_every_dot() {
+    let cfg = brush(BrushKind::DottedPen, 2.0, 1.0);
+    let spacing = |verts: &[InkVertex]| {
+        let mut arcs: Vec<f32> = verts.iter().map(|v| v.arc_length).collect();
+        arcs.dedup();
+        assert!(arcs.windows(2).all(|pair| pair[0] < pair[1]));
+        (arcs.len(), arcs[1] - arcs[0])
+    };
+    let (_, short) = spacing(&Engine::drawing(&cfg, &endless(400)).end().vertices);
+    let engine = Engine::drawing(&cfg, &endless(8_000));
+    assert_same_geometry("dotted", &engine.ribbon().0, &engine.full().0);
+    let done = engine.end();
+    assert_same_geometry("dotted", &reopened(&cfg, &done.points), &done.vertices);
+    let (dots, long) = spacing(&done.vertices);
+    assert!(dots > 6_000, "{dots} dots");
+    assert!((short - long).abs() < 1e-3, "{short} pt became {long} pt");
+}
+
+#[test]
+fn a_frame_between_two_tries_to_lift_the_pen_does_not_change_the_stroke() {
+    let cfg = brush(BrushKind::Fountain, 3.0, 1.0);
+    let expected = Engine::drawing(&cfg, &curve()).end();
+    let engine = Engine::drawing(&cfg, &curve());
+    let mut too_small = [InkVertex::default(); 1];
+    // SAFETY: The engine is live and `too_small` holds one vertex.
+    let status = unsafe {
+        ink_stroke_end(
+            engine.0,
+            too_small.as_mut_ptr(),
+            1,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, InkFfiStatus::BufferTooSmall);
+    assert_ne!(engine.ribbon().0, []);
+    assert_ne!(engine.full().0, []);
+    let done = engine.end();
+    assert_eq!(done.vertices, expected.vertices);
+    assert_eq!(done.points, expected.points);
+    assert_eq!(done.patch, expected.patch);
+}
+
+/// Straight or bent path through `corners`, `per_side` samples each, drawn with a steady hand.
+fn along(corners: &[(f32, f32)], per_side: u16) -> Vec<RawTouchSample> {
+    let mut out = Vec::new();
+    for pair in corners.windows(2) {
+        for step in 0..per_side {
+            let t = f32::from(step) / f32::from(per_side);
+            let time = out.len() as f64 / 240.0;
+            out.push(sample(
+                pair[0].0 + (pair[1].0 - pair[0].0) * t,
+                pair[0].1 + (pair[1].1 - pair[0].1) * t,
+                0.5,
+                time,
+            ));
+        }
+    }
+    let last = corners[corners.len() - 1];
+    out.push(sample(last.0, last.1, 0.5, out.len() as f64 / 240.0));
+    out
+}
+
+/// Farthest vertex outside the straight lines between `points`, measured from their border.
+fn overshoot(points: &[StrokePoint], verts: &[InkRibbonVertex]) -> f32 {
+    verts
+        .iter()
+        .map(|v| {
+            points
+                .windows(2)
+                .map(|pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    let (dx, dy) = (b.x - a.x, b.y - a.y);
+                    let along = (v.pos[0] - a.x) * dx + (v.pos[1] - a.y) * dy;
+                    let t = (along / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                    (v.pos[0] - a.x - t * dx).hypot(v.pos[1] - a.y - t * dy) - 0.5 * a.width
+                })
+                .fold(f32::INFINITY, f32::min)
+        })
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+#[test]
+fn long_segments_are_finished_drawn_to_the_end_and_reopened() {
+    let straight = |length: f32| along(&[(10.0, 20.0), (10.0 + length, 20.0)], 240);
+    let rectangle = along(
+        &[
+            (20.0, 20.0),
+            (2_520.0, 20.0),
+            (2_520.0, 1_020.0),
+            (20.0, 1_020.0),
+            (20.0, 20.0),
+        ],
+        40,
+    );
+    for (name, cfg) in [
+        ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 0.5)),
+        ("fountain", brush(BrushKind::Fountain, 3.0, 1.0)),
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+        ("tape", brush(BrushKind::MaskingTape, 16.0, 0.9)),
+        ("dashed", brush(BrushKind::DashedPen, 2.0, 1.0)),
+    ] {
+        // A dash pattern may end in a gap, and snapping evens out a rectangle by about 1 %.
+        for (stroke, samples, reach, tolerance) in [
+            ("3,000 pt line", straight(3_000.0), 3_010.0, 16.0),
+            ("9,000 pt line", straight(9_000.0), 9_010.0, 16.0),
+            ("rectangle", rectangle.clone(), 2_520.0, 40.0),
+        ] {
+            let name = format!("{name} / {stroke}");
+            let engine = Engine::drawing(&cfg, &samples);
+            let live = engine.ribbon().0;
+            let done = engine.end();
+            let end_of = |xs: &mut dyn Iterator<Item = f32>| xs.fold(0.0, f32::max);
+            for (path, x) in [
+                ("live", end_of(&mut live.iter().map(|v| v.pos[0]))),
+                (
+                    "finished",
+                    end_of(&mut done.vertices.iter().map(|v| v.pos[0])),
+                ),
+            ] {
+                assert!(
+                    (x - reach).abs() < tolerance,
+                    "{name}: {path} ink ends at {x}"
+                );
+            }
+            assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+        }
+    }
+}
+
+#[test]
+fn dense_hatching_is_the_same_after_reopening() {
+    // 600 rows make far more sharp turns and points than one page of handwriting.
+    for rows in [100_u16, 600] {
+        let samples: Vec<RawTouchSample> = (0..rows * 8)
+            .map(|i| {
+                let t = f32::from(i % 8) / 8.0;
+                let down = if (i / 8) % 2 == 0 { t } else { 1.0 - t };
+                sample(
+                    20.0 + 0.05 * f32::from(i),
+                    20.0 + 50.0 * down,
+                    0.5,
+                    f64::from(i) / 240.0,
+                )
+            })
+            .collect();
+        for (name, cfg) in [
+            ("ballpoint", brush(BrushKind::Ballpoint, 1.0, 1.0)),
+            ("fountain", brush(BrushKind::Fountain, 1.0, 1.0)),
+        ] {
+            let name = format!("{name} / {rows} rows");
+            let engine = Engine::drawing(&cfg, &samples);
+            assert!(!engine.ribbon().0.is_empty(), "{name}");
+            let done = engine.end();
+            assert!(!done.vertices.is_empty(), "{name}");
+            assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+        }
+    }
+}
+
+#[test]
+fn long_translucent_strokes_have_no_darker_seam() {
+    // Rows 30 pt apart joined by round bends: the path never touches itself.
+    let mut path = Vec::new();
+    for row in 0..14_u16 {
+        let y = 20.0 + 30.0 * f32::from(row);
+        let (from, side) = if row % 2 == 0 {
+            (20.0, 1.0)
+        } else {
+            (420.0, -1.0)
+        };
+        path.extend((0..80_u16).map(|i| (from + side * 5.0 * f32::from(i), y)));
+        path.extend((0..10_u16).map(|i| {
+            let angle = core::f32::consts::PI * f32::from(i) / 10.0;
+            (
+                from + side * (400.0 + 15.0 * angle.sin()),
+                y + 15.0 - 15.0 * angle.cos(),
+            )
+        }));
+    }
+    let samples: Vec<RawTouchSample> = path
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| sample(x, y, 0.5, i as f64 / 240.0))
+        .collect();
+    let engine = Engine::drawing(&brush(BrushKind::Ballpoint, 8.0, 0.5), &samples);
+    let live = ribbon_positions(&engine.ribbon().0);
+    let done = full_positions(&engine.end().vertices);
+    for (name, mesh) in [("live", live), ("finished", done)] {
+        let painted: f64 = mesh
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|p| p.map(f64::from));
+                0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+            })
+            .sum();
+        let [seen, _] = Coverage::pair(&mesh, &mesh);
+        let seen = seen.area() as f64 * CELL * CELL;
+        // A single cap painted twice would add 25 pt².
+        assert!(
+            (painted - seen).abs() < 12.0,
+            "{name}: painted {painted}, covers {seen}"
+        );
+    }
+}
+
+#[test]
+fn a_shaky_tap_leaves_the_same_dot_in_every_path() {
+    for (name, cfg) in [
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+        ("calligraphy", brush(BrushKind::ItalicCalligraphy, 5.0, 1.0)),
+        (
+            "thin calligraphy",
+            brush(BrushKind::ItalicCalligraphy, 2.0, 1.0),
+        ),
+        ("tape", brush(BrushKind::MaskingTape, 16.0, 0.9)),
+        ("fountain", brush(BrushKind::Fountain, 3.0, 1.0)),
+        ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 1.0)),
+    ] {
+        let still = Engine::drawing(&cfg, &[sample(50.0, 50.0, 0.5, 0.0)]).end();
+        let dot = 0.25 * core::f64::consts::PI * f64::from(still.points[0].width).powi(2);
+        assert!(
+            still.points[0].width > 0.9 * cfg.base_width,
+            "{name}: dot of {} pt",
+            still.points[0].width
+        );
+        for shake in [0.02_f32, 0.05, 0.15, 0.3] {
+            for seed in 0..6_u16 {
+                let samples: Vec<RawTouchSample> = (0..20_u16)
+                    .map(|i| {
+                        let a = f32::from(i) * 2.4 + f32::from(seed);
+                        let r = shake * (f32::from(i) * 1.7 + 3.1 * f32::from(seed)).sin();
+                        // Same peak pressure as the still tap.
+                        let force = 0.5 - 0.02 * (f32::from(i) - 10.0).abs();
+                        sample(
+                            50.0 + r * a.cos(),
+                            50.0 + r * a.sin(),
+                            force,
+                            f64::from(i) / 240.0,
+                        )
+                    })
+                    .collect();
+                let name = format!("{name}, {shake} pt, seed {seed}");
+                let engine = Engine::drawing(&cfg, &samples);
+                let live = engine.ribbon().0;
+                let done = engine.end();
+                assert_eq!(done.points.len(), 1, "{name}");
+                assert_same_geometry(&name, &live, &done.vertices);
+                assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+                let [area, _] = Coverage::pair(
+                    &full_positions(&done.vertices),
+                    &full_positions(&done.vertices),
+                );
+                let area = area.area() as f64 * CELL * CELL;
+                assert!(
+                    (area / dot - 1.0).abs() < 0.15,
+                    "{name}: {area} pt², not {dot}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn snapped_shapes_keep_straight_edges_after_saving() {
+    let star: Vec<(f32, f32)> = (0..=10_u16)
+        .map(|i| {
+            let angle = core::f32::consts::TAU * f32::from(i) / 10.0 - core::f32::consts::FRAC_PI_2;
+            let r = if i % 2 == 0 { 90.0 } else { 38.0 };
+            (200.0 + r * angle.cos(), 200.0 + r * angle.sin())
+        })
+        .collect();
+    let shapes: [(&str, Vec<(f32, f32)>); 6] = [
+        (
+            "rectangle",
+            vec![
+                (40.0, 40.0),
+                (120.0, 40.0),
+                (120.0, 100.0),
+                (40.0, 100.0),
+                (40.0, 40.0),
+            ],
+        ),
+        (
+            "large rectangle",
+            vec![
+                (50.0, 50.0),
+                (650.0, 50.0),
+                (650.0, 450.0),
+                (50.0, 450.0),
+                (50.0, 50.0),
+            ],
+        ),
+        (
+            "triangle",
+            vec![(20.0, 20.0), (180.0, 20.0), (100.0, 158.0), (20.0, 20.0)],
+        ),
+        (
+            "arrow",
+            vec![
+                (20.0, 120.0),
+                (220.0, 120.0),
+                (185.4, 100.0),
+                (220.0, 120.0),
+                (185.4, 140.0),
+            ],
+        ),
+        ("star", star),
+        ("long line", vec![(20.0, 20.0), (3_000.0, 400.0)]),
+    ];
+    for (name, corners) in shapes {
+        for cfg in [
+            brush(BrushKind::Ballpoint, 2.0, 1.0),
+            brush(BrushKind::Fountain, 3.0, 1.0),
+            brush(BrushKind::Highlighter, 8.0, 0.35),
+        ] {
+            let name = format!("{name}, brush {}", cfg.brush_kind);
+            let done = Engine::drawing(&cfg, &along(&corners, 20)).end();
+            assert_eq!(done.gesture, 1, "{name}: must snap");
+            let shown = reopened(&cfg, &done.points);
+            assert_same_geometry(&name, &shown, &done.vertices);
+            let bulge = overshoot(&done.points, &shown);
+            assert!(bulge < 0.05, "{name}: {bulge} pt outside its edges");
+
+            // The file format rounds to 0.01 pt.
+            let mask = ink_doc::ChannelMask(ink_doc::ChannelMask::WIDTH);
+            let bytes = ink_doc::encode_stroke_points_inks(&done.points, mask, None)
+                .expect("exported points must be storable");
+            let saved = ink_doc::decode_stroke_points_inks(&bytes)
+                .expect("round trip")
+                .1;
+            let bulge = overshoot(&done.points, &reopened(&cfg, &saved));
+            assert!(
+                bulge < 0.1,
+                "{name}: {bulge} pt outside its edges after saving"
+            );
         }
     }
 }

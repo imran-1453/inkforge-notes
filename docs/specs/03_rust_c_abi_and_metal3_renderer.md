@@ -424,6 +424,7 @@ include = [
    - `InkEngine` ham C-ABI tutamacı **tekil sahiplik (unique ownership)** sözleşmesine tabidir: Swift tarafındaki `InkEngineHandle` sarmalayıcısı `OpaquePointer?` tutar, `deinit` veya `close()` içinde `ink_engine_destroy(ptr)` çağrısını **tam bir kez** yapıp tutamacı anında `nil` yapar (serbest bırakılmış bellek üzerinde *magic* okumak C/Rust'ta tanımsız davranış — UAF — olduğu için asla yapılmaz).
    - Her FFI girişinde `ptr.is_null()`, sentinel `(ptr as usize) == usize::MAX` (*Freenotes `ptr == 0 || ptr == -1` dersi*), `ptr.is_aligned()` ve `cap * size_of::<T>() <= isize::MAX` doğrulaması yapılır; `NULL` çağrıları paniksiz `InkFfiStatus::NullPointer (-1)` (hizasız/sentinel tutamaçlar `InkFfiStatus::InvalidHandle (-3)`) döner.
    - `ink_engine_destroy(NULL)` güvenli no-op'tur; Swift sarmalayıcısı `nil` sıfırlaması sonrası ikinci çağrıyı UAF üretmeden güvenle reddeder.
+   - **Motor belleği** istenen kapasiteye bağlıdır: `16.384 / 8.192` için yaklaşık `24 MiB`, `4.096 / 512` için `11,5 MiB`, `256 / 64` için `6 MiB` (`crates/ink-ffi/tests/engine_memory.rs`). Bütün çağrılar tek bir köşe tamponunu paylaşır. `ink_stroke_end`, `BufferTooSmall` sonrasında ağı saklamaz, yeni çağrıda aynı noktalardan yeniden çizer. En fazla `16.384` noktalı bir vuruş, sınıra yaklaştıkça daha uzun parçalarla çizilir.
 2. **Bit-Paketleme Sözleşmesi (`packing.rs`):**
    - `#[inline(always)] pub fn pack_delta(offset: u32, count: u32) -> u64 { ((offset as u64) << 32) | (count as u64) }`
    - Swift tarafında: `let offset = Int(packed >> 32)`, `let count = Int(packed & 0xFFFF_FFFF)`.
@@ -656,6 +657,8 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
   | `ink_tessellate_stamps_into` | damga üretmez (`stamp_count = 0`) | evet |
 
   Üç şerit yolu aynı ağı üretir; `ink_stroke_end` yalnızca son noktaları sadeleştirilmiş hâliyle çizer. `ink_stroke_export_points` fırçanın gerçek kalınlıklarını taşır ve `BrushEngine::render_persisted_stroke` ile aynı çizgiyi verir. Damga fırçalarında `ink_stroke_end` yamasındaki `dirty_min` / `dirty_max`, bitmiş vuruşun damgalarını kapsar; damgalar dışa aktarılan noktalardan yeniden üretilir.
+
+  `BufferTooSmall` yalnızca çağıranın tamponu küçükse döner. Vuruş motorun sabit alanına sığmıyorsa sonuç `OutOfMemory` olur, tampon büyütmek işe yaramaz. `ink_stroke_end` bu durumda da vuruşu bitirir: köşe yazmaz, ama noktalar sayfaya işlenir ve `ink_stroke_export_points` ile alınır.
 
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 

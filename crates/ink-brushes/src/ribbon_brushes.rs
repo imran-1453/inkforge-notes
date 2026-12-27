@@ -30,25 +30,36 @@ use crate::pattern_brushes;
 use crate::scatter::{det_atan2_f64, det_hypot_f64, det_sin_f64};
 
 /// Default pre-allocated stroke point scratch capacity (`RibbonBrushScratch::new`).
-pub const DEFAULT_RIBBON_POINT_CAPACITY: usize = 4096;
+pub const DEFAULT_RIBBON_POINT_CAPACITY: usize = 16_384;
 
 /// Default pre-allocated output vertex scratch capacity (`RibbonBrushScratch::new`).
 ///
-/// Sized (`32_768`) to accommodate fine streaming `Wave` previews (`W = 0.2 pt, spacing = 0.0`
+/// Sized (`65_536`) to accommodate long hatching and fine streaming `Wave` previews (`W = 0.2 pt, spacing = 0.0`
 /// across `250×66 pt`) without reallocation or overflow.
-pub const DEFAULT_RIBBON_VERTEX_CAPACITY: usize = 32_768;
+pub const DEFAULT_RIBBON_VERTEX_CAPACITY: usize = 65_536;
 
 /// Default pre-allocated output index scratch capacity (`RibbonBrushScratch::new`).
-pub const DEFAULT_RIBBON_INDEX_CAPACITY: usize = 98_304;
+pub const DEFAULT_RIBBON_INDEX_CAPACITY: usize = 196_608;
 
-/// Internal centerline span capacity of [`RibbonTessellator`] (`ink-math` `DEFAULT_SPAN_CAPACITY`).
-const MAX_TESSELLATOR_SPANS: usize = 1024;
+/// Centerline samples one [`RibbonTessellator`] pass can hold, whatever the point capacity.
+const MAX_TESSELLATOR_SAMPLES: usize = 16_384;
 
-/// Internal centerline sample capacity of [`RibbonTessellator`] (`ink-math` `DEFAULT_SAMPLE_CAPACITY`).
-const MAX_TESSELLATOR_SAMPLES: usize = 4096;
+/// Sharp turns one [`RibbonTessellator`] pass can hold.
+const MAX_TESSELLATOR_SUB_RIBBONS: usize = 2048;
 
-/// Internal sub-ribbon split capacity of `ink-math` outline builder (`DEFAULT_SUB_RIBBON_CAPACITY`).
-const MAX_TESSELLATOR_SUB_RIBBONS: usize = 512;
+/// Samples a stroke may use before its segments get longer than 1 pt. Longer strokes only lose
+/// samples on long, nearly straight spans: curves are still subdivided to the flatness tolerance.
+const FINE_SAMPLE_BUDGET: usize = 4096;
+
+/// How much longer segments and how much more deviation from the curve each try allows. The plan
+/// can only guess how a curve is split. The last try takes one sample per point, which always fits.
+const TESSELLATION_TRIES: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 4.0), (1e9, 1e9)];
+
+/// A stroke whose bounding box diagonal is below this share of the pen width is a tap.
+const TAP_EXTENT_RATIO: f64 = 0.25;
+
+/// Hand tremor in page points that still counts as a tap, up to the pen width itself.
+const TAP_TREMOR_PT: f64 = 1.0;
 
 /// Vertex flag bit 0: `HIGHLIGHTER` (`docs/CONTRACTS.md` §2.3).
 pub(crate) const VERTEX_FLAG_HIGHLIGHTER: u32 = 1 << 0;
@@ -126,7 +137,7 @@ impl Default for RibbonBrushScratch {
 
 impl RibbonBrushScratch {
     /// Allocates all hot-path scratch buffers once with canonical default capacities
-    /// (`4096` points, `32_768` vertices, `98_304` indices).
+    /// (`16_384` points, `65_536` vertices, `196_608` indices).
     #[must_use]
     pub fn new() -> Self {
         Self::with_capacities(
@@ -145,7 +156,13 @@ impl RibbonBrushScratch {
         Self {
             points_buf: Vec::with_capacity(max_points),
             aux_buf: Vec::with_capacity(max_points),
-            tessellator: RibbonTessellator::default(),
+            tessellator: RibbonTessellator::with_capacities(
+                CentreLineOptions::default(),
+                OutlineOptions::default(),
+                // `plan_tessellation` never plans for more.
+                fine_sample_budget(max_points).min(MAX_TESSELLATOR_SAMPLES),
+                MAX_TESSELLATOR_SUB_RIBBONS,
+            ),
             vertices: Vec::with_capacity(max_vertices),
             frames: Vec::with_capacity(max_vertices),
             indices: Vec::with_capacity(max_indices),
@@ -351,12 +368,70 @@ pub(crate) fn apply_straight_line_snap_bounded(
     Ok(())
 }
 
+/// The dot left by a stroke that is very short for the pen's width, or `None` for a real stroke.
+///
+/// A pen held still trembles by a fraction of a point. Drawn as a line, flat-ended brushes would
+/// leave a sliver and the fountain pen its thin start taper instead of a full stop.
+pub(crate) fn tap_dot(desc: &BrushDescriptor, points: &[StrokePoint]) -> Option<StrokePoint> {
+    let base_w = f64::from(sanitize_base_width(desc.base_width_pt, 2.5));
+    let limit = (TAP_EXTENT_RATIO * base_w).max(TAP_TREMOR_PT.min(base_w));
+    let mut dot: Option<StrokePoint> = None;
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            continue;
+        }
+        lo = [lo[0].min(pt.x), lo[1].min(pt.y)];
+        hi = [hi[0].max(pt.x), hi[1].max(pt.y)];
+        let extent = det_hypot_f64(
+            f64::from(hi[0]) - f64::from(lo[0]),
+            f64::from(hi[1]) - f64::from(lo[1]),
+        );
+        if extent > limit {
+            return None;
+        }
+        let force = sanitize_unit(pt.force, 0.5);
+        let dot = dot.get_or_insert(sanitize_stroke_point(*pt, pt.x, pt.y));
+        dot.force = dot.force.max(force);
+    }
+    let mut dot = dot?;
+    dot.x = lo[0].midpoint(hi[0]);
+    dot.y = lo[1].midpoint(hi[1]);
+    dot.width = tap_width(desc, base_w, dot) as f32;
+    Some(dot)
+}
+
+/// Pen width at rest: pressure counts, but not the nib angle, which needs a direction.
+fn tap_width(desc: &BrushDescriptor, base_w: f64, dot: StrokePoint) -> f64 {
+    let (is_dynamic, _, min_mul, max_mul) = desc.resolved_width_params();
+    let varies = matches!(
+        desc.kind,
+        BrushKind::Fountain | BrushKind::Flow | BrushKind::ItalicCalligraphy
+    );
+    if !is_dynamic || !varies {
+        return base_w;
+    }
+    let opts = WidthOptions {
+        base_pen_width_pt: base_w,
+        source: desc.width_source,
+        min_width_ratio: f64::from(min_mul),
+        max_width_ratio: f64::from(max_mul),
+        ..WidthOptions::default()
+    };
+    let sensitivity = f64::from(sanitize_unit(desc.pressure_sensitivity, 0.8));
+    let min_w = (base_w * f64::from(min_mul)).max(0.1);
+    let max_w = (base_w * f64::from(max_mul)).max(min_w);
+    let mul = eval_dynamic_multiplier(desc.width_source, dot, 0.0, sensitivity, &opts);
+    (base_w * mul).clamp(min_w, max_w)
+}
+
 /// Evaluates live dynamic widths (`Fountain`, `Flow`, `ItalicCalligraphy`, `Ballpoint`,
 /// `Highlighter`, and dynamic stamp brushes) from raw/cleaned stroke samples and writes pre-baked
 /// finite [`StrokePoint`]s into caller-provided `out` with zero heap allocation.
 ///
 /// Drops non-finite `(x, y)` samples identically to the live [`render_ribbon_brush`] path and
-/// returns the exact number of valid finite points written (`Ok(written)`). For dynamic stamp
+/// returns the exact number of valid finite points written (`Ok(written)`): one for a tap,
+/// however many samples it has. For dynamic stamp
 /// brushes (`GraphitePencil`, `Watercolor`, `SoftBrush`), preserves valid positive `pt.width`
 /// values so persisted replay matches live strokes bit-for-bit. Returns
 /// [`BrushRenderError::BufferTooSmall`] if `out.len()` cannot fit all finite input points.
@@ -367,6 +442,15 @@ pub fn bake_ribbon_widths(
 ) -> Result<usize, BrushRenderError> {
     if points.is_empty() {
         return Ok(0);
+    }
+    let is_stamp = matches!(
+        desc.kind,
+        BrushKind::GraphitePencil | BrushKind::Watercolor | BrushKind::SoftBrush
+    );
+    if let Some(dot) = tap_dot(desc, points).filter(|_| !is_stamp) {
+        let slot = out.first_mut().ok_or(BrushRenderError::BufferTooSmall)?;
+        *slot = dot;
+        return Ok(1);
     }
 
     let mut written = 0_usize;
@@ -498,6 +582,10 @@ pub fn render_ribbon_brush<'a>(
             return pattern_brushes::render_pattern_brush(desc, points, scratch);
         }
         _ => {}
+    }
+
+    if let Some(dot) = tap_dot(desc, points) {
+        return render_ribbon_brush_baked(desc, &[dot], scratch);
     }
 
     scratch.clear();
@@ -1245,61 +1333,78 @@ fn set_uniform_width(points: &mut [StrokePoint], width_pt: f32) {
     }
 }
 
-fn validate_tessellator_input_bounds(
+/// Samples to spend on a stroke of `points`. Every point needs one, so longer segments save
+/// samples only down to that floor.
+const fn fine_sample_budget(points: usize) -> usize {
+    let doubled = points.saturating_mul(2);
+    if doubled > FINE_SAMPLE_BUDGET {
+        doubled
+    } else {
+        FINE_SAMPLE_BUDGET
+    }
+}
+
+/// Checks that one tessellator pass can hold `points`. Returns their length and the longest
+/// allowed segment.
+fn plan_tessellation(
     points: &[StrokePoint],
     tessellator: &RibbonTessellator,
-) -> Result<f64, BrushRenderError> {
-    if points.len() > MAX_TESSELLATOR_SPANS + 1 {
-        return Err(BrushRenderError::BufferTooSmall);
-    }
-    let max_seg_pt = tessellator.centerline_options().max_segment_pt.max(1e-3);
+) -> Result<(f64, f64), BrushRenderError> {
     let splits_turns = tessellator.outline_options().splits_turns;
-    let mut est_samples = 1_usize;
-    let mut est_sub_ribbons = 1_usize;
+    let mut sub_ribbons = 1_usize;
     let mut prev_tangent: Option<(f64, f64)> = None;
     let mut total_len = 0.0_f64;
-
     for pair in points.windows(2) {
-        let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
-            continue;
-        };
-        let dx = f64::from(b.x) - f64::from(a.x);
-        let dy = f64::from(b.y) - f64::from(a.y);
-        let len = det_hypot_f64(dx, dy);
-        if !len.is_finite() {
-            return Err(BrushRenderError::BufferTooSmall);
-        }
+        let (dx, dy, len) = segment_vector(pair);
         total_len += len;
         if !total_len.is_finite() {
             return Err(BrushRenderError::BufferTooSmall);
         }
-
         if splits_turns && len > 1e-9 {
-            let cur_t = (dx / len, dy / len);
-            if let Some(prev_t) = prev_tangent {
-                let dot = prev_t.0.mul_add(cur_t.0, prev_t.1 * cur_t.1);
-                if dot < 0.75 {
-                    est_sub_ribbons = est_sub_ribbons.saturating_add(1);
-                    if est_sub_ribbons > MAX_TESSELLATOR_SUB_RIBBONS {
-                        return Err(BrushRenderError::BufferTooSmall);
-                    }
+            let cur = (dx / len, dy / len);
+            if let Some(prev) = prev_tangent {
+                if prev.0.mul_add(cur.0, prev.1 * cur.1) < 0.75 {
+                    sub_ribbons += 1;
                 }
             }
-            prev_tangent = Some(cur_t);
-        }
-
-        let steps_f = (len / max_seg_pt).ceil();
-        if !steps_f.is_finite() || steps_f > (MAX_TESSELLATOR_SAMPLES as f64) {
-            return Err(BrushRenderError::BufferTooSmall);
-        }
-        // Account for binary recursive bisection (`next_power_of_two`) inside `ink-math`.
-        let steps_pow2 = (steps_f as usize).max(1).next_power_of_two();
-        est_samples = est_samples.saturating_add(steps_pow2);
-        if est_samples > MAX_TESSELLATOR_SAMPLES {
-            return Err(BrushRenderError::BufferTooSmall);
+            prev_tangent = Some(cur);
         }
     }
-    Ok(total_len)
+
+    let capacity = tessellator.sample_capacity();
+    if points.len() > capacity || sub_ribbons > MAX_TESSELLATOR_SUB_RIBBONS {
+        return Err(BrushRenderError::BufferTooSmall);
+    }
+    // The budget is at least one sample per point, so segments long enough always meet it.
+    let budget = fine_sample_budget(points.len()).min(capacity);
+    let mut max_segment = tessellator.centerline_options().max_segment_pt.max(1e-3);
+    let mut samples = estimate_samples(points, max_segment);
+    while samples > budget {
+        max_segment *= 2.0;
+        samples = estimate_samples(points, max_segment);
+    }
+    Ok((total_len, max_segment))
+}
+
+/// Offset and length between the two points of a `windows(2)` pair.
+#[inline]
+fn segment_vector(pair: &[StrokePoint]) -> (f64, f64, f64) {
+    let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let dx = f64::from(b.x) - f64::from(a.x);
+    let dy = f64::from(b.y) - f64::from(a.y);
+    (dx, dy, det_hypot_f64(dx, dy))
+}
+
+/// Centerline samples for `points`: `ink-math` halves each span until it fits `max_segment`.
+fn estimate_samples(points: &[StrokePoint], max_segment: f64) -> usize {
+    points.windows(2).fold(1_usize, |sum, pair| {
+        let steps = (segment_vector(pair).2 / max_segment).ceil();
+        // Any count beyond the capacity means the same, so keep the power of two in range.
+        let steps = steps.clamp(1.0, (4 * MAX_TESSELLATOR_SAMPLES) as f64) as usize;
+        sum.saturating_add(steps.next_power_of_two())
+    })
 }
 
 fn verify_emitted_reaches_tail(
@@ -1371,7 +1476,7 @@ fn tessellate_slice_append(
     max_vertices: usize,
     max_indices: usize,
 ) -> Result<(), BrushRenderError> {
-    let total_len = validate_tessellator_input_bounds(points, tessellator)?;
+    let (total_len, max_segment_pt) = plan_tessellation(points, tessellator)?;
 
     let avail_v = max_vertices
         .min(dst_verts.capacity())
@@ -1389,9 +1494,30 @@ fn tessellate_slice_append(
         return Err(BrushRenderError::BufferTooSmall);
     };
 
-    let counts = tessellator
-        .tessellate_framed_into(points, rgba_packed, vertex_flags, v_slice, f_slice, i_slice)
-        .map_err(|_| BrushRenderError::BufferTooSmall)?;
+    let (cl_opts, out_opts) = (
+        *tessellator.centerline_options(),
+        *tessellator.outline_options(),
+    );
+    let mut drawn = None;
+    for (longer, coarser) in TESSELLATION_TRIES {
+        tessellator.reconfigure(
+            CentreLineOptions {
+                max_segment_pt: max_segment_pt * longer,
+                flatness_tol_pt: cl_opts.flatness_tol_pt * coarser,
+                ..cl_opts
+            },
+            out_opts,
+        );
+        // A failed try leaves its mesh in the scratch slices, where the next one overwrites it.
+        drawn = tessellator
+            .tessellate_framed_into(points, rgba_packed, vertex_flags, v_slice, f_slice, i_slice)
+            .ok();
+        if drawn.is_some() {
+            break;
+        }
+    }
+    tessellator.reconfigure(cl_opts, out_opts);
+    let counts = drawn.ok_or(BrushRenderError::BufferTooSmall)?;
 
     let Some(src_verts) = sub_vertices.get(..counts.vertex_count) else {
         return Err(BrushRenderError::BufferTooSmall);
@@ -2370,41 +2496,45 @@ mod tests {
             Err(BrushRenderError::BufferTooSmall)
         );
 
-        // Regression for BLOCKER 01: > 1025 points must return BufferTooSmall, never silently truncate.
-        let huge_pts: Vec<StrokePoint> = (0..2000)
+        // Beyond the capacity of a full-size scratch a stroke is refused, never cut off.
+        let mut big_scratch = RibbonBrushScratch::new();
+        let too_many_points: Vec<StrokePoint> = (0..20_000)
             .map(|i| make_point(i as f32 * 0.5, 0.0, 0.5, 0.0))
             .collect();
-        let mut big_scratch = RibbonBrushScratch::new();
-        assert_eq!(
-            render_ribbon_brush(&desc, &huge_pts, &mut big_scratch).err(),
-            Some(BrushRenderError::BufferTooSmall)
-        );
+        let mut tech = BrushDescriptor::preset(BrushKind::TechnicalUnderline);
+        tech.horizontal_lock = false;
+        let too_many_turns: Vec<StrokePoint> = (0..3_000)
+            .map(|i| make_point(i as f32 * 0.5, if i % 2 == 0 { 0.0 } else { 2.0 }, 0.5, 0.0))
+            .collect();
+        for (desc, points) in [(&desc, &too_many_points), (&tech, &too_many_turns)] {
+            assert_eq!(
+                render_ribbon_brush(desc, points, &mut big_scratch).err(),
+                Some(BrushRenderError::BufferTooSmall)
+            );
+        }
+    }
 
-        // Regression for BLOCKER 2: backtracking long stroke must not be fooled by start vertices.
-        let backtrack = vec![
+    #[test]
+    fn strokes_longer_than_the_fine_sample_budget_reach_their_end() {
+        let desc = BrushDescriptor::preset(BrushKind::Fountain);
+        let mut scratch = RibbonBrushScratch::new();
+        let there_and_back = vec![
             make_point(0.0, 0.0, 0.5, 0.0),
             make_point(2500.0, 0.0, 0.5, 0.0),
             make_point(0.0, 0.0, 0.5, 0.0),
         ];
-        assert_eq!(
-            render_ribbon_brush(&desc, &backtrack, &mut big_scratch).err(),
-            Some(BrushRenderError::BufferTooSmall)
-        );
-
-        // Regression for B01: 514-point sharp zigzag exceeds 512 sub-ribbon cap -> BufferTooSmall.
-        let sharp_514: Vec<StrokePoint> = (0..514)
-            .map(|i| {
-                let x = i as f32 * 0.5;
-                let y = if i % 2 == 0 { 0.0 } else { 2.0 };
-                make_point(x, y, 0.5, 0.0)
-            })
+        let many_points: Vec<StrokePoint> = (0..6_000)
+            .map(|i| make_point(i as f32 * 3.0, 0.0, 0.5, 0.0))
             .collect();
-        let mut tech = BrushDescriptor::preset(BrushKind::TechnicalUnderline);
-        tech.horizontal_lock = false;
-        assert_eq!(
-            render_ribbon_brush(&tech, &sharp_514, &mut big_scratch).err(),
-            Some(BrushRenderError::BufferTooSmall)
-        );
+        for (points, length) in [(there_and_back, 5_000.0_f32), (many_points, 17_997.0)] {
+            render_ribbon_brush(&desc, &points, &mut scratch).expect("long strokes must draw");
+            let reach = scratch
+                .vertices
+                .iter()
+                .map(|v| v.arc_length)
+                .fold(0.0, f32::max);
+            assert!((reach - length).abs() < 1.0, "{reach} of {length}");
+        }
     }
 
     #[test]

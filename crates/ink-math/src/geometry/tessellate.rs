@@ -392,6 +392,29 @@ impl RibbonTessellator {
         }
     }
 
+    /// [`Self::new`] with room for `max_samples` centerline samples and `max_corners` sharp turns.
+    ///
+    /// A path that needs more is cut off at the capacity, so callers have to check it first.
+    #[must_use]
+    pub fn with_capacities(
+        cl_opts: CentreLineOptions,
+        out_opts: OutlineOptions,
+        max_samples: usize,
+        max_corners: usize,
+    ) -> Self {
+        Self {
+            cl_opts,
+            out_opts,
+            spans: Vec::with_capacity(max_samples),
+            samples: Vec::with_capacity(max_samples),
+            // Both sides of a corner store its sample.
+            outline_ws: OutlineWorkspace::with_capacities(
+                max_samples.saturating_add(max_corners),
+                max_corners,
+            ),
+        }
+    }
+
     /// Clears all internal working buffers while preserving allocated capacity.
     pub fn reset(&mut self) {
         self.spans.clear();
@@ -416,6 +439,12 @@ impl RibbonTessellator {
     #[must_use]
     pub const fn outline_options(&self) -> &OutlineOptions {
         &self.out_opts
+    }
+
+    /// Centerline samples, and therefore points, that one pass can hold.
+    #[must_use]
+    pub fn sample_capacity(&self) -> usize {
+        self.samples.capacity().min(self.spans.capacity())
     }
 
     /// Builds closed counter-clockwise (CCW) outer polygon rings for `points`.
@@ -542,7 +571,8 @@ impl RibbonTessellator {
     /// [`Self::tessellate_ribbon_into`] that also writes the [`RibbonVertexFrame`] of every vertex
     /// to the same index of `out_frames`.
     ///
-    /// Returns [`InkError::BufferTooSmall`] without panicking if any slice cannot hold the mesh.
+    /// Returns [`InkError::BufferTooSmall`] without panicking if any slice cannot hold the mesh, or
+    /// if the path needs more than [`Self::sample_capacity`] samples.
     pub fn tessellate_framed_into(
         &mut self,
         points: &[StrokePoint],
@@ -557,7 +587,11 @@ impl RibbonTessellator {
             mesh: SliceSink::new(out_vertices, out_indices),
             frames: out_frames,
         };
-        self.tessellate_into_sink(points, style, &mut sink, None)
+        self.sample(points);
+        if self.is_cut_off(points) {
+            return Err(InkError::BufferTooSmall);
+        }
+        self.emit_sampled(points, style, &mut sink, None)
     }
 
     /// Zero-copy, zero-heap-allocation tessellation directly into caller-provided full 56-byte
@@ -584,15 +618,13 @@ impl RibbonTessellator {
         sink: &mut S,
         trace: Option<&mut OutlineDebugTrace>,
     ) -> Result<StrokeMeshCounts, InkError> {
+        self.sample(points);
+        self.emit_sampled(points, style, sink, trace)
+    }
+
+    /// Resamples `points` into `self.samples`, as far as they fit.
+    fn sample(&mut self, points: &[StrokePoint]) {
         self.reset();
-
-        if points.is_empty() {
-            if let Some(t) = trace {
-                t.clear();
-            }
-            return Ok(sink.counts());
-        }
-
         let max_spans = self.spans.capacity();
         let max_samples = self.samples.capacity();
         sample_centerline_bounded(
@@ -603,6 +635,31 @@ impl RibbonTessellator {
             max_spans,
             max_samples,
         );
+    }
+
+    /// Whether [`Self::sample`] ran out of room before the last point.
+    fn is_cut_off(&self, points: &[StrokePoint]) -> bool {
+        let (Some(sample), Some(end)) = (self.samples.last(), points.last()) else {
+            return false;
+        };
+        self.samples.len() >= self.samples.capacity()
+            && sample.pos.distance_to(Vec2::from_f32(end.x, end.y)) > TAP_DOT_LENGTH_EPS
+    }
+
+    /// Meshes the centerline left by [`Self::sample`].
+    fn emit_sampled<V: RibbonVertexOps, S: MeshSink<V>>(
+        &mut self,
+        points: &[StrokePoint],
+        style: VertexStyle,
+        sink: &mut S,
+        trace: Option<&mut OutlineDebugTrace>,
+    ) -> Result<StrokeMeshCounts, InkError> {
+        if points.is_empty() {
+            if let Some(t) = trace {
+                t.clear();
+            }
+            return Ok(sink.counts());
+        }
 
         if let Some((center, radius)) = self.detect_tap_dot(points) {
             if let Some(t) = trace {
