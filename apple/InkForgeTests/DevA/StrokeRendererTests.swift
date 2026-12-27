@@ -246,7 +246,7 @@ final class StrokeRendererTests: XCTestCase {
         let target = SnapshotTarget(renderer: bench.renderer)
         let page = InkPage(try samplePage(bench, text: [0.1, 0.1, 0.12, 1]))
         let scale: CGFloat = 2.3
-        for background in [SnapshotBackground.transparent, .paper([1, 0.98, 0.94], isDark: false)] {
+        for background in [SnapshotBackground.transparent, .paper([1, 0.98, 0.94])] {
             let whole = try target.page(
                 size: samplePageSize, scale: scale, ink: page, background: background
             )
@@ -284,42 +284,42 @@ final class StrokeRendererTests: XCTestCase {
         XCTAssertLessThan(different, oneGo.bytes.count / 500)
     }
 
-    func testHighlighterOnLightDarkAndNoPaper() throws {
+    func testWritingKeepsItsColourOnAHighlight() throws {
         let bench = try makeBench()
         let target = SnapshotTarget(renderer: bench.renderer)
-        let size = CGSize(width: 60, height: 40)
+        let size = CGSize(width: 70, height: 40)
         let marker: SIMD4<Float> = [0.4, 0.36, 0, 0.4]
+        let black: SIMD4<Float> = [0, 0, 0, 1]
+        let blue: SIMD4<Float> = [0.2, 0.4, 0.8, 1]
         let page = InkPage([
-            // Listed first, but the highlighter plane lies above all ink.
-            try bench.line([0, 20], [60, 20], width: 20, marker, role: .highlighter),
-            try bench.line([20, 0], [20, 40], width: 10, [0, 0, 0, 1])
+            try bench.line([20, 0], [20, 40], width: 10, black),
+            try bench.line([50, 0], [50, 40], width: 10, blue),
+            // Drawn last, but the highlighter plane lies below all ink.
+            try bench.line([0, 20], [70, 20], width: 20, marker, role: .highlighter)
         ])
-        func snapshot(_ background: SnapshotBackground) throws -> Picture {
-            try Picture(target.page(size: size, scale: 1, ink: page, background: background).image)
-        }
-
-        let light = try snapshot(.paper([1, 1, 1], isDark: false))
-        assertClose(light.rgba(40, 20), [1, 0.96, 0.6, 1], "multiplied with white")
-        assertClose(light.rgba(20, 20), [0, 0, 0, 1], "text stays black")
-        assertClose(light.rgba(40, 5), [1, 1, 1, 1], "paper")
-
-        let paper: SIMD4<Float> = [0.1, 0.1, 0.12, 1]
-        let dark = try snapshot(.paper([0.1, 0.1, 0.12], isDark: true))
-        assertClose(dark.rgba(40, 20), blend(.screen, base: paper, stroke: marker), "screened")
-        assertClose(dark.rgba(20, 20), [0.4, 0.36, 0, 1], "screened text")
-
-        let clear = try snapshot(.transparent)
-        XCTAssertEqual(clear.rgba(40, 5), .zero)
-        for (x, y) in [(40, 20), (20, 20), (20, 5)] {
-            let ink = clear.rgba(x, y)
-            assertClose(ink + (1 - ink.w), light.rgba(x, y), "laid on white at \(x), \(y)")
+        let backgrounds: [(String, SnapshotBackground, SIMD4<Float>)] = [
+            ("light", .paper([1, 1, 1]), [1, 1, 1, 1]),
+            ("dark", .paper([0.1, 0.1, 0.12]), [0.1, 0.1, 0.12, 1]),
+            ("transparent", .transparent, .zero)
+        ]
+        for (name, background, paper) in backgrounds {
+            let picture = try Picture(
+                target.page(size: size, scale: 1, ink: page, background: background).image
+            )
+            for y in [5, 20] {
+                assertClose(picture.rgba(20, y), black, "\(name), black at y \(y)")
+                assertClose(picture.rgba(50, y), blue, "\(name), blue at y \(y)")
+            }
+            let marked = blend(.sourceOver, base: paper, stroke: marker)
+            assertClose(picture.rgba(35, 20), marked, "\(name), highlight")
+            assertClose(picture.rgba(35, 5), paper, "\(name), paper")
         }
     }
 
     func testSnapshotScaleIsClampedAndReported() throws {
         let bench = try makeBench()
         let empty = InkPage([])
-        let paper = SnapshotBackground.paper([1, 1, 1], isDark: false)
+        let paper = SnapshotBackground.paper([1, 1, 1])
         let budget = FixedBudget(maxSingleBitmapBytes: 1 << 20)
         let tight = SnapshotTarget(renderer: bench.renderer, budget: budget)
         let size = CGSize(width: 600, height: 800)
@@ -379,12 +379,12 @@ final class StrokeRendererTests: XCTestCase {
         let light = try target.page(
             size: samplePageSize, scale: 2,
             ink: InkPage(try samplePage(bench, text: [0.1, 0.1, 0.12, 1])),
-            background: .paper([1, 0.99, 0.96], isDark: false)
+            background: .paper([1, 0.99, 0.96])
         ).image
         let dark = try target.page(
             size: samplePageSize, scale: 2,
             ink: InkPage(try samplePage(bench, text: [0.92, 0.92, 0.9, 1])),
-            background: .paper([0.11, 0.11, 0.13], isDark: true)
+            background: .paper([0.11, 0.11, 0.13])
         ).image
 
         let context = try XCTUnwrap(CGContext(

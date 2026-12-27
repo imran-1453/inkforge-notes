@@ -5,21 +5,14 @@ import Metal
 /// What lies behind the ink of a snapshot.
 public enum SnapshotBackground: Sendable, Equatable {
     case transparent
-    /// Opaque paper in display-encoded sRGB, `0...1`. The highlighter darkens light paper and
-    /// brightens dark paper.
-    case paper(SIMD3<Double>, isDark: Bool)
+    /// Opaque paper in display-encoded sRGB, `0...1`.
+    case paper(SIMD3<Double>)
 
     fileprivate var clearColor: MTLClearColor {
         switch self {
         case .transparent: MTLClearColorMake(0, 0, 0, 0)
-        case .paper(let color, _): MTLClearColorMake(color.x, color.y, color.z, 1)
+        case .paper(let color): MTLClearColorMake(color.x, color.y, color.z, 1)
         }
-    }
-
-    /// Multiplying is also right without paper: laid on white later, the picture looks as if it
-    /// had been drawn there, and highlighted text stays dark.
-    fileprivate var highlighterMode: InkCompositeMode {
-        if case .paper(_, isDark: true) = self { .screen } else { .multiply }
     }
 }
 
@@ -52,6 +45,10 @@ public struct StripLayout: Sendable, Equatable {
 
 /// Renders pages without a screen, for thumbnails and export: both ink planes over plain paper or
 /// nothing.
+///
+/// From bottom to top: paper, highlighter plane, ink plane, all blended `sourceOver`, so writing
+/// keeps its colour on a highlight. `PageCanvasView` and `VectorTemporaryLayer` use the same order;
+/// change it in all three or an export will not look like the screen.
 ///
 /// Whole pages are drawn strip by strip too. Joined strips therefore equal the whole page exactly,
 /// and the GPU never holds more than a few strips. Every call waits for the GPU: never use it on
@@ -155,16 +152,12 @@ public final class SnapshotTarget: Sendable {
         )
         // Soft edges reach up to a pixel beyond the bounds of a stroke.
         let visible = region.pageRect.insetBy(dx: -1 / layout.scale, dy: -1 / layout.scale)
-        let inkStrokes = ink.strokes(in: visible, plane: .ink)
-        let highlights = ink.strokes(in: visible, plane: .highlighter)
+        let strokes = ink.strokes(in: visible, plane: .highlighter)
+            + ink.strokes(in: visible, plane: .ink)
         try renderer.runAndWait { commandBuffer in
             try renderer.encode(
-                inkStrokes, in: region, into: target, clearedTo: background.clearColor,
+                strokes, in: region, into: target, clearedTo: background.clearColor,
                 highlighterMode: .sourceOver, commandBuffer: commandBuffer
-            )
-            try renderer.encodePlane(
-                highlights, in: region, onto: target, mode: background.highlighterMode,
-                commandBuffer: commandBuffer
             )
         }
     }

@@ -206,9 +206,9 @@ public final class VectorTemporaryLayer: CALayer {
         isCurrent: () -> Bool
     ) -> Outcome {
         guard isCurrent() else { return .failed }
-        let rect = region.pageRect
-        // A single bitmap cannot multiply with the ink below it. With the highlighter first, black
-        // ink stays black under it, as it does on the page.
+        // One pixel more for soft edges that reach past a stroke's bounds.
+        let rect = region.pageRect.insetBy(dx: -1 / region.scale, dy: -1 / region.scale)
+        // Highlighter first, as on the page, so writing keeps its colour.
         let strokes = source.strokes(in: rect, plane: .highlighter)
             + source.strokes(in: rect, plane: .ink)
         guard !strokes.isEmpty else { return .noInk }

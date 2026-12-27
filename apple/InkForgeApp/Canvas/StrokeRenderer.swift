@@ -70,7 +70,7 @@ public final class StrokeRenderer: StrokeRendering {
     // MARK: - Shared with SnapshotTarget
 
     /// Same as the public `encode`, but replaces the old contents of `target` with `clearColor`
-    /// unless that is `nil`. `target` may be larger than `region`; only its top left part is used.
+    /// unless that is `nil`.
     func encode(
         _ strokes: [StrokeGeometry],
         in region: RenderRegion,
@@ -132,32 +132,6 @@ public final class StrokeRenderer: StrokeRendering {
         if pendingClear != nil {
             _ = try targetPass()
         }
-    }
-
-    /// Flattens `strokes` on a transparent plane first and then blends that plane with `target`,
-    /// as Core Animation does with the highlighter layer above the page.
-    func encodePlane(
-        _ strokes: [StrokeGeometry],
-        in region: RenderRegion,
-        onto target: any MTLTexture,
-        mode: InkCompositeMode,
-        commandBuffer: any MTLCommandBuffer
-    ) throws {
-        guard !strokes.isEmpty else { return }
-        let blend = try compositePipelines(for: mode)
-        let plane = try borrowScratch(
-            width: region.pixelWidth, height: region.pixelHeight, until: commandBuffer
-        )
-        try encode(
-            strokes, in: region, into: plane, clearedTo: MTLClearColorMake(0, 0, 0, 0),
-            highlighterMode: .sourceOver, commandBuffer: commandBuffer
-        )
-        let encoder = try makeEncoder(
-            on: target, width: region.pixelWidth, height: region.pixelHeight, clearColor: nil,
-            commandBuffer: commandBuffer
-        )
-        composite(plane, onto: region.fullRect, of: region, with: blend, on: encoder)
-        encoder.endEncoding()
     }
 
     func makeReadableTarget(width: Int, height: Int) throws -> any MTLTexture {
