@@ -1,0 +1,144 @@
+//! Procedural paper and reversible template changes for an in-memory note.
+mod generator;
+mod paper_size;
+mod presets;
+mod schema;
+
+pub use generator::{blend_paper_warmth_rgba, generate_template_primitives};
+use ink_doc::{BaseNoteMeta, PageRecord};
+pub use paper_size::PaperSize;
+pub use presets::presets;
+pub use schema::{
+    Orientation, PaperTemplateSpec, TemplateApplyScope, TemplateStyle, VectorPrimitive,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub struct TemplateEngine;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    #[error("invalid paper template")]
+    InvalidSpec,
+    #[error("missing, duplicate or unrelated page")]
+    InvalidPage,
+}
+
+/// One undo entry. Only the affected template fields are captured.
+#[derive(Debug)]
+pub struct TemplateChange {
+    document_id: String,
+    default: Option<Value>,
+    overrides: BTreeMap<String, Option<Value>>,
+}
+
+fn page_indices(pages: &[PageRecord]) -> Result<BTreeMap<&str, usize>, TemplateError> {
+    let indices: BTreeMap<_, _> = pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id.as_str(), i))
+        .collect();
+    if indices.len() != pages.len() {
+        return Err(TemplateError::InvalidPage);
+    }
+    Ok(indices)
+}
+
+impl TemplateEngine {
+    /// Supply the active page or, for all-page changes, every page in the note.
+    pub fn apply(
+        base: &mut BaseNoteMeta,
+        pages: &mut [PageRecord],
+        active: &str,
+        scope: TemplateApplyScope,
+        spec: &PaperTemplateSpec,
+    ) -> Result<TemplateChange, TemplateError> {
+        let [left, top, right, bottom] = spec.margins_pt;
+        let (w, h) = spec.paper_size.dimensions_pt(spec.orientation);
+        if spec.schema_version != 1
+            || spec.id.trim().is_empty()
+            || !spec.spacing_pt.is_finite()
+            || spec.spacing_pt <= 0.
+            || !spec.line_width_pt.is_finite()
+            || spec.line_width_pt <= 0.
+            || spec.margins_pt.iter().any(|v| !v.is_finite() || *v < 0.)
+            || left + right >= w
+            || top + bottom >= h
+            || matches!(spec.paper_size, PaperSize::Custom { width_pt, height_pt } if !width_pt.is_finite() || !height_pt.is_finite())
+        {
+            return Err(TemplateError::InvalidSpec);
+        }
+        let value = serde_json::to_value(spec).map_err(|_| TemplateError::InvalidSpec)?;
+        let indices = page_indices(pages)?;
+        let &index = indices.get(active).ok_or(TemplateError::InvalidPage)?;
+        let mut change = TemplateChange {
+            document_id: base.document_id.clone(),
+            default: None,
+            overrides: BTreeMap::new(),
+        };
+        match scope {
+            TemplateApplyScope::CurrentPage => {
+                if !base.page_order.iter().any(|id| id == active) {
+                    return Err(TemplateError::InvalidPage);
+                }
+                change.overrides.insert(
+                    active.to_owned(),
+                    pages[index].template_override.replace(value),
+                );
+            }
+            TemplateApplyScope::AllPages => {
+                if indices.len() != base.page_order.len()
+                    || !base
+                        .page_order
+                        .iter()
+                        .all(|id| indices.contains_key(id.as_str()))
+                    || base
+                        .page_order
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != indices.len()
+                {
+                    return Err(TemplateError::InvalidPage);
+                }
+                change.default = Some(std::mem::replace(&mut base.default_template, value));
+                for page in pages {
+                    change
+                        .overrides
+                        .insert(page.id.clone(), page.template_override.take());
+                }
+            }
+        }
+        Ok(change)
+    }
+}
+
+impl TemplateChange {
+    /// Resolve page IDs before writing so a missing page cannot cause a partial undo.
+    pub fn undo(
+        self,
+        base: &mut BaseNoteMeta,
+        pages: &mut [PageRecord],
+    ) -> Result<(), TemplateError> {
+        let indices = page_indices(pages)?;
+        if self.document_id != base.document_id
+            || !self
+                .overrides
+                .keys()
+                .all(|id| indices.contains_key(id.as_str()))
+        {
+            return Err(TemplateError::InvalidPage);
+        }
+        if let Some(value) = self.default {
+            base.default_template = value;
+        }
+        let mut overrides = self.overrides;
+        for page in pages {
+            if let Some(value) = overrides.remove(&page.id) {
+                page.template_override = value;
+            }
+        }
+        Ok(())
+    }
+}
