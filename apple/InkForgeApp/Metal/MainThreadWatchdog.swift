@@ -53,26 +53,29 @@ public final class MetricKitCollector: NSObject, MXMetricManagerSubscriber, @unc
 
     public func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
+        let count = payloads.count
         var peakBytes: UInt64 = 0
         for payload in payloads {
             if let bytes = payload.memoryMetrics?.peakMemoryUsage.converted(to: .bytes).value,
                bytes.isFinite, bytes > 0 { peakBytes = max(peakBytes, UInt64(bytes)) }
         }
+        let peak = peakBytes
         stateLock.withLock {
-            $0.metricPayloadCount += payloads.count
-            if peakBytes > 0 { $0.lastPeakMemoryBytes = peakBytes }
+            $0.metricPayloadCount += count
+            if peak > 0 { $0.lastPeakMemoryBytes = peak }
         }
-        Self.logger.info("MetricKit metrics: count=\(payloads.count) peakBytes=\(peakBytes)")
+        Self.logger.info("MetricKit metrics: count=\(count) peakBytes=\(peak)")
     }
 
     public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
+        let count = payloads.count
         let hangs = payloads.reduce(0) { $0 + ($1.hangDiagnostics?.count ?? 0) }
         stateLock.withLock {
-            $0.diagnosticPayloadCount += payloads.count
+            $0.diagnosticPayloadCount += count
             $0.hangDiagnosticCount += hangs
         }
-        Self.logger.warning("MetricKit diagnostics: count=\(payloads.count) hangs=\(hangs)")
+        Self.logger.warning("MetricKit diagnostics: count=\(count) hangs=\(hangs)")
     }
 }
 #endif

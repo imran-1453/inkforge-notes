@@ -26,7 +26,7 @@ public enum MainThreadTripwire {
 
     private static let logger = Logger(subsystem: "com.inkforge.notes", category: "tripwire")
     private static let reentrancyKey = "com.inkforge.tripwire.reentrancyDepth"
-    private static var setNeedsLayoutSelector: Selector { Selector(("setNeedsLayout")) }
+    private static var setNeedsLayoutSelector: Selector { #selector(CALayer.setNeedsLayout) }
     private static let maxStoredViolations = 64
 
     private struct State: Sendable {

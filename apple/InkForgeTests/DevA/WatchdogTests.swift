@@ -114,7 +114,7 @@ final class WatchdogTests: XCTestCase {
         let viewBox = UncheckedBox(value: view)
         let layerBox = UncheckedBox(value: CALayer())
         bgQueue.async {
-            _ = viewBox.value.perform(Selector(("setNeedsLayout")))
+            _ = viewBox.value.perform(#selector(CALayer.setNeedsLayout))
             layerBox.value.setNeedsLayout()
             bgDone.signal()
         }
