@@ -238,22 +238,43 @@ impl LnotePackager {
         let updated_dirty_pages = prepared_pages.records;
         let serialized_dirty_pages = prepared_pages.serialized;
 
-        let updated_base = build_updated_basenote(
-            package_dir,
-            base,
-            existing_base.as_ref(),
-            &updated_dirty_pages,
-            new_gen,
-        );
+        let mut updated_base =
+            build_updated_basenote(base, existing_base.as_ref(), &updated_dirty_pages, new_gen);
         updated_base.validate()?;
 
-        let required_min_reader = compute_required_min_reader(
+        let recovery =
+            |base: &BaseNoteMeta, reason: String, floor| -> Result<LnoteManifest, DocError> {
+                let snapshot = crate::recovery::write_package_snapshot(
+                    package_dir,
+                    recovery_dir,
+                    base,
+                    &updated_dirty_pages,
+                    new_chunks,
+                    floor,
+                )?;
+                Err(DocError::PostSaveVerificationFailed {
+                    recovery_path: snapshot.display().to_string(),
+                    reason,
+                })
+            };
+        let (required_min_reader, total) = match validate_save(
             package_dir,
             existing_min_reader,
             &updated_base,
             &updated_dirty_pages,
             new_chunks,
-        )?;
+        ) {
+            Ok(result) => result,
+            Err(err @ DocError::MissingChunk(_)) => {
+                return recovery(
+                    &updated_base,
+                    err.to_string(),
+                    existing_min_reader.unwrap_or(MIN_WRITER_READER_VERSION),
+                );
+            }
+            Err(err) => return Err(err),
+        };
+        updated_base.stroke_count_before_saving = total;
 
         let basenote_bytes = serde_json::to_vec(&updated_base)
             .map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
@@ -277,25 +298,13 @@ impl LnotePackager {
             },
         )?;
 
-        // Step 6: Clean up superseded generation files no longer referenced by active metadata.
-        cleanup_old_generations(package_dir, &updated_base, new_gen)?;
-
-        // Step 7: Post-save read-back verification; on failure write spare recovery snapshot.
+        // Retain the previous generation until every active page has reopened.
         if let Err(reason) =
             read_back_verify(package_dir, &manifest, &updated_base, &updated_dirty_pages)
         {
-            let snapshot_path = crate::recovery::write_recovery_snapshot_with_min_reader(
-                recovery_dir,
-                &updated_base,
-                &updated_dirty_pages,
-                new_chunks,
-                manifest.min_reader,
-            )?;
-            return Err(DocError::PostSaveVerificationFailed {
-                recovery_path: snapshot_path.display().to_string(),
-                reason,
-            });
+            return recovery(&updated_base, reason, manifest.min_reader);
         }
+        cleanup_old_generations(package_dir, &updated_base, new_gen)?;
 
         Ok(manifest)
     }
@@ -319,6 +328,7 @@ impl LnotePackager {
             .ok_or_else(|| DocError::Io(io::Error::other("generation counter overflow")))?;
 
         let mut updated_base = base.clone();
+        updated_base.stroke_count_before_saving = existing_base.stroke_count_before_saving;
         // On-disk `existing_base.page_generations` is authoritative for clean pages so a stale
         // in-memory `BaseNoteMeta` snapshot cannot regress live page pointers.
         let mut merged_gens: BTreeMap<PageId, u64> = BTreeMap::new();
@@ -483,6 +493,8 @@ fn write_generation_and_swap_manifest(
     // Step 2: Immutable content-addressed chunks first.
     for (expected_hash, raw_payload) in new_chunks {
         chunk_store::put_chunk_checked(package_dir, expected_hash, raw_payload)?;
+        // The validated raw bytes must actually be readable at their content address.
+        chunk_store::read_chunk(package_dir, expected_hash)?;
     }
     if options.crash_at == Some(SaveCrashPoint::AfterChunks) {
         return Err(DocError::Io(io::Error::other(
@@ -512,6 +524,14 @@ fn write_generation_and_swap_manifest(
         )));
     }
 
+    for (page, _) in serialized_dirty_pages {
+        if read_page_raw(package_dir, &page.id, Some(options.new_gen))? != *page {
+            return Err(DocError::MalformedPage(
+                page.id.clone(),
+                "staged page differs".into(),
+            ));
+        }
+    }
     // Step 5: Single atomic commit point (`manifest.lnm` swap).
     let manifest = build_manifest(
         package_dir,
@@ -612,116 +632,194 @@ fn load_existing_state(
             };
             Ok((old_gen, existing_base, existing_min_reader))
         }
-        Err(DocError::MissingManifest) => Ok((0, None, None)),
+        Err(DocError::MissingManifest) => recover_generations(package_dir),
         Err(err) => Err(err),
     }
 }
 
-fn compute_required_min_reader(
-    package_dir: &Path,
-    existing_min_reader: Option<u32>,
-    updated_base: &BaseNoteMeta,
-    dirty_pages: &[PageRecord],
-    new_chunks: &[(Sha256Hex, Vec<u8>)],
-) -> Result<u32, DocError> {
-    let mut required =
-        MIN_WRITER_READER_VERSION.max(existing_min_reader.unwrap_or(MIN_WRITER_READER_VERSION));
-
-    let mut new_chunks_by_hash: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
-    for (hash, raw_payload) in new_chunks {
-        required = required.max(required_min_reader_for_raw_chunk(raw_payload));
-        new_chunks_by_hash
-            .entry(hash.as_str())
-            .or_default()
-            .push(raw_payload.as_slice());
+// Without a commit marker, never guess between competing generations or overwrite
+// an existing file. Resolve legacy pages too (their generation is absent).
+fn recover_generations(root: &Path) -> Result<(u64, Option<BaseNoteMeta>, Option<u32>), DocError> {
+    if !root.try_exists()? {
+        return Ok((0, None, None));
     }
-
-    // Always validate every dirty page's referenced `layer.stroke_chunk` (both from `new_chunks`
-    // and on disk) even when `required` is already >= 3 so corrupt/non-INKB stroke chunks are
-    // never silently accepted or written.
-    for page in dirty_pages {
-        inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
-    }
-
-    // When `manifest.lnm` is missing, scan all non-dirty pages in `updated_base.page_order`
-    // so an existing clean page referencing an `INKB` v2 chunk keeps `minReader` at 3.
-    if existing_min_reader.is_none() {
-        let dirty_ids: BTreeSet<&str> = dirty_pages.iter().map(|p| p.id.as_str()).collect();
-        let mut recoverable_pages: Option<BTreeMap<PageId, PageRecord>> = None;
-
-        for page_id in &updated_base.page_order {
-            if dirty_ids.contains(page_id.as_str()) {
-                continue;
-            }
-            let generation = updated_base.page_generations.get(page_id).copied();
-            let clean_page = match read_page_raw(package_dir, page_id, generation) {
-                Ok(page) => Some(page),
-                Err(DocError::MissingPage(_)) => {
-                    if recoverable_pages.is_none() {
-                        let scanned = crate::recovery::scan_recoverable_pages(package_dir)?;
-                        let map: BTreeMap<PageId, PageRecord> =
-                            scanned.into_iter().map(|p| (p.id.clone(), p)).collect();
-                        recoverable_pages = Some(map);
-                    }
-                    recoverable_pages
-                        .as_ref()
-                        .and_then(|map| map.get(page_id))
-                        .cloned()
-                }
-                Err(err) => return Err(err),
-            };
-
-            if let Some(ref page) = clean_page {
-                inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
-            }
-        }
-    }
-
-    Ok(required)
-}
-
-fn inspect_page_stroke_chunks(
-    package_dir: &Path,
-    page: &PageRecord,
-    new_chunks_by_hash: &BTreeMap<&str, Vec<&[u8]>>,
-    required: &mut u32,
-) -> Result<(), DocError> {
-    for layer in &page.layers {
-        let Some(ref hash) = layer.stroke_chunk else {
+    let mut highest = 0;
+    let mut base = None;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let Some(kind) = parse_basenote_filename(&entry.file_name().to_string_lossy()) else {
             continue;
         };
-
-        if let Some(payloads) = new_chunks_by_hash.get(hash.as_str()) {
-            for raw_payload in payloads {
-                let chunk_reader =
-                    validate_raw_inkb_stroke_chunk(raw_payload).map_err(|reason| {
-                        DocError::MalformedPage(
-                            page.id.clone(),
-                            format!("invalid stroke_chunk {hash}: {reason}"),
-                        )
-                    })?;
-                *required = (*required).max(chunk_reader);
+        if base.is_some() {
+            return Err(DocError::MalformedBaseNote(
+                "ambiguous basenote generations".into(),
+            ));
+        }
+        let generation = match kind {
+            BaseNoteFileKind::Generation(n) => {
+                highest = n;
+                Some(n)
             }
-        } else {
-            match chunk_store::read_chunk(package_dir, hash) {
-                Ok(raw_payload) => {
-                    let chunk_reader =
-                        validate_raw_inkb_stroke_chunk(&raw_payload).map_err(|reason| {
-                            DocError::MalformedPage(
-                                page.id.clone(),
-                                format!("invalid stroke_chunk {hash}: {reason}"),
-                            )
-                        })?;
-                    *required = (*required).max(chunk_reader);
-                }
-                Err(DocError::MissingChunk(_)) => {
-                    // Preserve existing missing-chunk recovery snapshot behavior: allow save
-                    // to proceed to `read_back_verify`, which writes a recovery snapshot and
-                    // returns `DocError::PostSaveVerificationFailed`.
-                }
-                Err(err) => return Err(err),
+            BaseNoteFileKind::Legacy => None,
+        };
+        base = Some(read_basenote_for_generation(root, generation, None)?);
+    }
+    let mut found = BTreeMap::new();
+    if root.join("pages").try_exists()? {
+        for entry in fs::read_dir(root.join("pages"))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some((id, generation)) = parse_page_filename(name) else {
+                continue;
+            };
+            if !entry.file_type()?.is_file()
+                || page_filename(&id, generation) != name
+                || found.insert(id.clone(), generation).is_some()
+            {
+                return Err(DocError::MalformedPage(
+                    id,
+                    "ambiguous page generations".into(),
+                ));
+            }
+            highest = highest.max(generation.unwrap_or_default());
+        }
+    }
+    if let Some(b) = &mut base {
+        for (id, generation) in found {
+            if !b.page_order.contains(&id)
+                || b.page_generations
+                    .get(&id)
+                    .is_some_and(|n| Some(*n) != generation)
+            {
+                return Err(DocError::MalformedPage(
+                    id,
+                    "unresolved page generation".into(),
+                ));
+            }
+            if let Some(n) = generation {
+                b.page_generations.insert(id, n);
             }
         }
+    } else if !found.is_empty() {
+        return Err(DocError::MissingBaseNote);
+    }
+    Ok((highest, base, None))
+}
+
+fn validate_save(
+    root: &Path,
+    existing_reader: Option<u32>,
+    base: &BaseNoteMeta,
+    dirty: &[PageRecord],
+    chunks: &[(Sha256Hex, Vec<u8>)],
+) -> Result<(u32, u64), DocError> {
+    let mut reader = existing_reader
+        .unwrap_or_default()
+        .max(MIN_WRITER_READER_VERSION);
+    let mut supplied = BTreeMap::new();
+    for (hash, bytes) in chunks {
+        if chunk_store::sha256_hex(bytes) != *hash {
+            return Err(DocError::ChunkChecksumMismatch { hash: hash.clone() });
+        }
+        supplied.insert(hash, bytes);
+        reader = reader.max(required_min_reader_for_raw_chunk(bytes));
+    }
+    let check_blob = |hash: &String| -> Result<(), DocError> {
+        if !supplied.contains_key(hash) {
+            chunk_store::read_chunk(root, hash)?;
+        }
+        Ok(())
+    };
+    if let Some(hash) = &base.vault_header_chunk {
+        check_blob(hash)?;
+    }
+    let by_id: BTreeMap<_, _> = dirty.iter().map(|p| (&p.id, p)).collect();
+    if by_id.len() != dirty.len()
+        || base.page_order.iter().collect::<BTreeSet<_>>().len() != base.page_order.len()
+    {
+        return Err(DocError::MalformedBaseNote("duplicate page".into()));
+    }
+    let mut total = 0u64;
+    for id in &base.page_order {
+        let clean;
+        let changed = by_id.get(id);
+        let page = if let Some(page) = changed {
+            *page
+        } else {
+            clean = read_page_raw(root, id, base.page_generations.get(id).copied())?;
+            &clean
+        };
+        check_page_count(page)?;
+        total += u64::from(page.stroke_count_before_saving);
+        let inspect = changed.is_some() || existing_reader.is_none();
+        if let Some(hash) = &page.attachment_chunk {
+            if inspect {
+                check_blob(hash)?;
+            } else {
+                check_present(root, hash)?;
+            }
+        }
+        for layer in &page.layers {
+            let Some(hash) = &layer.stroke_chunk else {
+                if layer.stroke_count != 0 {
+                    return Err(DocError::StrokeCountMismatch {
+                        page_id: id.clone(),
+                        expected: layer.stroke_count,
+                        actual: 0,
+                    });
+                }
+                continue;
+            };
+            // Clean pages retain the immutable references of the committed generation.
+            if !inspect && !supplied.contains_key(hash) {
+                check_present(root, hash)?;
+                continue;
+            }
+            let disk;
+            let bytes = if let Some(bytes) = supplied.get(hash) {
+                *bytes
+            } else {
+                disk = chunk_store::read_chunk(root, hash)?;
+                &disk
+            };
+            let malformed = |reason: String| {
+                DocError::MalformedPage(
+                    id.clone(),
+                    format!("invalid stroke_chunk {hash}: {reason}"),
+                )
+            };
+            reader = reader.max(validate_raw_inkb_stroke_chunk(bytes).map_err(&malformed)?);
+            let actual = crate::decode_strokes_inkb(bytes)
+                .map_err(|e| malformed(e.to_string()))?
+                .len() as u32;
+            if actual != layer.stroke_count {
+                return Err(DocError::StrokeCountMismatch {
+                    page_id: id.clone(),
+                    expected: layer.stroke_count,
+                    actual,
+                });
+            }
+        }
+    }
+    Ok((reader, total))
+}
+
+fn check_present(root: &Path, hash: &str) -> Result<(), DocError> {
+    if !chunk_store::chunk_path(root, hash)?.is_file() {
+        return Err(DocError::MissingChunk(hash.into()));
+    }
+    Ok(())
+}
+
+fn check_page_count(page: &PageRecord) -> Result<(), DocError> {
+    let actual = page.total_stroke_count();
+    if actual != page.stroke_count_before_saving {
+        return Err(DocError::StrokeCountMismatch {
+            page_id: page.id.clone(),
+            expected: page.stroke_count_before_saving,
+            actual,
+        });
     }
     Ok(())
 }
@@ -753,7 +851,7 @@ fn read_basenote_for_generation(
     Ok(base)
 }
 
-fn read_page_raw(
+pub(crate) fn read_page_raw(
     package_dir: &Path,
     page_id: &str,
     generation: Option<u64>,
@@ -798,8 +896,8 @@ fn prepare_dirty_pages(dirty_pages: &[PageRecord]) -> Result<PreparedDirtyPages,
     let mut serialized = Vec::with_capacity(dirty_pages.len());
     for page in dirty_pages {
         page.validate()?;
-        let mut locked = page.clone();
-        locked.stroke_count_before_saving = locked.total_stroke_count();
+        check_page_count(page)?;
+        let locked = page.clone();
         let bytes = serde_json::to_vec(&locked)
             .map_err(|err| DocError::MalformedPage(locked.id.clone(), err.to_string()))?;
         records.push(locked.clone());
@@ -812,7 +910,6 @@ fn prepare_dirty_pages(dirty_pages: &[PageRecord]) -> Result<PreparedDirtyPages,
 }
 
 fn build_updated_basenote(
-    package_dir: &Path,
     base: &BaseNoteMeta,
     existing_base: Option<&BaseNoteMeta>,
     updated_dirty_pages: &[PageRecord],
@@ -843,71 +940,7 @@ fn build_updated_basenote(
     }
     updated.page_generations = merged_gens;
 
-    updated.stroke_count_before_saving =
-        compute_document_stroke_count(package_dir, &updated, existing_base, updated_dirty_pages);
-
     updated
-}
-
-fn compute_document_stroke_count(
-    package_dir: &Path,
-    updated_base: &BaseNoteMeta,
-    existing_base: Option<&BaseNoteMeta>,
-    updated_dirty_pages: &[PageRecord],
-) -> u64 {
-    let dirty_map: BTreeMap<&str, u32> = updated_dirty_pages
-        .iter()
-        .map(|p| (p.id.as_str(), p.stroke_count_before_saving))
-        .collect();
-
-    let all_pages_dirty = updated_base
-        .page_order
-        .iter()
-        .all(|id| dirty_map.contains_key(id.as_str()));
-    if all_pages_dirty {
-        return updated_base
-            .page_order
-            .iter()
-            .filter_map(|id| dirty_map.get(id.as_str()))
-            .fold(0u64, |acc, &c| acc.saturating_add(u64::from(c)));
-    }
-
-    if let Some(prev_base) = existing_base {
-        let mut total = prev_base.stroke_count_before_saving;
-        let new_order_set: BTreeSet<&str> =
-            updated_base.page_order.iter().map(String::as_str).collect();
-
-        // Subtract removed pages that were previously in the document.
-        for old_id in &prev_base.page_order {
-            if !new_order_set.contains(old_id.as_str()) {
-                let prev_gen = prev_base.page_generations.get(old_id).copied();
-                if let Ok(old_page) = read_page_raw(package_dir, old_id, prev_gen) {
-                    total = total.saturating_sub(u64::from(old_page.stroke_count_before_saving));
-                }
-            }
-        }
-
-        // Apply delta for each dirty page without touching clean pages.
-        for page in updated_dirty_pages {
-            let old_count = if prev_base.page_order.iter().any(|id| id == &page.id) {
-                let prev_gen = prev_base.page_generations.get(&page.id).copied();
-                read_page_raw(package_dir, &page.id, prev_gen)
-                    .map_or(0, |p| u64::from(p.stroke_count_before_saving))
-            } else {
-                0
-            };
-            total = total
-                .saturating_sub(old_count)
-                .saturating_add(u64::from(page.stroke_count_before_saving));
-        }
-
-        return total;
-    }
-
-    let dirty_sum = updated_dirty_pages.iter().fold(0u64, |acc, p| {
-        acc.saturating_add(u64::from(p.stroke_count_before_saving))
-    });
-    dirty_sum.max(updated_base.stroke_count_before_saving)
 }
 
 fn estimate_save_bytes(
@@ -1127,27 +1160,27 @@ fn read_back_verify(
         verify_chunk_present(package_dir, vault_hash)?;
     }
 
-    for dirty_page in dirty_pages {
-        let rb_page = LnotePackager::load_page(package_dir, &dirty_page.id)
-            .map_err(|err| format!("dirty page {} read-back failed: {err}", dirty_page.id))?;
-        if rb_page.stroke_count_before_saving != dirty_page.stroke_count_before_saving {
-            return Err(format!(
-                "dirty page {} stroke count mismatch: expected {}, found {}",
-                dirty_page.id,
-                dirty_page.stroke_count_before_saving,
-                rb_page.stroke_count_before_saving
-            ));
+    let dirty: BTreeMap<_, _> = dirty_pages.iter().map(|p| (&p.id, p)).collect();
+    let mut total = 0;
+    for id in &rb_base.page_order {
+        let page = read_page_raw(package_dir, id, rb_base.page_generations.get(id).copied())
+            .map_err(|e| e.to_string())?;
+        check_page_count(&page).map_err(|e| e.to_string())?;
+        if dirty.get(id).is_some_and(|expected| **expected != page) {
+            return Err(format!("dirty page {id} differs on disk"));
         }
-        if let Some(ref attach_hash) = rb_page.attachment_chunk {
-            verify_chunk_present(package_dir, attach_hash)?;
-        }
-        for layer in &rb_page.layers {
-            if let Some(ref stroke_hash) = layer.stroke_chunk {
-                verify_chunk_present(package_dir, stroke_hash)?;
-            }
+        total += u64::from(page.stroke_count_before_saving);
+        for hash in page
+            .attachment_chunk
+            .iter()
+            .chain(page.layers.iter().filter_map(|l| l.stroke_chunk.as_ref()))
+        {
+            verify_chunk_present(package_dir, hash)?;
         }
     }
-
+    if total != rb_base.stroke_count_before_saving {
+        return Err("document count mismatch".into());
+    }
     Ok(())
 }
 
@@ -1181,7 +1214,7 @@ fn verify_chunk_ref(
     Ok(())
 }
 
-fn collect_page_blob_refs(
+pub(crate) fn collect_page_blob_refs(
     page: &PageRecord,
     referenced_chunks: &mut BTreeSet<Sha256Hex>,
     referenced_pdfs: &mut BTreeSet<Sha256Hex>,
@@ -1347,6 +1380,17 @@ mod tests {
 
     #[test]
     fn stale_basenote_snapshot_preserves_clean_page_on_disk_generation() {
+        fn with_chunk(root: &Path, mut page: PageRecord) -> PageRecord {
+            let mut raw = b"INKB\x01\x00".to_vec();
+            raw.extend_from_slice(&page.stroke_count_before_saving.to_le_bytes());
+            for i in 0..page.stroke_count_before_saving {
+                raw.extend_from_slice(&i.to_le_bytes());
+                raw.extend_from_slice(&[0; 21]);
+                raw.extend_from_slice(b"\x07INKS\x01\x21\0");
+            }
+            page.layers[0].stroke_chunk = Some(chunk_store::put_chunk(root, &raw).unwrap());
+            page
+        }
         let dir = tempfile::TempDir::new().expect("tempdir");
         let pkg = dir.path().join("doc.lnote");
         let recovery = dir.path().join("recovery");
@@ -1360,7 +1404,7 @@ mod tests {
         assert_eq!(stale_snapshot.page_generations.get(&p1_v1.id), Some(&1));
 
         // Advance page_1 to v2 on disk (v1 page file is cleaned up).
-        let p1_v2 = test_page(&p1_v1.id, 9);
+        let p1_v2 = with_chunk(&pkg, test_page(&p1_v1.id, 9));
         LnotePackager::save_dirty_pages(&pkg, &stale_snapshot, &[p1_v2], &[], &recovery)
             .expect("save v2");
         assert!(!pkg
@@ -1373,7 +1417,7 @@ mod tests {
             .exists());
 
         // Now save a new dirty page_2 using the STALE v1 snapshot (which still maps page_1 -> v1).
-        let p2_v3 = test_page("01JPAGE0000000000000000002", 4);
+        let p2_v3 = with_chunk(&pkg, test_page("01JPAGE0000000000000000002", 4));
         stale_snapshot.page_order.push(p2_v3.id.clone());
         LnotePackager::save_dirty_pages(
             &pkg,
