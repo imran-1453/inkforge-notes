@@ -8,6 +8,8 @@
 
 use std::io::{self, Read, Write};
 
+use ink_contracts::BRUSH_BLOB_V1_LEN;
+
 use crate::codec::{
     decode_strokes_zstd, encode_strokes_zstd, BrushKind, StrokePoint, StrokeRecord,
     DEFAULT_ZSTD_LEVEL, MAX_DECOMPRESSED_BLOB_BYTES, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
@@ -21,8 +23,8 @@ pub const ARENA_COMPACTION_MIN_SLAB_BYTES: usize = 4096;
 /// Magic header for bit-exact lossless stroke snapshots inside [`PayloadArena`].
 const LOSSLESS_STROKES_MAGIC: [u8; 4] = *b"INKL";
 
-/// Format version for bit-exact lossless stroke snapshots.
-const LOSSLESS_STROKES_VERSION: u8 = 0x01;
+/// Format version for bit-exact lossless stroke snapshots (`0x02` includes optional `brush_blob`).
+const LOSSLESS_STROKES_VERSION: u8 = 0x02;
 
 /// Initial capacity cap when decoding untrusted/corrupted counts (OOM guard).
 const INITIAL_DECODE_ALLOC_CAP: usize = 4096;
@@ -384,6 +386,13 @@ fn encode_lossless_stroke_entry(
     out.extend_from_slice(&record.created_at_ms.to_le_bytes());
     out.extend_from_slice(&record.author_replica.to_le_bytes());
     out.push(record.shape_flags);
+    match &record.brush_blob {
+        None => out.push(0),
+        Some(blob) => {
+            out.push(1);
+            out.extend_from_slice(blob);
+        }
+    }
 
     out.extend_from_slice(&point_count.to_le_bytes());
     for pt in &record.points {
@@ -434,6 +443,16 @@ fn decode_lossless_stroke_entry(cursor: &mut &[u8]) -> Result<(StrokeId, StrokeR
     let created_at_ms = i64::from_le_bytes(read_array::<8>(cursor, "created_at_ms")?);
     let author_replica = u64::from_le_bytes(read_array::<8>(cursor, "author_replica")?);
     let [shape_flags] = read_array::<1>(cursor, "shape_flags")?;
+    let [has_brush_blob] = read_array::<1>(cursor, "brush_blob tag")?;
+    let brush_blob = match has_brush_blob {
+        0 => None,
+        1 => Some(read_array::<BRUSH_BLOB_V1_LEN>(cursor, "brush_blob bytes")?),
+        _ => {
+            return Err(invalid_data_error(
+                "invalid brush_blob discriminant in lossless stroke snapshot",
+            ));
+        }
+    };
 
     let point_count = u32::from_le_bytes(read_array::<4>(cursor, "point_count")?);
     if point_count > MAX_POINTS_PER_STROKE {
@@ -499,6 +518,7 @@ fn decode_lossless_stroke_entry(cursor: &mut &[u8]) -> Result<(StrokeId, StrokeR
             created_at_ms,
             author_replica,
             shape_flags,
+            brush_blob,
             points,
             point_opacities,
         },
@@ -577,18 +597,39 @@ mod tests {
             },
         ];
         let point_opacities = with_opacities.then(|| vec![210, 145]);
+        let brush = if with_opacities {
+            BrushKind::Pencil
+        } else {
+            BrushKind::Fountain
+        };
+        let color_rgba8 = 0xFF11_2233;
+        let base_width_pt = 3.123_456_7;
+        let cfg = ink_contracts::BrushConfigC {
+            brush_kind: brush as u8,
+            width_source: 1,
+            nib_rule: 0,
+            rotation_mode: 0,
+            base_width: base_width_pt,
+            min_width_mul: 0.4,
+            max_width_mul: 1.6,
+            nib_angle_rad: 0.25,
+            nib_thin: 0.3,
+            streamline: 0.5,
+            opacity: 0.9,
+            rgba_packed: color_rgba8,
+            stamp_spacing: 0.1,
+            flags: u32::from(seed),
+            reserved: 0,
+        };
         let record = StrokeRecord {
             id: [seed; 16],
-            brush: if with_opacities {
-                BrushKind::Pencil
-            } else {
-                BrushKind::Fountain
-            },
-            color_rgba8: 0xFF11_2233,
-            base_width_pt: 3.123_456_7,
+            brush,
+            color_rgba8,
+            base_width_pt,
             created_at_ms: 1_765_000_000_000 + i64::from(seed),
             author_replica: 42 + u64::from(seed),
             shape_flags: 0b0000_0101,
+            brush_blob: Some(ink_contracts::encode_brush_blob(&cfg)),
             points,
             point_opacities,
         };
@@ -694,6 +735,7 @@ mod tests {
             assert_eq!(rec_a.created_at_ms, rec_b.created_at_ms);
             assert_eq!(rec_a.author_replica, rec_b.author_replica);
             assert_eq!(rec_a.shape_flags, rec_b.shape_flags);
+            assert_eq!(rec_a.brush_blob, rec_b.brush_blob);
             assert_eq!(rec_a.point_opacities, rec_b.point_opacities);
             assert_eq!(rec_a.points.len(), rec_b.points.len());
             for (pa, pb) in rec_a.points.iter().zip(rec_b.points.iter()) {
