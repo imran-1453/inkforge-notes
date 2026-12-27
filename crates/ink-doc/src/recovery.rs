@@ -15,6 +15,7 @@ use crate::manifest::{
 };
 use crate::packager::{collect_page_blob_refs, read_page_raw};
 use crate::page::PageRecord;
+use crate::path_guard;
 
 const SNAPSHOT_GENERATION: u64 = 1;
 
@@ -235,7 +236,13 @@ fn recover_pdf(source: &Path, snapshot: &Path, hash: &str) -> Result<bool, DocEr
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
-    let Ok(mut input) = fs::File::open(pdf_path(source, hash)?) else {
+    let from = pdf_path(source, hash)?;
+    if path_guard::check_package_dir(source, "pdfs").is_err()
+        || !matches!(path_guard::metadata_without_links(&from), Ok(Some(meta)) if meta.is_file())
+    {
+        return Ok(false);
+    }
+    let Ok(mut input) = fs::File::open(from) else {
         return Ok(false);
     };
     let path = pdf_path(snapshot, hash)?;
@@ -262,6 +269,7 @@ fn recover_pdf(source: &Path, snapshot: &Path, hash: &str) -> Result<bool, DocEr
 /// `p{id}.v{gen}.lpage` and legacy `{id}.lpage`), ignores corrupted files, and retains the
 /// highest generation per `page_id`.
 pub fn scan_recoverable_pages(package_dir: &Path) -> Result<Vec<PageRecord>, DocError> {
+    path_guard::check_package_dirs(package_dir)?;
     let pages_dir = package_dir.join("pages");
     if !pages_dir.is_dir() {
         return Ok(Vec::new());

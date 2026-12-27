@@ -11,6 +11,7 @@ pub mod format;
 pub mod manifest;
 pub mod packager;
 pub mod page;
+pub mod path_guard;
 pub mod recovery;
 pub mod undo;
 pub mod zip_envelope;

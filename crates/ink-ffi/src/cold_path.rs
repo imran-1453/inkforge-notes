@@ -16,9 +16,10 @@ use ink_contracts::{
     BrushConfigC, HlcTimestamp, InkCoreError, StrokePoint, BRUSH_BLOB_V1_LEN,
 };
 use ink_doc::{
-    chunk_store, decode_strokes_inkb, encode_strokes_inkb, BaseNoteMeta, BrushKind as DocBrushKind,
-    CodecError, DocError, DocumentKind, LayerRecord, LnotePackager, PageRecord, StrokeRecord,
-    BRUSH_FLAGS_RESERVED_MASK, MAX_POINTS_PER_STROKE, MAX_STROKES_PER_BLOB,
+    chunk_store, decode_strokes_inkb, encode_strokes_inkb, path_guard, BaseNoteMeta,
+    BrushKind as DocBrushKind, CodecError, DocError, DocumentKind, LayerRecord, LnotePackager,
+    PageRecord, StrokeRecord, BRUSH_FLAGS_RESERVED_MASK, MAX_POINTS_PER_STROKE,
+    MAX_STROKES_PER_BLOB,
 };
 use ink_storage::{
     DocumentRow, FolderRow, LexoRank, MetaDatabase, NewDocument, NewFolder, PageRow, SortBy,
@@ -991,6 +992,8 @@ fn resolve_package_dir(ws: &Path, rel_path: &str) -> Result<PathBuf, ColdCoreErr
     for comp in Path::new(rel_path).components() {
         if let Component::Normal(seg) = comp {
             resolved.push(seg);
+            // With no `..` and no links on the way, the path cannot leave the workspace.
+            path_guard::metadata_without_links(&resolved)?;
             count += 1;
         } else {
             return Err(corrupt_pkg(format!("traversal in '{rel_path}'")));
@@ -998,11 +1001,6 @@ fn resolve_package_dir(ws: &Path, rel_path: &str) -> Result<PathBuf, ColdCoreErr
     }
     if count == 0 {
         return Err(corrupt_pkg("empty package_rel_path"));
-    }
-    if let (Ok(cw), Ok(cp)) = (fs::canonicalize(ws), fs::canonicalize(&resolved)) {
-        if !cp.starts_with(&cw) {
-            return Err(corrupt_pkg(format!("'{rel_path}' escapes workspace")));
-        }
     }
     Ok(resolved)
 }
@@ -2022,6 +2020,67 @@ mod tests {
         }
         times.sort();
         eprintln!("5000 strokes median {:?}, samples {times:?}", times[2]);
+    }
+
+    /// Creates a directory link without special privileges.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([link, target])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mklink failed: {out:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn guard_links_in_a_package_are_refused_and_outside_files_survive() {
+        for name in ["pages", "chunks", ""] {
+            let dir = TestDir::new("links");
+            let ws = dir.0.join("workspace");
+            fs::create_dir(&ws).unwrap();
+            let inner = TestDir(ws.clone());
+            let (s, id, _, _) = pending_note(&inner);
+            let pkg = ws.join(format!("{id}.lnote"));
+            let linked = if name.is_empty() {
+                pkg.clone()
+            } else {
+                pkg.join(name)
+            };
+            let outside = dir.0.join("outside");
+            fs::rename(&linked, &outside).unwrap();
+            link_dir(&outside, &linked);
+            let victim = outside.join("pvictim.v1.lpage");
+            fs::write(&victim, b"not ours").unwrap();
+
+            let is_corrupt = |e: &ColdCoreError| matches!(e, ColdCoreError::CorruptPackage { detail } if detail.contains("link"));
+            let err = s.save_document_atomic(id.clone()).unwrap_err();
+            assert!(is_corrupt(&err), "'{name}' save: {err:?}");
+            assert_eq!(s.pending_page_count(&id), 1);
+            let other = DocumentSession::open(inner.path_str()).unwrap();
+            let err = other.open_document(id).unwrap_err();
+            assert!(is_corrupt(&err), "'{name}' open: {err:?}");
+            assert_eq!(fs::read(&victim).unwrap(), b"not ours");
+        }
+    }
+
+    #[test]
+    fn guard_linked_folder_above_a_package_is_refused() {
+        let dir = TestDir::new("linked_parent");
+        let ws = dir.0.join("workspace");
+        // The link stays inside the workspace, so only looking for links finds it.
+        fs::create_dir_all(ws.join("real/note.lnote")).unwrap();
+        link_dir(&ws.join("real"), &ws.join("alias"));
+        assert!(resolve_package_dir(&ws, "real/note.lnote").is_ok());
+        assert!(resolve_package_dir(&ws, "missing.lnote").is_ok());
+        assert!(matches!(
+            resolve_package_dir(&ws, "alias/note.lnote"),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
     }
 
     fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {

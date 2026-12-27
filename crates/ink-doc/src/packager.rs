@@ -20,6 +20,7 @@ use crate::manifest::{
     FORMAT_ID, MAX_READABLE_FORMAT_VERSION, MIN_WRITER_READER_VERSION,
 };
 use crate::page::{PackageHealthReport, PageRecord};
+use crate::path_guard;
 
 /// Deterministic crash-injection points inside
 /// [`LnotePackager::save_dirty_pages_with_crash_point`] for testing crash-consistency
@@ -59,8 +60,8 @@ impl LnotePackager {
         base: &BaseNoteMeta,
         first_page: &PageRecord,
     ) -> Result<LnoteManifest, DocError> {
-        let manifest_path = package_dir.join("manifest.lnm");
-        if manifest_path.exists() {
+        path_guard::check_package_dirs(package_dir)?;
+        if package_dir.join("manifest.lnm").exists() {
             if let Err(err @ DocError::UnsupportedFormat { .. }) = Self::open_manifest(package_dir)
             {
                 return Err(err);
@@ -134,13 +135,10 @@ impl LnotePackager {
         package_dir: &Path,
         max_supported: u32,
     ) -> Result<LnoteManifest, DocError> {
-        let raw = match fs::read(package_dir.join("manifest.lnm")) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Err(DocError::MissingManifest);
-            }
-            Err(err) => return Err(DocError::Io(err)),
-        };
+        // Every read and write of a package starts here, so links are refused here.
+        path_guard::check_package_dirs(package_dir)?;
+        let raw = path_guard::read_file(&package_dir.join("manifest.lnm"))?
+            .ok_or(DocError::MissingManifest)?;
 
         // Check `minReader` on the raw JSON object BEFORE strict struct deserialization so
         // future format versions that add/rename fields still fail cleanly with `UnsupportedFormat`.
@@ -824,13 +822,8 @@ fn read_basenote_for_generation(
     expected_schema_checksum: Option<&str>,
 ) -> Result<BaseNoteMeta, DocError> {
     let file_name = basenote_filename(generation);
-    let raw = match fs::read(package_dir.join(&file_name)) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(DocError::MissingBaseNote);
-        }
-        Err(err) => return Err(DocError::Io(err)),
-    };
+    let raw =
+        path_guard::read_file(&package_dir.join(&file_name))?.ok_or(DocError::MissingBaseNote)?;
     let base: BaseNoteMeta =
         serde_json::from_slice(&raw).map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
     base.validate()?;
@@ -851,13 +844,8 @@ pub(crate) fn read_page_raw(
     generation: Option<u64>,
 ) -> Result<PageRecord, DocError> {
     let file_name = page_filename(page_id, generation);
-    let raw = match fs::read(package_dir.join("pages").join(&file_name)) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(DocError::MissingPage(page_id.to_owned()));
-        }
-        Err(err) => return Err(DocError::Io(err)),
-    };
+    let raw = path_guard::read_file(&package_dir.join("pages").join(&file_name))?
+        .ok_or_else(|| DocError::MissingPage(page_id.to_owned()))?;
     let page: PageRecord = serde_json::from_slice(&raw)
         .map_err(|err| DocError::MalformedPage(page_id.to_owned(), err.to_string()))?;
     page.validate()?;
@@ -1050,21 +1038,25 @@ fn parse_basenote_filename(file_name: &str) -> Option<BaseNoteFileKind> {
     Some(BaseNoteFileKind::Generation(generation))
 }
 
+/// Deletes the basenotes of other generations: only regular files with the exact name the
+/// packager gives them.
 fn cleanup_old_basenotes_only(package_dir: &Path, active_gen: u64) -> Result<(), DocError> {
+    path_guard::metadata_without_links(package_dir)?;
     let mut removed_any = false;
     for entry_res in fs::read_dir(package_dir)? {
         let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
+        if !path_guard::is_plain_file(&entry)? {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        if atomic_io::is_temp_file_name(&name) {
-            continue;
-        }
         if let Some(kind) = parse_basenote_filename(&name) {
-            if kind != BaseNoteFileKind::Generation(active_gen) {
+            let generation = match kind {
+                BaseNoteFileKind::Generation(n) => Some(n),
+                BaseNoteFileKind::Legacy => None,
+            };
+            if generation != Some(active_gen) && basenote_filename(generation) == name {
                 fs::remove_file(entry.path())?;
                 removed_any = true;
             }
@@ -1083,6 +1075,7 @@ fn cleanup_old_generations(
 ) -> Result<(), DocError> {
     cleanup_old_basenotes_only(package_dir, active_gen)?;
 
+    path_guard::check_package_dir(package_dir, "pages")?;
     let pages_dir = package_dir.join("pages");
     if !pages_dir.exists() {
         return Ok(());
@@ -1093,19 +1086,17 @@ fn cleanup_old_generations(
 
     for entry_res in fs::read_dir(&pages_dir)? {
         let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
+        if !path_guard::is_plain_file(&entry)? {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        if atomic_io::is_temp_file_name(&name) {
-            continue;
-        }
         if let Some((page_id, file_gen)) = parse_page_filename(&name) {
             let is_active_page = active_order.contains(page_id.as_str());
             let expected_gen = active_base.page_generations.get(&page_id).copied();
-            if !is_active_page || file_gen != expected_gen {
+            let is_ours = page_filename(&page_id, file_gen) == name;
+            if is_ours && (!is_active_page || file_gen != expected_gen) {
                 fs::remove_file(entry.path())?;
                 removed_any = true;
             }

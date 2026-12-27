@@ -2337,3 +2337,147 @@ fn ambiguous_or_missing_clean_generation_aborts_without_cleanup() {
         assert_eq!(snapshot_tree_bytes(&root), before);
     }
 }
+
+/// Creates a directory link without special privileges: a junction on Windows, else a symlink.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .expect("run mklink");
+        assert!(out.status.success(), "mklink failed: {out:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+/// A package with one saved page, and that page with a second version ready to save.
+fn package_with_ink(root: &Path) -> (BaseNoteMeta, PageRecord, (String, Vec<u8>)) {
+    let base = sample_basenote("doc", "links", vec!["page".into()]);
+    LnotePackager::create_empty(root, &base, &sample_page("page", None, 0)).unwrap();
+    let chunk = |tag: &[u8]| {
+        let raw = raw_inkb_chunk(1, 2, tag);
+        (sha256_hex(&raw), raw)
+    };
+    let first = chunk(b"first");
+    let page = sample_page("page", Some(first.0.clone()), 1);
+    let recovery = root.with_extension("recovery");
+    LnotePackager::save_dirty_pages(root, &base, &[page], &[first], &recovery).unwrap();
+    let second = chunk(b"second");
+    let page = sample_page("page", Some(second.0.clone()), 1);
+    (base, page, second)
+}
+
+#[test]
+fn linked_directories_are_never_followed() {
+    for name in ["pages", "chunks", "pdfs", "audio", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("note.lnote");
+        let (base, page, chunk) = package_with_ink(&root);
+        let outside = dir.path().join("outside");
+        let linked = if name.is_empty() {
+            root.clone()
+        } else {
+            root.join(name)
+        };
+        fs::rename(&linked, &outside).unwrap();
+        link_dir(&outside, &linked);
+        fs::write(outside.join("ppage.v1.lpage"), b"not ours").unwrap();
+        fs::write(outside.join(format!("{}.zst", "a".repeat(64))), b"not ours").unwrap();
+        let before = snapshot_tree_bytes(&outside);
+
+        let unsafe_path = |result: Result<(), DocError>| {
+            assert!(
+                matches!(result, Err(DocError::UnsafePath(_))),
+                "'{name}' link must be refused, got {result:?}"
+            );
+        };
+        unsafe_path(LnotePackager::open_manifest(&root).map(drop));
+        unsafe_path(LnotePackager::load_page(&root, "page").map(drop));
+        unsafe_path(LnotePackager::gc_unreferenced_blobs(&root).map(drop));
+        unsafe_path(LnotePackager::save_basenote_only(&root, &base).map(drop));
+        unsafe_path(
+            LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).map(drop),
+        );
+        unsafe_path(
+            LnotePackager::create_empty(&root, &base, &sample_page("p", None, 0)).map(drop),
+        );
+        if name == "pages" || name.is_empty() {
+            unsafe_path(scan_recoverable_pages(&root).map(drop));
+        }
+        if name == "chunks" || name.is_empty() {
+            unsafe_path(put_chunk(&root, b"x").map(drop));
+            unsafe_path(read_chunk(&root, &sha256_hex(b"x")).map(drop));
+        }
+        if name == "pdfs" || name.is_empty() {
+            unsafe_path(LnotePackager::put_pdf_dedup(&root, b"x").map(drop));
+        }
+        assert_eq!(snapshot_tree_bytes(&outside), before, "'{name}'");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_files_are_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (base, page, chunk) = package_with_ink(&root);
+    let hash = LnotePackager::load_page(&root, "page").unwrap().layers[0]
+        .stroke_chunk
+        .clone()
+        .unwrap();
+    for name in [
+        "manifest.lnm".to_string(),
+        "basenote.v2.json".into(),
+        "pages/ppage.v2.lpage".into(),
+        format!("chunks/{hash}.zst"),
+    ] {
+        let file = root.join(&name);
+        let outside = dir.path().join("outside");
+        fs::rename(&file, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert!(
+            matches!(
+                LnotePackager::verify_health(&root, true),
+                Err(DocError::UnsafePath(_))
+            ),
+            "{name}"
+        );
+        fs::remove_file(&file).unwrap();
+        fs::rename(&outside, &file).unwrap();
+    }
+    // A link that looks like an old generation is neither followed nor removed.
+    let outside = dir.path().join("outside");
+    fs::write(&outside, b"not ours").unwrap();
+    let old = root.join("pages/ppage.v1.lpage");
+    std::os::unix::fs::symlink(&outside, &old).unwrap();
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"not ours");
+    assert!(fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn cleanup_removes_only_file_names_the_packager_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (base, page, chunk) = package_with_ink(&root);
+    let foreign = [
+        "basenote.v01.json",
+        "pages/ppage.v01.lpage",
+        "pages/readme.txt",
+        "chunks/readme.zst",
+        "pdfs/manual.pdf",
+    ];
+    for name in foreign {
+        fs::write(root.join(name), b"not ours").unwrap();
+    }
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    assert_eq!(LnotePackager::gc_unreferenced_blobs(&root).unwrap(), 1);
+    for name in foreign {
+        assert!(root.join(name).exists(), "{name} was deleted");
+    }
+    assert!(!root.join("pages/ppage.v2.lpage").exists());
+    assert!(!root.join("basenote.v2.json").exists());
+}

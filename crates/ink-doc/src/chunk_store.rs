@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::atomic_io;
 use crate::error::DocError;
 use crate::manifest::{is_valid_sha256_hex, Sha256Hex};
+use crate::path_guard;
 
 /// Zstd compression level tuned for fast decompression (`> 400 MB/s`) and strong compression.
 pub const ZSTD_COMPRESSION_LEVEL: i32 = 3;
@@ -93,9 +94,8 @@ pub fn put_chunk_checked(
         });
     }
 
-    let target = package_dir
-        .join("chunks")
-        .join(format!("{expected_hash}.zst"));
+    path_guard::check_package_dir(package_dir, "chunks")?;
+    let target = chunk_path(package_dir, expected_hash)?;
     if target.exists() && read_chunk(package_dir, expected_hash).is_ok() {
         return Ok(());
     }
@@ -109,13 +109,9 @@ pub fn put_chunk_checked(
 /// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
 pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
     let path = chunk_path(package_dir, hash)?;
-    let compressed = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(DocError::MissingChunk(hash.to_owned()));
-        }
-        Err(err) => return Err(DocError::Io(err)),
-    };
+    path_guard::check_package_dir(package_dir, "chunks")?;
+    let compressed =
+        path_guard::read_file(&path)?.ok_or_else(|| DocError::MissingChunk(hash.to_owned()))?;
 
     let decoded =
         decompress_zstd_capped(&compressed).map_err(|_| DocError::ChunkChecksumMismatch {
@@ -137,6 +133,7 @@ pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
 /// (preserving existing mtime and adding 0 bytes of disk growth).
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
+    path_guard::check_package_dir(package_dir, "pdfs")?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
     if target.exists() {
         return Ok(hash);
@@ -149,13 +146,14 @@ pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, 
 
 /// Removes unreferenced `.zst` files in `chunks/` and `.pdf` files in `pdfs/`.
 ///
-/// Hidden atomic temporary files (`.<name>.tmp.<ulid>`) are skipped safely. Returns the
-/// total number of removed blob files.
+/// Only regular files named `<sha256>.zst` or `<sha256>.pdf` are removed. Returns the total number
+/// of removed blob files.
 pub fn gc_unreferenced_blobs(
     package_dir: &Path,
     referenced_chunks: &BTreeSet<Sha256Hex>,
     referenced_pdfs: &BTreeSet<Sha256Hex>,
 ) -> Result<usize, DocError> {
+    path_guard::check_package_dirs(package_dir)?;
     let mut removed = 0usize;
     removed += gc_dir_with_suffix(&package_dir.join("chunks"), ".zst", referenced_chunks)?;
     removed += gc_dir_with_suffix(&package_dir.join("pdfs"), ".pdf", referenced_pdfs)?;
@@ -175,17 +173,14 @@ fn gc_dir_with_suffix(
     for entry_res in fs::read_dir(dir)? {
         let entry = entry_res?;
         let path = entry.path();
-        if !entry.file_type()?.is_file() {
+        if !path_guard::is_plain_file(&entry)? {
             continue;
         }
         let Some(file_name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        if atomic_io::is_temp_file_name(&file_name) {
-            continue;
-        }
         if let Some(stem) = file_name.strip_suffix(suffix) {
-            if !referenced.contains(stem) {
+            if is_valid_sha256_hex(stem) && !referenced.contains(stem) {
                 fs::remove_file(&path)?;
                 removed += 1;
             }
