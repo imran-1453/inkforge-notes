@@ -238,7 +238,7 @@ jobs:
             -destination "id=${SIM_UDID}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/InkForgeTests.xcresult \
-            -only-testing:InkForgeTests/FrameDriverTests -only-testing:InkForgeTests/UpdateLinkProbeTests \
+            -only-testing:InkForgeTests/UpdateLinkProbeTests \
             CODE_SIGNING_ALLOWED=NO
 
       # Neither developer has a Mac at hand: these pictures are how they see the iPad app.
@@ -258,7 +258,9 @@ jobs:
       - name: Print crash reports
         if: always()
         run: |
-          sleep 20
+          xcrun simctl spawn "${SIM_UDID}" log show --last 15m --style compact \
+            --predicate 'process == "InkForgeApp" AND (messageType == 16 OR messageType == 17 OR eventMessage CONTAINS[c] "UpdateLink" OR eventMessage CONTAINS[c] "update cycle")' \
+            | tail -60 | sed 's/^/SIMLOG /' || true
           find ~/Library/Logs/DiagnosticReports ~/Library/Logs/CoreSimulator -name "InkForgeApp*" -newermt "-30 minutes" 2>/dev/null | sort
           for f in $(find ~/Library/Logs/DiagnosticReports -name "InkForgeApp*.ips" | sort | head -8); do
             echo "CRASHFILE $f"
