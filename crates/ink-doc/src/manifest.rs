@@ -121,18 +121,71 @@ impl PackageManifest {
     }
 }
 
+/// Zstd frame magic bytes (`0xFD2FB528` little-endian = `[0x28, 0xB5, 0x2F, 0xFD]`).
+const ZSTD_FRAME_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// Validates that `raw_payload` starts with a canonical raw (uncompressed) `INKB` v1 or v2
+/// header (`docs/CONTRACTS.md` §5.4):
+/// - length >= 10 bytes
+/// - magic == `b"INKB"` (rejecting Zstd frames and arbitrary bytes)
+/// - `batch_version` in `{0x01, 0x02}`
+/// - `reserved == 0x00`
+/// - `stroke_count <= MAX_STROKES_PER_BLOB` (`250_000`)
+///
+/// Returns the minimum reader version required for this stroke chunk (`2` for v1, `3` for v2).
+pub(crate) fn validate_raw_inkb_stroke_chunk(raw_payload: &[u8]) -> Result<u32, String> {
+    if raw_payload.starts_with(&ZSTD_FRAME_MAGIC) {
+        return Err(
+            "stroke chunk payload is Zstd-compressed; save_dirty_pages expects raw INKB bytes"
+                .to_owned(),
+        );
+    }
+
+    let [m0, m1, m2, m3, batch_version, reserved, s0, s1, s2, s3, ..] = *raw_payload else {
+        return Err(format!(
+            "stroke chunk too short ({} B); expected at least 10-byte raw INKB header",
+            raw_payload.len()
+        ));
+    };
+
+    if [m0, m1, m2, m3] != crate::codec::INKB_MAGIC {
+        return Err(format!(
+            "invalid stroke chunk magic [{m0:02x}, {m1:02x}, {m2:02x}, {m3:02x}]; expected raw INKB header"
+        ));
+    }
+
+    let required_reader = match batch_version {
+        0x01 => MIN_WRITER_READER_VERSION,
+        0x02 => MIN_READER_VERSION_INKB_V2,
+        other => {
+            return Err(format!(
+                "unsupported INKB batch_version 0x{other:02x}; expected 0x01 or 0x02"
+            ));
+        }
+    };
+
+    if reserved != 0x00 {
+        return Err(format!(
+            "non-zero INKB reserved byte 0x{reserved:02x}; expected 0x00"
+        ));
+    }
+
+    let stroke_count = u32::from_le_bytes([s0, s1, s2, s3]);
+    if stroke_count > crate::codec::MAX_STROKES_PER_BLOB {
+        return Err(format!(
+            "INKB stroke_count {stroke_count} exceeds MAX_STROKES_PER_BLOB ({})",
+            crate::codec::MAX_STROKES_PER_BLOB
+        ));
+    }
+
+    Ok(required_reader)
+}
+
 /// Inspects raw (uncompressed) chunk bytes and returns the minimum reader version required
-/// to decode that chunk (`3` for `INKB` v2, `2` otherwise).
+/// to decode that chunk (`3` for a valid raw `INKB` v2 header, `2` otherwise).
 #[must_use]
 pub(crate) fn required_min_reader_for_raw_chunk(raw_payload: &[u8]) -> u32 {
-    if raw_payload.len() >= 10
-        && raw_payload.starts_with(b"INKB")
-        && raw_payload.get(4) == Some(&0x02)
-    {
-        MIN_READER_VERSION_INKB_V2
-    } else {
-        MIN_WRITER_READER_VERSION
-    }
+    validate_raw_inkb_stroke_chunk(raw_payload).unwrap_or(MIN_WRITER_READER_VERSION)
 }
 
 /// Returns `true` if `s` is a canonical 64-character lowercase hexadecimal `SHA-256` digest.
@@ -245,6 +298,25 @@ mod tests {
         );
         assert_eq!(
             required_min_reader_for_raw_chunk(b""),
+            MIN_WRITER_READER_VERSION
+        );
+    }
+
+    #[test]
+    fn required_min_reader_rejects_nonzero_reserved_and_excessive_stroke_count() {
+        let mut bad_reserved = b"INKB".to_vec();
+        bad_reserved.extend_from_slice(&[0x02, 0x01]);
+        bad_reserved.extend_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            required_min_reader_for_raw_chunk(&bad_reserved),
+            MIN_WRITER_READER_VERSION
+        );
+
+        let mut too_many = b"INKB".to_vec();
+        too_many.extend_from_slice(&[0x02, 0x00]);
+        too_many.extend_from_slice(&(crate::codec::MAX_STROKES_PER_BLOB + 1).to_le_bytes());
+        assert_eq!(
+            required_min_reader_for_raw_chunk(&too_many),
             MIN_WRITER_READER_VERSION
         );
     }

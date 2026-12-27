@@ -15,9 +15,9 @@ use crate::chunk_store;
 use crate::error::DocError;
 use crate::format::{detect_format as detect_on_disk_format, OnDiskFormat};
 use crate::manifest::{
-    is_safe_id, is_valid_sha256_hex, required_min_reader_for_raw_chunk, LnoteManifest, PageId,
-    Sha256Hex, CURRENT_FORMAT_VERSION, FORMAT_ID, MAX_READABLE_FORMAT_VERSION,
-    MIN_READER_VERSION_INKB_V2, MIN_WRITER_READER_VERSION,
+    is_safe_id, is_valid_sha256_hex, required_min_reader_for_raw_chunk,
+    validate_raw_inkb_stroke_chunk, LnoteManifest, PageId, Sha256Hex, CURRENT_FORMAT_VERSION,
+    FORMAT_ID, MAX_READABLE_FORMAT_VERSION, MIN_WRITER_READER_VERSION,
 };
 use crate::page::{PackageHealthReport, PageRecord};
 
@@ -59,6 +59,18 @@ impl LnotePackager {
         base: &BaseNoteMeta,
         first_page: &PageRecord,
     ) -> Result<LnoteManifest, DocError> {
+        let manifest_path = package_dir.join("manifest.lnm");
+        if manifest_path.exists() {
+            if let Err(err @ DocError::UnsupportedFormat { .. }) = Self::open_manifest(package_dir)
+            {
+                return Err(err);
+            }
+            return Err(DocError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "manifest.lnm already exists",
+            )));
+        }
+
         first_page.validate()?;
 
         let mut locked_page = first_page.clone();
@@ -238,9 +250,10 @@ impl LnotePackager {
         let required_min_reader = compute_required_min_reader(
             package_dir,
             existing_min_reader,
+            &updated_base,
             &updated_dirty_pages,
             new_chunks,
-        );
+        )?;
 
         let basenote_bytes = serde_json::to_vec(&updated_base)
             .map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
@@ -607,37 +620,110 @@ fn load_existing_state(
 fn compute_required_min_reader(
     package_dir: &Path,
     existing_min_reader: Option<u32>,
+    updated_base: &BaseNoteMeta,
     dirty_pages: &[PageRecord],
     new_chunks: &[(Sha256Hex, Vec<u8>)],
-) -> u32 {
+) -> Result<u32, DocError> {
     let mut required =
         MIN_WRITER_READER_VERSION.max(existing_min_reader.unwrap_or(MIN_WRITER_READER_VERSION));
 
-    for (_, raw_payload) in new_chunks {
+    let mut new_chunks_by_hash: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
+    for (hash, raw_payload) in new_chunks {
         required = required.max(required_min_reader_for_raw_chunk(raw_payload));
+        new_chunks_by_hash
+            .entry(hash.as_str())
+            .or_default()
+            .push(raw_payload.as_slice());
     }
 
-    if required < MIN_READER_VERSION_INKB_V2 {
-        let new_chunk_hashes: BTreeSet<&str> =
-            new_chunks.iter().map(|(hash, _)| hash.as_str()).collect();
-        'pages: for page in dirty_pages {
-            for layer in &page.layers {
-                if let Some(ref hash) = layer.stroke_chunk {
-                    if !new_chunk_hashes.contains(hash.as_str()) {
-                        if let Ok(raw_payload) = chunk_store::read_chunk(package_dir, hash) {
-                            required =
-                                required.max(required_min_reader_for_raw_chunk(&raw_payload));
-                            if required >= MIN_READER_VERSION_INKB_V2 {
-                                break 'pages;
-                            }
-                        }
+    // Always validate every dirty page's referenced `layer.stroke_chunk` (both from `new_chunks`
+    // and on disk) even when `required` is already >= 3 so corrupt/non-INKB stroke chunks are
+    // never silently accepted or written.
+    for page in dirty_pages {
+        inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
+    }
+
+    // When `manifest.lnm` is missing, scan all non-dirty pages in `updated_base.page_order`
+    // so an existing clean page referencing an `INKB` v2 chunk keeps `minReader` at 3.
+    if existing_min_reader.is_none() {
+        let dirty_ids: BTreeSet<&str> = dirty_pages.iter().map(|p| p.id.as_str()).collect();
+        let mut recoverable_pages: Option<BTreeMap<PageId, PageRecord>> = None;
+
+        for page_id in &updated_base.page_order {
+            if dirty_ids.contains(page_id.as_str()) {
+                continue;
+            }
+            let generation = updated_base.page_generations.get(page_id).copied();
+            let clean_page = match read_page_raw(package_dir, page_id, generation) {
+                Ok(page) => Some(page),
+                Err(DocError::MissingPage(_)) => {
+                    if recoverable_pages.is_none() {
+                        let scanned = crate::recovery::scan_recoverable_pages(package_dir)?;
+                        let map: BTreeMap<PageId, PageRecord> =
+                            scanned.into_iter().map(|p| (p.id.clone(), p)).collect();
+                        recoverable_pages = Some(map);
                     }
+                    recoverable_pages
+                        .as_ref()
+                        .and_then(|map| map.get(page_id))
+                        .cloned()
                 }
+                Err(err) => return Err(err),
+            };
+
+            if let Some(ref page) = clean_page {
+                inspect_page_stroke_chunks(package_dir, page, &new_chunks_by_hash, &mut required)?;
             }
         }
     }
 
-    required
+    Ok(required)
+}
+
+fn inspect_page_stroke_chunks(
+    package_dir: &Path,
+    page: &PageRecord,
+    new_chunks_by_hash: &BTreeMap<&str, Vec<&[u8]>>,
+    required: &mut u32,
+) -> Result<(), DocError> {
+    for layer in &page.layers {
+        let Some(ref hash) = layer.stroke_chunk else {
+            continue;
+        };
+
+        if let Some(payloads) = new_chunks_by_hash.get(hash.as_str()) {
+            for raw_payload in payloads {
+                let chunk_reader =
+                    validate_raw_inkb_stroke_chunk(raw_payload).map_err(|reason| {
+                        DocError::MalformedPage(
+                            page.id.clone(),
+                            format!("invalid stroke_chunk {hash}: {reason}"),
+                        )
+                    })?;
+                *required = (*required).max(chunk_reader);
+            }
+        } else {
+            match chunk_store::read_chunk(package_dir, hash) {
+                Ok(raw_payload) => {
+                    let chunk_reader =
+                        validate_raw_inkb_stroke_chunk(&raw_payload).map_err(|reason| {
+                            DocError::MalformedPage(
+                                page.id.clone(),
+                                format!("invalid stroke_chunk {hash}: {reason}"),
+                            )
+                        })?;
+                    *required = (*required).max(chunk_reader);
+                }
+                Err(DocError::MissingChunk(_)) => {
+                    // Preserve existing missing-chunk recovery snapshot behavior: allow save
+                    // to proceed to `read_back_verify`, which writes a recovery snapshot and
+                    // returns `DocError::PostSaveVerificationFailed`.
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_basenote_for_generation(
@@ -1364,5 +1450,43 @@ mod tests {
         let opened = LnotePackager::open_basenote(&pkg)
             .expect("manifest with schemaChecksum: None must open cleanly");
         assert_eq!(opened.title, "Tampered Title");
+    }
+
+    #[test]
+    fn read_back_verify_catches_min_reader_mismatch() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let pkg = dir.path().join("rb_min_reader.lnote");
+
+        let p1 = test_page("01JPAGE0000000000000000001", 2);
+        let base = test_base("01JDOC00000000000000000003", &[&p1.id]);
+        let manifest = LnotePackager::create_empty(&pkg, &base, &p1).expect("create v1");
+        assert_eq!(manifest.min_reader, MIN_WRITER_READER_VERSION);
+
+        // Matching min_reader passes.
+        read_back_verify(&pkg, &manifest, &base, std::slice::from_ref(&p1))
+            .expect("matching manifest should pass read_back_verify");
+
+        // Expected min_reader = 3 while on-disk manifest has 2 -> must fail.
+        let mut expected_v3 = manifest.clone();
+        expected_v3.min_reader = crate::manifest::MIN_READER_VERSION_INKB_V2;
+        let err = read_back_verify(&pkg, &expected_v3, &base, std::slice::from_ref(&p1))
+            .expect_err("mismatched min_reader (expected 3, disk 2) must fail");
+        assert!(
+            err.contains("min_reader mismatch") && err.contains("expected 3, found 2"),
+            "unexpected read_back_verify error: {err}"
+        );
+
+        // On-disk min_reader = 3 while expected manifest has 2 -> must fail.
+        fs::write(
+            pkg.join("manifest.lnm"),
+            serde_json::to_vec(&expected_v3).expect("serialize v3 manifest"),
+        )
+        .expect("write v3 manifest");
+        let err_rev = read_back_verify(&pkg, &manifest, &base, std::slice::from_ref(&p1))
+            .expect_err("mismatched min_reader (expected 2, disk 3) must fail");
+        assert!(
+            err_rev.contains("min_reader mismatch") && err_rev.contains("expected 2, found 3"),
+            "unexpected reverse read_back_verify error: {err_rev}"
+        );
     }
 }
