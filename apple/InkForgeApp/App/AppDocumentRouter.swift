@@ -1,0 +1,76 @@
+import Foundation
+import Observation
+
+/// The workspace of one window and the note it has open.
+@MainActor
+@Observable
+final class AppDocumentRouter: WorkspaceDocumentRouter {
+    struct OpenedNote {
+        let id: String
+        let title: String
+        let document: any NoteDocument
+    }
+
+    let workspace: WorkspaceViewModel
+    private(set) var openedNote: OpenedNote?
+
+    private let environment: AppEnvironment
+    private let library: any NoteLibrary
+    @ObservationIgnored private var isOpening = false
+
+    init(environment: AppEnvironment, library: any NoteLibrary) {
+        self.environment = environment
+        self.library = library
+        workspace = WorkspaceViewModel(library: library)
+        workspace.documentRouter = self
+    }
+
+    func openDocument(note: WorkspaceNote) {
+        guard openedNote == nil, !isOpening else { return }
+        guard environment.claimNote(note.id, for: self) else {
+            workspace.alertMessage = "This note is already open in another window."
+            return
+        }
+        isOpening = true
+        Task {
+            defer { isOpening = false }
+            do {
+                let document = try await library.openNote(id: note.id)
+                guard !document.pages.isEmpty else { throw NoteLibraryError.damaged }
+                openedNote = OpenedNote(id: note.id, title: note.title, document: document)
+            } catch {
+                environment.releaseNote(note.id)
+                workspace.alertMessage = Self.openFailureMessage(for: error)
+            }
+        }
+    }
+
+    /// Call it after the editor has saved.
+    func close() {
+        guard let openedNote else { return }
+        environment.releaseNote(openedNote.id)
+        self.openedNote = nil
+        // Page counts and dates changed while the editor was open.
+        workspace.reload()
+    }
+
+    // The workspace offers none of these while their features are missing.
+    func startVoiceRecording(inFolderID: String?) {}
+    func exportDocuments(notes: [WorkspaceNote]) {}
+    func mergeDocuments(notes: [WorkspaceNote]) {}
+
+    static func openFailureMessage(for error: any Error) -> String {
+        switch error as? NoteLibraryError {
+        case .needsNewerApp?:
+            "This note was saved by a newer version of the app. Update the app to open it. The note was not changed."
+        case .damaged?:
+            "This note is damaged and cannot be opened. The file was not changed."
+        case .notFound?:
+            "This note no longer exists."
+        case .storage(let reason)?:
+            "The note could not be opened. \(reason)"
+        case nil:
+            "The note could not be opened. \(error.localizedDescription)"
+        }
+    }
+}
