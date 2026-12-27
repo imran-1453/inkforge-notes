@@ -995,27 +995,37 @@ fn check_page_exhaustion<T: Copy + PartialEq + core::fmt::Debug>(
     assert_eq!(patch, PATCH_MARKER);
 }
 
+/// The capacity of the engine is no limit for a stroke: some seconds of writing need more
+/// vertices, and the stroke must not vanish when the pen lifts or the page is opened again.
 #[test]
-fn page_render_engine_limits_take_priority_over_caller_capacity() {
-    let points = horizontal_stroke(10.0, 20.0, 4, 2.5);
-    for cap in [1, 512] {
-        check_page_exhaustion(
-            ink_page_render_ribbon_into,
-            RIBBON_MARKER,
-            fountain_brush(),
-            TestEngine::new(1, 512),
-            &points,
-            cap,
-        );
-        check_page_exhaustion(
-            ink_page_render_stamps_into,
-            STAMP_MARKER,
-            pencil_brush(),
-            TestEngine::new(512, 1),
-            &points,
-            cap,
-        );
-    }
+fn page_render_draws_strokes_larger_than_the_nominal_capacity() {
+    let points: Vec<StrokePoint> = horizontal_stroke(0.0, 0.0, 3_000, 2.5)
+        .into_iter()
+        .enumerate()
+        .map(|(index, point)| StrokePoint {
+            x: index as f32 * 0.5,
+            y: 200.0 + 40.0 * (index as f32 * 0.2).sin(),
+            ..point
+        })
+        .collect();
+    let mut engine = TestEngine::new(16_384, 8_192);
+    store_test_stroke(&mut engine, fountain_brush(), &points);
+    let mut output = vec![RIBBON_MARKER; 200_000];
+    let mut patch = PATCH_MARKER;
+    // SAFETY: The output holds every vertex it claims to, and the patch is a distinct object.
+    let packed = unsafe {
+        ink_page_render_ribbon_into(
+            engine.as_mut_ptr(),
+            11,
+            22,
+            output.as_mut_ptr(),
+            output.len(),
+            &raw mut patch,
+        )
+    };
+    assert_ne!(packed, PACKED_ERROR_SENTINEL);
+    assert!(patch.vertex_count > 16_384, "{}", patch.vertex_count);
+    assert!(patch.dirty_min[0] < 1.0 && patch.dirty_max[0] > 1_499.0);
 }
 
 #[test]

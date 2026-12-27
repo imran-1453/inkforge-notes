@@ -136,7 +136,7 @@ fn live_drawing_makes_no_heap_allocation() {
     let mut full = vec![InkVertex::default(); 60_000];
     let mut stamps = vec![StampInstance::default(); 60_000];
     let handwriting = samples(240, 0.02);
-    // More than one tessellator pass, so ribbons are drawn in halves. Pencil stamps would not fit.
+    // Long enough for the brushes to lengthen their segments. Pencil stamps would not fit.
     let endless = samples(1_100, 0.05);
 
     for kind in [

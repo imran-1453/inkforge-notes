@@ -57,9 +57,9 @@ use self::packing::pack_delta_checked;
 const MIN_PENDING_CAPACITY: usize = 256;
 const DEFAULT_PREDICTED_CAPACITY: usize = 256;
 const DEFAULT_SPLIT_CAPACITY: usize = 64;
-/// Expanded triangle list of the largest stroke the brush engine can draw. The same for every
-/// engine, so a stroke that one could finish can be reopened in any other.
-const MESH_CAPACITY: usize = DEFAULT_RIBBON_INDEX_CAPACITY;
+/// Smallest number of centerline samples an engine has room to draw, even if it takes few points:
+/// long segments are split.
+const MIN_MESH_SAMPLES: usize = 4096;
 /// Strokes no longer than this many pen widths keep the points they were drawn with.
 const SHORT_STROKE_WIDTHS: f32 = 4.0;
 const MIN_STAMP_SCRATCH_CAPACITY: usize = 512;
@@ -161,10 +161,8 @@ struct PendingStrokeEnd {
     gesture_kind: u8,
     final_points: Vec<StrokePoint>,
     scribble_targets: Vec<u64>,
-    dirty_min: [f32; 2],
-    dirty_max: [f32; 2],
-    /// `OutOfMemory` if the picture does not fit the engine. The points are complete either way.
-    status: InkFfiStatus,
+    /// Known once drawn. The vertices themselves are drawn again when the caller has room.
+    vertex_count: usize,
 }
 
 /// Spatial hit-query adapter bridging [`PageSpatialIndex`] into `ink-brushes` [`ScribbleDetector`].
@@ -212,11 +210,12 @@ pub struct InkEngine {
     baked_live_points: Vec<StrokePoint>,
     last_sample_timestamp: Option<f64>,
     last_finished_points: Vec<StrokePoint>,
-    scratch_out_full: Vec<InkVertex>,
+    /// The mesh of the current call. Every call draws its own.
     scratch_out_ribbon: Vec<InkRibbonVertex>,
+    /// Frames of `scratch_out_ribbon`, for calls that write [`InkVertex`].
+    scratch_out_frames: Vec<RibbonVertexFrame>,
     scratch_out_stamps: Vec<StampInstance>,
     pending_end: Option<PendingStrokeEnd>,
-    pending_end_verts: Vec<InkVertex>,
     pending_eraser_splits: Vec<EraserSplitDescriptorC>,
     pending_eraser_points: Vec<StrokePoint>,
     spatial_index: PageSpatialIndex,
@@ -225,8 +224,6 @@ pub struct InkEngine {
     next_internal_id: u64,
     next_replacement_lo: u64,
     max_pending_capacity: usize,
-    max_vertex_capacity: usize,
-    max_stamp_capacity: usize,
     last_error: Cell<InkFfiStatus>,
 }
 
@@ -269,33 +266,92 @@ const fn status_from_render_error(err: BrushRenderError) -> InkFfiStatus {
     }
 }
 
-/// Vertex layout a brush mesh can be written in.
-trait StrokeVertex: Copy {
-    fn from_ribbon(vertex: InkRibbonVertex, frame: RibbonVertexFrame) -> Self;
-    fn position(&self) -> [f32; 2];
+/// Expanded triangle list in engine memory of fixed size.
+trait MeshBuffer {
+    /// Vertex layout the caller gets.
+    type Vertex: Copy;
+
+    fn vertices(&self) -> &[InkRibbonVertex];
+    fn capacity(&self) -> usize;
+    fn push(&mut self, vertex: InkRibbonVertex, frame: RibbonVertexFrame);
+    fn clear(&mut self);
+
+    /// # Safety
+    /// `out` must be aligned, writable for all `vertices` and must not overlap them.
+    unsafe fn write_to(&self, out: *mut Self::Vertex);
 }
 
-impl StrokeVertex for InkRibbonVertex {
-    #[inline]
-    fn from_ribbon(vertex: InkRibbonVertex, _frame: RibbonVertexFrame) -> Self {
-        vertex
+impl MeshBuffer for Vec<InkRibbonVertex> {
+    type Vertex = InkRibbonVertex;
+
+    fn vertices(&self) -> &[InkRibbonVertex] {
+        self
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity()
     }
 
     #[inline]
-    fn position(&self) -> [f32; 2] {
-        self.pos
+    fn push(&mut self, vertex: InkRibbonVertex, _frame: RibbonVertexFrame) {
+        self.push(vertex);
+    }
+
+    fn clear(&mut self) {
+        self.clear();
+    }
+
+    unsafe fn write_to(&self, out: *mut InkRibbonVertex) {
+        // SAFETY: Upheld by the caller.
+        let _ = unsafe { write_slice_uninit(out, self) };
     }
 }
 
-impl StrokeVertex for InkVertex {
-    #[inline]
-    fn from_ribbon(vertex: InkRibbonVertex, frame: RibbonVertexFrame) -> Self {
-        frame.widen(vertex)
+/// Mesh for [`InkVertex`] output. Kept as ribbon vertices and frames, which take 36 instead of 56
+/// bytes and share their memory with the ribbon path.
+struct FullMesh<'a> {
+    vertices: &'a mut Vec<InkRibbonVertex>,
+    frames: &'a mut Vec<RibbonVertexFrame>,
+}
+
+impl<'a> FullMesh<'a> {
+    fn cleared(
+        vertices: &'a mut Vec<InkRibbonVertex>,
+        frames: &'a mut Vec<RibbonVertexFrame>,
+    ) -> Self {
+        vertices.clear();
+        frames.clear();
+        Self { vertices, frames }
+    }
+}
+
+impl MeshBuffer for FullMesh<'_> {
+    type Vertex = InkVertex;
+
+    fn vertices(&self) -> &[InkRibbonVertex] {
+        self.vertices
+    }
+
+    fn capacity(&self) -> usize {
+        self.vertices.capacity().min(self.frames.capacity())
     }
 
     #[inline]
-    fn position(&self) -> [f32; 2] {
-        self.pos
+    fn push(&mut self, vertex: InkRibbonVertex, frame: RibbonVertexFrame) {
+        self.vertices.push(vertex);
+        self.frames.push(frame);
+    }
+
+    fn clear(&mut self) {
+        self.vertices.clear();
+        self.frames.clear();
+    }
+
+    unsafe fn write_to(&self, out: *mut InkVertex) {
+        for (i, (&vertex, frame)) in self.vertices.iter().zip(self.frames.iter()).enumerate() {
+            // SAFETY: `i` is below the number of vertices, which `out` holds per caller contract.
+            unsafe { out.add(i).write(frame.widen(vertex)) };
+        }
     }
 }
 
@@ -429,10 +485,10 @@ fn laser_trail_frame(verts: &[InkRibbonVertex], idx: usize) -> Option<RibbonVert
 /// is engine memory of fixed size.
 ///
 /// Stamps are not triangles, so [`BrushRenderOutput::Stamps`] appends nothing.
-fn append_triangles<V: StrokeVertex>(
+fn append_triangles<M: MeshBuffer>(
     output: &BrushRenderOutput<'_>,
     extra_flags: u32,
-    dst: &mut Vec<V>,
+    dst: &mut M,
 ) -> Result<(), InkFfiStatus> {
     let (verts, frames, indices) = match *output {
         BrushRenderOutput::Ribbon {
@@ -448,7 +504,7 @@ fn append_triangles<V: StrokeVertex>(
         } => (trail_vertices, None, trail_indices),
         BrushRenderOutput::Stamps { .. } => return Ok(()),
     };
-    let Some(new_len) = dst.len().checked_add(indices.len()) else {
+    let Some(new_len) = dst.vertices().len().checked_add(indices.len()) else {
         return Err(InkFfiStatus::OutOfMemory);
     };
     if new_len > dst.capacity() {
@@ -465,17 +521,17 @@ fn append_triangles<V: StrokeVertex>(
         };
         let mut vertex = vertex;
         vertex.flags |= extra_flags;
-        dst.push(V::from_ribbon(vertex, frame));
+        dst.push(vertex, frame);
     }
     Ok(())
 }
 
 /// Draws points that already carry the brush's widths, exactly as a reopened document does.
-fn append_baked_stroke<V: StrokeVertex>(
+fn append_baked_stroke<M: MeshBuffer>(
     brush_engine: &mut BrushEngine,
     state: &StrokeRenderState,
     points: &[StrokePoint],
-    dst: &mut Vec<V>,
+    dst: &mut M,
 ) -> Result<(), InkFfiStatus> {
     let output = brush_engine
         .render_persisted_stroke(&state.desc, points, state.stroke_seed)
@@ -508,13 +564,13 @@ fn bake_points(
 ///
 /// Both vertex layouts and `ink_stroke_end` share this route (bake, then draw the baked points),
 /// so lifting the pen or reopening the document cannot change a stroke's look.
-fn append_live_stroke<V: StrokeVertex>(
+fn append_live_stroke<M: MeshBuffer>(
     brush_engine: &mut BrushEngine,
     active: &StrokeRenderState,
     points: &[StrokePoint],
     predicted: &[StrokePoint],
     baked: &mut Vec<StrokePoint>,
-    dst: &mut Vec<V>,
+    dst: &mut M,
 ) -> Result<usize, InkFfiStatus> {
     let desc = &active.desc;
     if points.is_empty() || is_stamp_brush(desc.kind) {
@@ -525,12 +581,12 @@ fn append_live_stroke<V: StrokeVertex>(
             .render_stroke(desc, points, active.stroke_seed)
             .map_err(status_from_render_error)?;
         append_triangles(&output, 0, dst)?;
-        return Ok(dst.len());
+        return Ok(dst.vertices().len());
     }
 
     bake_points(brush_engine, desc, points, baked)?;
     append_baked_stroke(brush_engine, active, baked, dst)?;
-    let committed = dst.len();
+    let committed = dst.vertices().len();
 
     if !predicted.is_empty() && desc.accepts_predicted_samples() {
         let anchor = baked.last().copied();
@@ -551,16 +607,17 @@ fn append_live_stroke<V: StrokeVertex>(
 /// Copies a triangle mesh and its patch header to the caller.
 ///
 /// # Safety
-/// `out_verts` must be non-null, aligned for `V`, valid for writes of `out_cap` elements and must
-/// not overlap `verts`. When non-null, `out_patch` must be aligned and writable.
-unsafe fn write_mesh<V: StrokeVertex>(
+/// `out_verts` must be non-null, aligned, valid for writes of `out_cap` elements and must not
+/// overlap `mesh`. When non-null, `out_patch` must be aligned and writable.
+unsafe fn write_mesh<M: MeshBuffer>(
     state: &StrokeRenderState,
-    verts: &[V],
+    mesh: &M,
     committed: usize,
-    out_verts: *mut V,
+    out_verts: *mut M::Vertex,
     out_cap: usize,
     out_patch: *mut StrokePatchHeader,
 ) -> Result<u64, InkFfiStatus> {
+    let verts = mesh.vertices();
     if verts.len() > out_cap {
         return Err(InkFfiStatus::BufferTooSmall);
     }
@@ -570,8 +627,8 @@ unsafe fn write_mesh<V: StrokeVertex>(
         u32::try_from(committed).map_err(|_| InkFfiStatus::InvalidArgument)?;
 
     // SAFETY: `out_verts` holds `out_cap >= verts.len()` elements per caller contract.
-    let _ = unsafe { write_slice_uninit(out_verts, verts) };
-    let (dirty_min, dirty_max) = compute_aabb(verts.iter().map(V::position));
+    unsafe { mesh.write_to(out_verts) };
+    let (dirty_min, dirty_max) = compute_aabb(verts.iter().map(|v| v.pos));
     // SAFETY: Caller verified `out_patch` is null or aligned and writable.
     unsafe {
         write_optional_uninit(
@@ -664,6 +721,13 @@ impl InkEngine {
         let max_pending_capacity = max_vertex_capacity.max(MIN_PENDING_CAPACITY);
         let stamp_cap =
             max_stamp_capacity.clamp(MIN_STAMP_SCRATCH_CAPACITY, MAX_STAMP_SCRATCH_CAPACITY);
+        // Two samples per point, up to what the largest brush engine draws. An engine that takes
+        // fewer points gets a proportional share of the default mesh.
+        let brush_points = max_pending_capacity.min(DEFAULT_RIBBON_POINT_CAPACITY);
+        let mesh_samples =
+            (2 * brush_points).clamp(MIN_MESH_SAMPLES, DEFAULT_RIBBON_POINT_CAPACITY);
+        let mesh_share = |capacity: usize| capacity / DEFAULT_RIBBON_POINT_CAPACITY * mesh_samples;
+        let index_cap = mesh_share(DEFAULT_RIBBON_INDEX_CAPACITY);
 
         let pending = preallocate(max_pending_capacity)?;
         let predicted_samples = preallocate(DEFAULT_PREDICTED_CAPACITY)?;
@@ -673,18 +737,17 @@ impl InkEngine {
         let scratch_live_points = preallocate(max_pending_capacity)?;
         let baked_live_points = preallocate(max_pending_capacity)?;
         let last_finished_points = preallocate(max_pending_capacity)?;
-        let scratch_out_full = preallocate(MESH_CAPACITY)?;
-        let scratch_out_ribbon = preallocate(MESH_CAPACITY)?;
+        let scratch_out_ribbon = preallocate(index_cap)?;
+        let scratch_out_frames = preallocate(index_cap)?;
         let scratch_out_stamps = preallocate(stamp_cap)?;
-        let pending_end_verts = preallocate(MESH_CAPACITY)?;
         let pending_eraser_splits = preallocate(DEFAULT_SPLIT_CAPACITY)?;
         let pending_eraser_points = preallocate(max_pending_capacity)?;
 
         let pipeline = Box::new(LiveStrokePipeline::new(InkPipelineOptions::default()).ok()?);
         let brush_engine = Box::new(BrushEngine::with_capacities(
-            DEFAULT_RIBBON_POINT_CAPACITY,
-            DEFAULT_RIBBON_VERTEX_CAPACITY,
-            DEFAULT_RIBBON_INDEX_CAPACITY,
+            brush_points,
+            mesh_share(DEFAULT_RIBBON_VERTEX_CAPACITY),
+            index_cap,
             stamp_cap,
         ));
 
@@ -701,11 +764,10 @@ impl InkEngine {
             baked_live_points,
             last_sample_timestamp: None,
             last_finished_points,
-            scratch_out_full,
             scratch_out_ribbon,
+            scratch_out_frames,
             scratch_out_stamps,
             pending_end: None,
-            pending_end_verts,
             pending_eraser_splits,
             pending_eraser_points,
             spatial_index: PageSpatialIndex::new(),
@@ -714,8 +776,6 @@ impl InkEngine {
             next_internal_id: 1,
             next_replacement_lo: 1,
             max_pending_capacity,
-            max_vertex_capacity,
-            max_stamp_capacity,
             last_error: Cell::new(InkFfiStatus::Ok),
         })
     }
@@ -850,7 +910,6 @@ impl InkEngine {
         self.baked_live_points.clear();
         self.last_sample_timestamp = None;
         self.pending_end = None;
-        self.pending_end_verts.clear();
     }
 
     /// Tessellates the active stroke (+ optional transient predicted continuation) into `out_verts`.
@@ -871,18 +930,18 @@ impl InkEngine {
             return Err(InkFfiStatus::StrokeNotActive);
         };
         self.collect_live_points();
-        self.scratch_out_full.clear();
+        let mut mesh =
+            FullMesh::cleared(&mut self.scratch_out_ribbon, &mut self.scratch_out_frames);
         let committed = append_live_stroke(
             &mut self.brush_engine,
             &active,
             &self.scratch_live_points,
             &self.predicted_points,
             &mut self.baked_live_points,
-            &mut self.scratch_out_full,
+            &mut mesh,
         )?;
-        let verts = &self.scratch_out_full;
         // SAFETY: Upheld by the caller.
-        unsafe { write_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
+        unsafe { write_mesh(&active, &mesh, committed, out_verts, out_cap, out_patch) }
     }
 
     /// [`Self::tessellate_active_full`] in the lightweight 24-byte `InkRibbonVertex` layout.
@@ -993,7 +1052,7 @@ impl InkEngine {
         }
     }
 
-    /// Fills `pending_end_verts` with the finished stroke and returns the area it changes.
+    /// Fills the scratch mesh with the finished stroke and returns the area it changes.
     ///
     /// A stroke too large for the engine's fixed buffers yields no vertices and `OutOfMemory`,
     /// but it is finished all the same: left open, it could never be saved.
@@ -1002,6 +1061,11 @@ impl InkEngine {
         active: &StrokeRenderState,
         points: &[StrokePoint],
     ) -> ([f32; 2], [f32; 2], InkFfiStatus) {
+        let mut mesh =
+            FullMesh::cleared(&mut self.scratch_out_ribbon, &mut self.scratch_out_frames);
+        if points.is_empty() {
+            return ([0.0; 2], [0.0; 2], InkFfiStatus::Ok);
+        }
         if is_stamp_brush(active.desc.kind) {
             // This call has no stamp output. The caller draws the exported points as stamps and
             // still needs to know where.
@@ -1014,12 +1078,7 @@ impl InkEngine {
             }
         } else {
             let drawn = if active.desc.is_persistent() {
-                append_baked_stroke(
-                    &mut self.brush_engine,
-                    active,
-                    points,
-                    &mut self.pending_end_verts,
-                )
+                append_baked_stroke(&mut self.brush_engine, active, points, &mut mesh)
             } else {
                 append_live_stroke(
                     &mut self.brush_engine,
@@ -1027,15 +1086,15 @@ impl InkEngine {
                     points,
                     &[],
                     &mut self.baked_live_points,
-                    &mut self.pending_end_verts,
+                    &mut mesh,
                 )
                 .map(|_| ())
             };
             if drawn.is_ok() {
-                let (lo, hi) = compute_aabb(self.pending_end_verts.iter().map(|v| v.pos));
+                let (lo, hi) = compute_aabb(mesh.vertices.iter().map(|v| v.pos));
                 return (lo, hi, InkFfiStatus::Ok);
             }
-            self.pending_end_verts.clear();
+            mesh.clear();
         }
         // A flat pencil, the widest case, reaches 3.3 widths off its path.
         let base = effective_stroke_width(&active.brush);
@@ -1135,20 +1194,11 @@ impl InkEngine {
                 }
             };
 
-        self.pending_end_verts.clear();
-        let (dirty_min, dirty_max, status) =
-            if gesture_kind == GESTURE_SCRIBBLE_ERASED || final_points.is_empty() {
-                ([0.0; 2], [0.0; 2], InkFfiStatus::Ok)
-            } else {
-                self.draw_finished_stroke(active, &final_points)
-            };
         self.pending_end = Some(PendingStrokeEnd {
             gesture_kind,
             final_points,
             scribble_targets,
-            dirty_min,
-            dirty_max,
-            status,
+            vertex_count: 0,
         });
         Ok(())
     }
@@ -1507,7 +1557,6 @@ pub unsafe extern "C" fn ink_stroke_begin(
         engine.scratch_live_points.clear();
         engine.last_sample_timestamp = None;
         engine.pending_end = None;
-        engine.pending_end_verts.clear();
         engine.active_stroke = Some(StrokeRenderState::new(
             stroke_id_lo,
             stroke_id_hi,
@@ -1897,21 +1946,30 @@ pub unsafe extern "C" fn ink_stroke_end(
             return status;
         }
 
-        let required = engine.pending_end_verts.len();
-        if required > out_cap {
+        let Some(mut prepared) = engine.pending_end.take() else {
+            return InkFfiStatus::InternalPanic;
+        };
+        let mut drawn = ([0.0; 2], [0.0; 2], InkFfiStatus::Ok);
+        if prepared.vertex_count <= out_cap {
+            drawn = engine.draw_finished_stroke(&active, &prepared.final_points);
+            prepared.vertex_count = engine.scratch_out_ribbon.len();
+        }
+        if prepared.vertex_count > out_cap {
+            engine.pending_end = Some(prepared);
             return InkFfiStatus::BufferTooSmall;
         }
-        let Ok(written_u32) = u32::try_from(required) else {
+        let (dirty_min, dirty_max, status) = drawn;
+        let Ok(written_u32) = u32::try_from(prepared.vertex_count) else {
             return InkFfiStatus::InvalidArgument;
         };
 
-        let Some(prepared) = engine.pending_end.take() else {
-            return InkFfiStatus::InternalPanic;
+        let mesh = FullMesh {
+            vertices: &mut engine.scratch_out_ribbon,
+            frames: &mut engine.scratch_out_frames,
         };
-
-        // SAFETY: Output pointers validated above and `out_cap >= required`.
+        // SAFETY: Output pointers validated above and `out_cap >= vertex_count`.
         unsafe {
-            let _ = write_slice_uninit(out_verts, &engine.pending_end_verts);
+            mesh.write_to(out_verts);
             write_optional_uninit(
                 out_patch,
                 StrokePatchHeader {
@@ -1921,8 +1979,8 @@ pub unsafe extern "C" fn ink_stroke_end(
                     vertex_count: written_u32,
                     frozen_vertex_count: written_u32,
                     stamp_count: 0,
-                    dirty_min: prepared.dirty_min,
-                    dirty_max: prepared.dirty_max,
+                    dirty_min,
+                    dirty_max,
                 },
             );
         }
@@ -1965,7 +2023,7 @@ pub unsafe extern "C" fn ink_stroke_end(
         unsafe {
             write_optional_uninit(out_gesture_kind, prepared.gesture_kind);
         }
-        prepared.status
+        status
     };
     // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
     unsafe { with_engine_status(eng, op) }
@@ -2267,9 +2325,6 @@ pub unsafe extern "C" fn ink_page_render_ribbon_into(
         let verts = &mut engine.scratch_out_ribbon;
         verts.clear();
         append_baked_stroke(&mut engine.brush_engine, &state, points, verts)?;
-        if verts.len() > engine.max_vertex_capacity {
-            return Err(InkFfiStatus::OutOfMemory);
-        }
         // SAFETY: Output pointers validated above. The caller guarantees lifetime and exclusivity.
         unsafe { write_mesh(&state, verts, verts.len(), out_verts, out_cap, out_patch) }
     };
@@ -2311,9 +2366,6 @@ pub unsafe extern "C" fn ink_page_render_stamps_into(
         else {
             return Err(InkFfiStatus::InvalidArgument);
         };
-        if instances.len() > engine.max_stamp_capacity {
-            return Err(InkFfiStatus::OutOfMemory);
-        }
         // SAFETY: Output pointers validated above. The caller guarantees lifetime and exclusivity.
         unsafe { write_stamps(&state, instances, out_stamps, out_cap, out_patch) }
     };
