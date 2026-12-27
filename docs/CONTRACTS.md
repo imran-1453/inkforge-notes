@@ -683,6 +683,70 @@ pub struct RemoteObjectMeta {
 - Sonuç doğrulandıktan ve depo sayaçları güncellendikten sonra yöntem etkin nesil numarasını (`u64`) döndürür. **Her başarılı kayıtta oturum sayfa vuruşlarını bellekten bırakır.** Oturum açık kalır, sonraki okuma veriyi paketten yükler. Hata olursa bekleyen değişiklikler korunur. Manifest geçişinden sonraki hatada yeniden denemeden önce etkin nesil okunur ve depo onunla uzlaştırılır.
 - Geçersiz istek, açık olmayan belge, belgeye ait olmayan sayfa, sayfada bulunmayan katmana yazma, yinelenen vuruş kimliği, geçersiz fırça, lazer (`brush_kind = 8`), sonlu olmayan veya codec aralığı dışındaki giriş `InvalidArgument` verir. Bozuk disk verisi, eksik parça, tutarsız kimlik veya codec hatası `CorruptPackage` verir. Çözülen vuruş sayısı katman, sayfa ve belge sayaçlarıyla ilgili kapsamda karşılaştırılır. Fark `IntegrityMismatch`, disk veya SQLite hatası `StorageIo`, bellek bütçesi aşımı `OomBudgetExceeded` verir.
 
+### 4.4. Şablon ve kasa (T-028, sözleşme taslağı)
+
+İmran ve Süleyman'ın §9 onayına sunulur. Yeni çağrılar §4.2'deki `DocumentSessionApi` ile aynı `DocumentSession` nesnesindedir. Mevcut imzalar, kayıtlar ve Swift `NoteLibrary.createNote(title:folderID:)` korunur. `create_document` kasa açıkken de şifresiz A4 oluşturur. Swift yeni işlemleri ayrı protokollerle sunar.
+
+```rust
+enum TemplateApplyScope { CurrentPage, AllPages }
+enum VaultStatus { NotCreated, Locked, Unlocked }
+enum VaultCredential {
+    Passphrase { utf8: Vec<u8> },
+    Recovery { key: Vec<u8> },
+    Biometric { device_key: Vec<u8> },
+}
+
+fn create_document_with_template(&self, title: String, folder_id: Option<String>, template_spec_json: String, in_vault: bool) -> Result<DocumentMetaRecord, InkCoreError>;
+fn apply_template(&self, doc_id: String, page_id: String, scope: TemplateApplyScope, template_spec_json: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
+fn create_vault(&self, passphrase_utf8: Vec<u8>, device_key: Option<Vec<u8>>) -> Result<Vec<u8>, InkCoreError>;
+fn unlock_vault(&self, credential: VaultCredential) -> Result<(), InkCoreError>;
+fn lock_vault(&self) -> Result<(), InkCoreError>;
+fn change_vault_passphrase(&self, credential: VaultCredential, new_passphrase_utf8: Vec<u8>) -> Result<(), InkCoreError>;
+fn vault_status(&self) -> Result<VaultStatus, InkCoreError>;
+```
+
+**Şablon.** `template_spec_json`, T-028a `PaperTemplateSpec` nesnesinin UTF-8 JSON karşılığıdır. Tüm alanlar zorunludur.
+
+```json
+{"schemaVersion":1,"id":"ruled-a4","style":"ruled","paperSize":{"kind":"a4"},"orientation":"portrait","backgroundRgba":4294967295,"primaryLineRgba":3520453631,"accentLineRgba":4014220441,"spacingPt":22.68,"lineWidthPt":0.5,"marginsPt":[24,24,24,24]}
+```
+
+- `schemaVersion` = 1, `id` kırpıldığında boş olamaz. `style` değerleri `blank`, `ruled`, `collegeRule`, `grid`, `dotGrid`, `cornellRuled`, `cornellGrid`, `mcKinsey`, `singleColumnMargin`, `twoColumnEqual`, `twoColumnLeft`, `threeColumn`, `musicStaff`, `isometricGrid`, `hexGrid`, `ebbinghausReview` ile sınırlıdır.
+- `paperSize.kind` değerleri `a3`, `a4`, `a5`, `a6`, `letter`, `legal`, `tabloid` ve `custom` olur. `custom` ayrıca `width_pt` ve `height_pt` taşır. `orientation` değeri `portrait` veya `landscape` olur. Renkler `u32` (RRGGBBAA), ölçüler sonlu `f32` puntodur. Aralık ve çizgi kalınlığı pozitiftir. Kenar boşlukları [sol, üst, sağ, alt] sırasıyla sıfır veya pozitiftir ve içeride pozitif alan kalmalıdır. §8.5 görünüm tercihleri şablona işlenmez.
+- Oluşturma §4.3'ü izler. §5.3 özetindeki `BaseNoteMeta` için `default_template` seçilen JSON nesnesidir. İlk sayfa bu değeri devralır. Boyutu `paper_size.dimensions_pt(orientation)` belirler. `list_pages` önce `PageRecord.template_override`, sonra eski kayıtlarda `PageRow.template_json`, sonra belge varsayılanını okur. Eksik değer, boş metin, `null` ve `{}` atlanır. Hiçbiri yoksa `{}` döner ve mevcut boyutta boş kâğıt çizilir. Okuma eski kaydı değiştirmez.
+- `apply_template` açık belgede etkin `page_id` üyeliğini doğrular. `CurrentPage` yalnız o sayfanın şablonunu değiştirir. `AllPages` varsayılanı değiştirir ve tüm prosedürel sayfaların özel şablonlarını kaldırır. Spec 09 §7.3 gereği PDF sayfaları değişmez ve varsayılanı devralmaz. T-028a motoru tam sayfa kümesini doğrularken PDF kayıtlarını değişiklikten dışlamalıdır. Tekil PDF hedefi veya prosedürel sayfası olmayan belge reddedilir. Mevcut sayfalarda çizim sınırını sayfa boyutu belirler. Boyut, dönüş ve mürekkep korunur.
+- İşlem ve geçmiş kaydı bellekte bölünmezdir. Değişiklikten önce yalnız SQLite'ta bulunan geçerli eski şablonlar oturumda özel sayfa değeri olarak geçmişe alınır. Geri alma, kayıt ve yeniden açma aynı etkin şablonu korur. `list_pages` sonucu hemen yansıtır. `save_document_atomic` vuruş değişmese de etkilenen sayfaları ve varsayılanı aynı nesilde kaydeder. Oturumda değişen sayfalar SQLite değerini atlar. Kayıt, kaldırılmış özel değerleri SQLite'tan da temizler. Kayıt hatasında §4.3 geçerlidir.
+- **Geri alma kararı.** T-026'da şablon komutu yoktur. Öneri, sayfa başına bir `UndoCommand::SetPageTemplate` komutunu tek `PageEdit` işleminde toplamaktır. Her komut eski ve yeni özel değeri (yokluk dahil), ilk komut varsa varsayılan değişikliğini de taşır. Aynı `actor_id` için `undo_scoped` ve `redo_scoped` birer adım kullanır. İkinci seçenek, oturumun T-028a `TemplateChange` kayıtlarını ters değişikliklerle birlikte T-026 işlemleriyle ortak sırada tutmasıdır. Bu seçenek iki geçmişin sırasını eşlemeyi gerektirir.
+
+**Kasa.** Çalışma alanında tek kasa vardır. `vault_status` tüm pencerelerin ortak durumunu döndürür. `is_vault_encrypted` kalıcı üyeliği belirtir, kilit açılınca değişmez. `in_vault = true` yalnız açık kasada kabul edilir. Rust her kasa belgesi için ilk yazımdan önce ayrı DEK üretir.
+
+- `create_vault` yalnız `NotCreated` durumunda çalışır. Rust, Spec 05 T-028 §3.2 ve §4 uyarınca `INKV` v1 başlığını oluşturur, kasayı açar ve rastgele 24 bayt kurtarma anahtarını bir kez döndürür. Swift yalnız yerel gösterim için tutar. `unlock_vault` kilitli kasada seçilen yöntemi doğrular. Başarıda `Unlocked` durumuna geçer. Hata durumu değiştirmez.
+- Yeni parola en az 8 karakter ve küçük harf, büyük harf, rakam, simge sınıflarından en az ikisini içerir. Rust, Argon2id (65 536 KiB, t=3, p=4) ile KEK türetir. `change_vault_passphrase` mevcut parolayı veya kurtarma anahtarını yeniden doğrular, yeni tuz ve nonce ile yalnız parola üzerinden MEK sarmasını atomik yeniler. Durum, kurtarma sarması, DEK ve içerik değişmez.
+- Swift parolayı UTF-8 baytları, diğer sırları ham baytlar olarak iletir. Uygulamanın denetimindeki geçici tamponlar başarı, hata ve iptalde çağrı sonunda, kurtarma çıktısı gösterim kapanınca silinir. Sırlar günlüğe, panoya, buluta veya tercihlere yazılmaz. UniFFI ve Swift'in yönettiği kopyalar için silme garantisi varsayılmaz. **Ham MEK ve DEK Rust'tan çıkmaz.** KEK işlem sonunda, MEK ve açık DEK'ler en geç kilitte `ZeroizeOnDrop` ile silinir.
+- `lock_vault` yinelenebilir. Elle kilitleme, arka plana geçiş veya açılıştan itibaren 300 000 ms dolması (0 ise hemen) tüm pencerelerde erişimi keser. Kilit yeni işlemleri durdurur, devam eden işlemlerin sonuçlarını gizler, kasadaki belge oturumlarını geçersiz kılar ve çözülmüş önbellekleri temizler. Kilit sırasında bekleyen değişiklikler anahtarlar silinmeden önce şifreli kurtarma kaydına alınır. Yazma hatası bildirilir ve kilidi engellemez. Sonraki erişimde kasa ve belge yeniden açılır.
+
+**İki geliştiricinin kararı gereken noktalar**
+
+1. Kurtarma KEK'i nasıl türetilecek? Öneri, Spec 05'teki ayrı `recovery_salt` ile aynı Argon2id parametrelerini, ayrı nonce ve `inkforge:vault:recovery:v1` AAD değerini kullanmaktır. Yalnız `recovery_wrapped_mek` ve çözüm için gerekli üstveri saklanır.
+2. Face ID / Touch ID için Keychain ne saklayacak? Spec 05'teki ham MEK aktarımı yukarıdaki sınırla çelişir. Öneri, Swift'in isteğe bağlı 32 bayt rastgele cihaz anahtarını `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` ve `.biometryCurrentSet` ile saklamasıdır. Rust bu anahtarla MEK'i ayrı, yalnız cihazda tutulan bir zarfa sarar. Biyometri değişince parola gerekir.
+
+**Kayıt ve erişim.** Aşağıdaki kurallar kasadaki belgeler için §4.3 ve §5.1–5.3'ü tamamlar.
+
+- Şablon tek başına `minReader` artırmaz. Şifreli paket ilk nesilden itibaren `encryptedVault: true` ve `minReader = max(mevcut gereksinim, VAULT_READER)` taşır. Önerilen `VAULT_READER` değeri 4'tür ve kasayı desteklemeyen tüm okuyuculardan büyük olmalıdır. §5.2 kapısı kilit kontrolünden önce çalışır. Eski uygulama güncelleme ister, belgeyi açmaz, onarmaz veya üzerine yazmaz.
+- Kilitliyken `open_document`, `list_pages`, `read_page_strokes`, `write_page_strokes`, `apply_template`, `update_title`, geri alma, yineleme ve `save_document_atomic` içerik çözmeden `CryptoAuthFailed` verir. Açıkken de başlık, şablon, `basenote.json`, sayfa, parça, ek, yedek ve kurtarma anlık görüntüsü (`.recovery/`) ilk disk yazımından ve eşitlemeden önce AEAD ile korunur. Geçici dosyalar, SQLite, WAL ve önbellekler düz metin içeremez. Açıkta yalnız gerekli çalışma alanı ve manifest üstverisi ile sarılı anahtar başlıkları kalır.
+- Spec 05'teki `NoteDekHeader` paket başlığında bulunur. Rust, `basenote.json` öncesinde belge kimliğine bağlı sarmayı doğrulayıp DEK'i çözer. Parçalar Zstd sonrasında ChaCha20-Poly1305 ile `INKE` zarfına girer. Her şifrelemede taze 96 bit nonce, parçalarda `inkforge:chunk:v1:{doc_id}`, diğer içeriklerde belge ve kayıt türüne bağlı ayrı AAD kullanılır. Doğrulama başarısızsa düz metin okuma veya yazma yoluna dönülmez.
+- Kasa kilitliyken `list_documents` sabit bir başlık döndürür. §4.3'ten farklı olarak `update_title` açık kasada gerçek başlığı yalnız şifreli depoda günceller. `save_document_atomic` bu başlığı kullanır ve `DocumentRow.title` yer tutucusunu belgeye yazmaz. QuickLook yalnız genel kilit simgesi gösterir. Gerçek `thumb.webp` ve kalıcı arama dizini oluşturulmaz. Kilitli içerik ve başlık arama sonucu vermez. §4.3'teki klasör kuralı belgeye de uygulanır. Korunan belgeyi veya onu içeren klasörü çöpe taşıma, kasa açıkken de değişiklik yapmadan `InvalidArgument` verir. Eski bir çöp kaydını geri yüklemek kilidi açmaz.
+
+**§7 hata eşlemesi.** Köprü aynı varyantları `ColdCoreError` olarak verir. Hata ayrıntıları sır içermez.
+
+| Durum | `InkCoreError` |
+|---|---|
+| Geçersiz giriş JSON'u, sürüm, ölçü, hedef, zayıf parola, hatalı anahtar uzunluğu veya geçersiz durum geçişi | `InvalidArgument` |
+| `VaultLocked`, yanlış kimlik bilgisi, başarısız biyometri veya AEAD doğrulaması | `CryptoAuthFailed` |
+| Diskte bozuk şablon, bozuk zarf veya çelişen şifreleme işaretleri | `CorruptPackage` |
+| Desteklenmeyen okuyucu sürümü | `UnsupportedMinReader` |
+| Disk/SQLite hatası, bellek bütçesi aşımı, diğer anahtar türetme hatası | Sırasıyla `StorageIo`, `OomBudgetExceeded`, `CryptoAuthFailed` |
+
 ---
 
 ## 5. `.lnote` `packageV2` Belge Konteyneri & Binary Stroke Codec Şeması
