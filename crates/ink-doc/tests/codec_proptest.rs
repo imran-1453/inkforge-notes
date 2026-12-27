@@ -1303,3 +1303,93 @@ fn test_inkb_v2_brush_flags_accepts_bits_0_to_12_and_rejects_reserved_bits_13_to
         ));
     }
 }
+
+#[test]
+fn raw_batch_limit_precedes_parsing() {
+    use ink_doc::codec::header::MAX_DECOMPRESSED_BLOB_BYTES as LIMIT;
+    let bytes = vec![0; LIMIT + 1];
+    for len in [LIMIT - 1, LIMIT] {
+        assert!(matches!(
+            decode_strokes_inkb(&bytes[..len]),
+            Err(CodecError::InvalidMagic)
+        ));
+    }
+    assert!(matches!(
+        decode_strokes_inkb(&bytes),
+        Err(CodecError::LimitExceeded(_))
+    ));
+}
+
+#[test]
+fn raw_batch_rejects_invalid_coordinates() {
+    use ink_doc::codec::quantize::MAX_ABS_COORD_PT as MAX;
+    let (_, _, mut stroke) = sample_v2_calligraphy_record();
+    stroke.points[0].x = MAX;
+    stroke.points[0].y = -MAX;
+    encode_strokes_inkb(std::slice::from_ref(&stroke)).unwrap();
+    for v in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        MAX + 1.,
+        -MAX - 1.,
+    ] {
+        for (x, y) in [(v, 0.), (0., v)] {
+            stroke.points[0].x = x;
+            stroke.points[0].y = y;
+            assert!(matches!(
+                encode_strokes_inkb(std::slice::from_ref(&stroke)),
+                Err(CodecError::InvalidInput(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn raw_batch_accepts_historical_v1_masks_and_rejects_swapped_channels() {
+    for brush in ALL_PERSISTENT_BRUSHES {
+        // Frozen masks emitted by the v1 writer, independent of the current mapping.
+        let mask = match brush {
+            BrushKind::Pencil => 0x3f,
+            BrushKind::Calligraphy => 0x2d,
+            BrushKind::Watercolor => 0x33,
+            _ => 0x21,
+        };
+        assert_eq!(ChannelMask::for_brush(brush), ChannelMask(mask));
+        let mut raw = Vec::new();
+        InkbBatchHeader::new_v1(1).unwrap().encode(&mut raw);
+        raw.extend_from_slice(&[0; 16]);
+        raw.push(brush as u8);
+        raw.extend_from_slice(&[0; 8]);
+        let inks = encode_stroke_points_inks(
+            &sample_v2_calligraphy_record().2.points,
+            ChannelMask(mask),
+            None,
+        )
+        .unwrap();
+        write_varint_u32(&mut raw, inks.len() as u32);
+        raw.extend_from_slice(&inks);
+        assert_eq!(decode_strokes_inkb(&raw).unwrap()[0].brush, brush);
+    }
+    let (_, _, mut stroke) = sample_v2_calligraphy_record();
+    stroke.brush = BrushKind::Ballpoint;
+    stroke.brush_blob = Some(make_brush_blob(
+        stroke.brush,
+        stroke.color_rgba8,
+        stroke.base_width_pt,
+        1,
+    ));
+    let mut raw = encode_strokes_inkb(&[stroke]).unwrap();
+    let start = raw.windows(4).position(|w| w == b"INKS").unwrap();
+    raw[start + 5] = 0x03;
+    for version in [2, 1] {
+        if version == 1 {
+            raw[4] = 1;
+            raw.drain(start - 1 - BRUSH_BLOB_V1_LEN..start - 1);
+        }
+        assert!(matches!(
+            decode_strokes_inkb(&raw),
+            Err(CodecError::InvalidChannelMask(3))
+        ));
+    }
+}

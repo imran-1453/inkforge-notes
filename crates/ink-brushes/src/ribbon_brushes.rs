@@ -41,7 +41,7 @@ pub const DEFAULT_RIBBON_VERTEX_CAPACITY: usize = 65_536;
 /// Default pre-allocated output index scratch capacity (`RibbonBrushScratch::new`).
 pub const DEFAULT_RIBBON_INDEX_CAPACITY: usize = 196_608;
 
-/// Centerline spans and samples one [`RibbonTessellator`] pass can hold.
+/// Centerline samples one [`RibbonTessellator`] pass can hold, whatever the point capacity.
 const MAX_TESSELLATOR_SAMPLES: usize = 16_384;
 
 /// Sharp turns one [`RibbonTessellator`] pass can hold.
@@ -50,6 +50,10 @@ const MAX_TESSELLATOR_SUB_RIBBONS: usize = 2048;
 /// Samples a stroke may use before its segments get longer than 1 pt. Longer strokes only lose
 /// samples on long, nearly straight spans: curves are still subdivided to the flatness tolerance.
 const FINE_SAMPLE_BUDGET: usize = 4096;
+
+/// How much longer segments and how much more deviation from the curve each try allows. The plan
+/// can only guess how a curve is split. The last try takes one sample per point, which always fits.
+const TESSELLATION_TRIES: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 4.0), (1e9, 1e9)];
 
 /// A stroke whose bounding box diagonal is below this share of the pen width is a tap.
 const TAP_EXTENT_RATIO: f64 = 0.25;
@@ -155,7 +159,8 @@ impl RibbonBrushScratch {
             tessellator: RibbonTessellator::with_capacities(
                 CentreLineOptions::default(),
                 OutlineOptions::default(),
-                MAX_TESSELLATOR_SAMPLES,
+                // `plan_tessellation` never plans for more.
+                fine_sample_budget(max_points).min(MAX_TESSELLATOR_SAMPLES),
                 MAX_TESSELLATOR_SUB_RIBBONS,
             ),
             vertices: Vec::with_capacity(max_vertices),
@@ -1328,6 +1333,17 @@ fn set_uniform_width(points: &mut [StrokePoint], width_pt: f32) {
     }
 }
 
+/// Samples to spend on a stroke of `points`. Every point needs one, so longer segments save
+/// samples only down to that floor.
+const fn fine_sample_budget(points: usize) -> usize {
+    let doubled = points.saturating_mul(2);
+    if doubled > FINE_SAMPLE_BUDGET {
+        doubled
+    } else {
+        FINE_SAMPLE_BUDGET
+    }
+}
+
 /// Checks that one tessellator pass can hold `points`. Returns their length and the longest
 /// allowed segment.
 fn plan_tessellation(
@@ -1355,16 +1371,17 @@ fn plan_tessellation(
         }
     }
 
-    // Every point needs a sample, so lengthening segments helps only down to that floor.
-    let budget = FINE_SAMPLE_BUDGET.max(2 * points.len());
+    let capacity = tessellator.sample_capacity();
+    if points.len() > capacity || sub_ribbons > MAX_TESSELLATOR_SUB_RIBBONS {
+        return Err(BrushRenderError::BufferTooSmall);
+    }
+    // The budget is at least one sample per point, so segments long enough always meet it.
+    let budget = fine_sample_budget(points.len()).min(capacity);
     let mut max_segment = tessellator.centerline_options().max_segment_pt.max(1e-3);
     let mut samples = estimate_samples(points, max_segment);
     while samples > budget {
         max_segment *= 2.0;
         samples = estimate_samples(points, max_segment);
-    }
-    if samples > MAX_TESSELLATOR_SAMPLES || sub_ribbons > MAX_TESSELLATOR_SUB_RIBBONS {
-        return Err(BrushRenderError::BufferTooSmall);
     }
     Ok((total_len, max_segment))
 }
@@ -1481,23 +1498,26 @@ fn tessellate_slice_append(
         *tessellator.centerline_options(),
         *tessellator.outline_options(),
     );
-    tessellator.reconfigure(
-        CentreLineOptions {
-            max_segment_pt,
-            ..cl_opts
-        },
-        out_opts,
-    );
-    let counts = tessellator.tessellate_framed_into(
-        points,
-        rgba_packed,
-        vertex_flags,
-        v_slice,
-        f_slice,
-        i_slice,
-    );
+    let mut drawn = None;
+    for (longer, coarser) in TESSELLATION_TRIES {
+        tessellator.reconfigure(
+            CentreLineOptions {
+                max_segment_pt: max_segment_pt * longer,
+                flatness_tol_pt: cl_opts.flatness_tol_pt * coarser,
+                ..cl_opts
+            },
+            out_opts,
+        );
+        // A failed try leaves its mesh in the scratch slices, where the next one overwrites it.
+        drawn = tessellator
+            .tessellate_framed_into(points, rgba_packed, vertex_flags, v_slice, f_slice, i_slice)
+            .ok();
+        if drawn.is_some() {
+            break;
+        }
+    }
     tessellator.reconfigure(cl_opts, out_opts);
-    let counts = counts.map_err(|_| BrushRenderError::BufferTooSmall)?;
+    let counts = drawn.ok_or(BrushRenderError::BufferTooSmall)?;
 
     let Some(src_verts) = sub_vertices.get(..counts.vertex_count) else {
         return Err(BrushRenderError::BufferTooSmall);

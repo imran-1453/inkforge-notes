@@ -1173,6 +1173,102 @@ fn very_long_strokes_are_drawn_to_the_end_in_every_path() {
     }
 }
 
+/// Small loops along rows of text, 1,000 samples per row. Simplification keeps nearly every point.
+fn loops_in_rows(count: u16) -> Vec<RawTouchSample> {
+    (0..count)
+        .map(|i| {
+            let angle = 0.3 * f32::from(i);
+            sample(
+                20.0 + 0.4 * f32::from(i % 1_000) + 6.0 * angle.cos(),
+                30.0 + 14.0 * f32::from(i / 1_000) + 6.0 * angle.sin(),
+                0.5,
+                f64::from(i) / 240.0,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn strokes_up_to_the_sample_limit_are_the_same_in_every_path() {
+    for (name, cfg) in [
+        ("ballpoint", brush(BrushKind::Ballpoint, 1.0, 1.0)),
+        ("fountain", brush(BrushKind::Fountain, 1.5, 1.0)),
+        ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
+    ] {
+        for count in [8_150, 8_300, 10_000, 12_000, 16_384] {
+            let name = format!("{name} / {count} samples");
+            let samples = loops_in_rows(count);
+            let last = samples[samples.len() - 1];
+            let engine = Engine::drawing(&cfg, &samples);
+            let ribbon = engine.ribbon().0;
+            let full = engine.full().0;
+            assert_same_geometry(&name, &ribbon, &full);
+            let done = engine.end();
+            assert_eq!(done.gesture, 0, "{name}");
+            assert!(
+                done.points.len() > usize::from(count) - 100,
+                "{name}: only {} points",
+                done.points.len()
+            );
+            assert_same_geometry(&name, &reopened(&cfg, &done.points), &done.vertices);
+            for mesh in [&full, &done.vertices] {
+                let near = mesh
+                    .iter()
+                    .map(|v| (v.pos[0] - last.x).hypot(v.pos[1] - last.y))
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    near < cfg.base_width,
+                    "{name}: ink stops {near} pt too early"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_dotted_stroke_keeps_every_dot() {
+    let cfg = brush(BrushKind::DottedPen, 2.0, 1.0);
+    let spacing = |verts: &[InkVertex]| {
+        let mut arcs: Vec<f32> = verts.iter().map(|v| v.arc_length).collect();
+        arcs.dedup();
+        assert!(arcs.windows(2).all(|pair| pair[0] < pair[1]));
+        (arcs.len(), arcs[1] - arcs[0])
+    };
+    let (_, short) = spacing(&Engine::drawing(&cfg, &endless(400)).end().vertices);
+    let engine = Engine::drawing(&cfg, &endless(8_000));
+    assert_same_geometry("dotted", &engine.ribbon().0, &engine.full().0);
+    let done = engine.end();
+    assert_same_geometry("dotted", &reopened(&cfg, &done.points), &done.vertices);
+    let (dots, long) = spacing(&done.vertices);
+    assert!(dots > 6_000, "{dots} dots");
+    assert!((short - long).abs() < 1e-3, "{short} pt became {long} pt");
+}
+
+#[test]
+fn a_frame_between_two_tries_to_lift_the_pen_does_not_change_the_stroke() {
+    let cfg = brush(BrushKind::Fountain, 3.0, 1.0);
+    let expected = Engine::drawing(&cfg, &curve()).end();
+    let engine = Engine::drawing(&cfg, &curve());
+    let mut too_small = [InkVertex::default(); 1];
+    // SAFETY: The engine is live and `too_small` holds one vertex.
+    let status = unsafe {
+        ink_stroke_end(
+            engine.0,
+            too_small.as_mut_ptr(),
+            1,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, InkFfiStatus::BufferTooSmall);
+    assert_ne!(engine.ribbon().0, []);
+    assert_ne!(engine.full().0, []);
+    let done = engine.end();
+    assert_eq!(done.vertices, expected.vertices);
+    assert_eq!(done.points, expected.points);
+    assert_eq!(done.patch, expected.patch);
+}
+
 /// Straight or bent path through `corners`, `per_side` samples each, drawn with a steady hand.
 fn along(corners: &[(f32, f32)], per_side: u16) -> Vec<RawTouchSample> {
     let mut out = Vec::new();
