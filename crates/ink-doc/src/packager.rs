@@ -800,7 +800,7 @@ fn validate_save(
                     format!("invalid stroke_chunk {hash}: {reason}"),
                 )
             };
-            reader = reader.max(validate_raw_inkb_stroke_chunk(bytes).map_err(&malformed)?);
+            reader = reader.max(validate_raw_inkb_stroke_chunk(bytes).map_err(malformed)?);
             let actual = crate::decode_strokes_inkb(bytes)
                 .map_err(|e| malformed(e.to_string()))?
                 .len() as u32;
