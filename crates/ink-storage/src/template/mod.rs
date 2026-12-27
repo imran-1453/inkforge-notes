@@ -79,7 +79,9 @@ impl TemplateEngine {
         };
         match scope {
             TemplateApplyScope::CurrentPage => {
-                if !base.page_order.iter().any(|id| id == active) {
+                if pages[index].pdf_pointer.is_some()
+                    || !base.page_order.iter().any(|id| id == active)
+                {
                     return Err(TemplateError::InvalidPage);
                 }
                 change.overrides.insert(
@@ -88,7 +90,8 @@ impl TemplateEngine {
                 );
             }
             TemplateApplyScope::AllPages => {
-                if indices.len() != base.page_order.len()
+                if pages.iter().all(|p| p.pdf_pointer.is_some())
+                    || indices.len() != base.page_order.len()
                     || !base
                         .page_order
                         .iter()
@@ -103,7 +106,7 @@ impl TemplateEngine {
                     return Err(TemplateError::InvalidPage);
                 }
                 change.default = Some(std::mem::replace(&mut base.default_template, value));
-                for page in pages {
+                for page in pages.iter_mut().filter(|p| p.pdf_pointer.is_none()) {
                     change
                         .overrides
                         .insert(page.id.clone(), page.template_override.take());

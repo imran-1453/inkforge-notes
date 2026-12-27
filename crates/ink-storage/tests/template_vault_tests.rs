@@ -148,3 +148,29 @@ fn incomplete_batch_and_invalid_spec_leave_note_untouched() {
     .is_err());
     assert_eq!((base, pages), note());
 }
+
+#[test]
+fn mixed_note_excludes_pdf_from_apply_and_undo() {
+    use TemplateApplyScope::*;
+    let (mut base, mut pages) = note();
+    let pdf = ink_contracts::PdfPagePointer {
+        pdf_hash: "a".repeat(64),
+        page_index: 1,
+    };
+    pages[0].pdf_pointer = Some(pdf.clone());
+    let before = pages.clone();
+    let spec = &presets()[5];
+    let change = TemplateEngine::apply(&mut base, &mut pages, "p0", AllPages, spec).unwrap();
+    assert_eq!(pages[0], before[0]);
+    assert!(pages[1..].iter().all(|p| p.template_override.is_none()));
+    change.undo(&mut base, &mut pages[1..]).unwrap();
+    assert_eq!(pages, before);
+    assert!(TemplateEngine::apply(&mut base, &mut pages, "p0", CurrentPage, spec).is_err());
+    assert_eq!(pages, before);
+    for page in &mut pages {
+        page.pdf_pointer = Some(pdf.clone());
+    }
+    let before = pages.clone();
+    assert!(TemplateEngine::apply(&mut base, &mut pages, "p0", AllPages, spec).is_err());
+    assert_eq!((base, pages), (note().0, before));
+}
