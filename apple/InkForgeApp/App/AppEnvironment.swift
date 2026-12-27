@@ -88,8 +88,8 @@ final class AppEnvironment {
         return URL.applicationSupportDirectory.appending(path: name, directoryHint: .isDirectory)
     }
 
-    /// The only place that creates the note library. It throws until the Rust storage is connected.
+    /// The only place that creates the note library.
     private nonisolated static func makeLibrary(in folder: URL) throws -> any NoteLibrary {
-        throw NoteLibraryError.storage("Storage not connected: this build cannot read or save notes yet.")
+        try RustNoteLibrary(folder: folder)
     }
 }

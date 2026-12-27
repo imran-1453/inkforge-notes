@@ -1,0 +1,264 @@
+import CoreGraphics
+import Foundation
+import InkColdBridge
+import InkCoreFFI
+
+/// The note library on disk: folders and notes in `meta.sqlite`, one `.lnote` package per note.
+///
+/// Rust does the work and blocks while it does, so the actor has a queue of its own instead of a
+/// thread of the shared pool.
+actor RustNoteLibrary: NoteLibrary {
+    private let queue = DispatchSerialQueue(label: "com.inkforge.notes.library", qos: .userInitiated)
+    private let workspace: WorkspaceStore
+    private let documents: DocumentSession
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    /// Opens the library in `folder`, or starts an empty one. Never call it on the main thread.
+    init(folder: URL) throws {
+        // Not percent-encoded: the path contains "Application Support".
+        let path = folder.path(percentEncoded: false)
+        workspace = try mappingErrors { try WorkspaceStore.open(workspaceDir: path) }
+        documents = try mappingErrors { try DocumentSession.open(workspaceDir: path) }
+    }
+
+    // MARK: - Workspace
+
+    func contents() throws -> WorkspaceContents {
+        try mappingErrors {
+            WorkspaceContents(
+                folders: try workspace.listFolders(includeTrashed: true).map(WorkspaceFolder.init),
+                notes: try workspace.listDocuments(includeTrashed: true).map(WorkspaceNote.init)
+            )
+        }
+    }
+
+    func createNote(title: String, folderID: String?) throws -> WorkspaceNote {
+        try mappingErrors {
+            WorkspaceNote(try documents.createDocument(title: title, folderId: folderID))
+        }
+    }
+
+    func renameNote(id: String, title: String) throws {
+        try mappingErrors { try workspace.updateTitle(docId: id, newTitle: title) }
+    }
+
+    func moveNotes(ids: [String], toFolder folderID: String?) throws {
+        try mappingErrors {
+            _ = try workspace.moveDocumentsBatch(docIds: ids, targetFolderId: folderID)
+        }
+    }
+
+    func reorderNote(id: String, after previousKey: String?, before nextKey: String?) throws -> String {
+        try mappingErrors {
+            try workspace.reorderDocument(docId: id, prevOrderKey: previousKey, nextOrderKey: nextKey)
+        }
+    }
+
+    func setFavorite(id: String, _ isFavorite: Bool) throws {
+        try mappingErrors { try workspace.setFavorite(docId: id, isFavorite: isFavorite) }
+    }
+
+    func trashNote(id: String) throws {
+        try mappingErrors { try workspace.softDeleteDocument(docId: id) }
+    }
+
+    func restoreNote(id: String) throws {
+        try mappingErrors { try workspace.restoreDocument(docId: id) }
+    }
+
+    func createFolder(name: String, parentID: String?, colorHex: String) throws -> WorkspaceFolder {
+        try mappingErrors {
+            WorkspaceFolder(
+                try workspace.createFolder(name: name, parentId: parentID, colorHex: colorHex)
+            )
+        }
+    }
+
+    func reorderFolder(id: String, after previousKey: String?, before nextKey: String?) throws -> String {
+        try mappingErrors {
+            try workspace.reorderFolder(folderId: id, prevOrderKey: previousKey, nextOrderKey: nextKey)
+        }
+    }
+
+    func trashFolder(id: String) throws {
+        try mappingErrors { try workspace.softDeleteFolder(folderId: id) }
+    }
+
+    func restoreFolder(id: String) throws {
+        try mappingErrors { try workspace.restoreFolder(folderId: id) }
+    }
+
+    // MARK: - Notes
+
+    func openNote(id: String) throws -> any NoteDocument {
+        do {
+            _ = try documents.openDocument(docId: id)
+        } catch ColdCoreError.InvalidArgument {
+            // The ID is the only argument.
+            throw NoteLibraryError.notFound
+        } catch {
+            throw NoteLibraryError(error)
+        }
+        let pages = try mappingErrors { try documents.listPages(docId: id) }
+        return RustNoteDocument(
+            id: id,
+            pages: pages.map {
+                NotePage(
+                    id: $0.pageId,
+                    size: CGSize(width: CGFloat($0.widthPt), height: CGFloat($0.heightPt))
+                )
+            },
+            library: self
+        )
+    }
+
+    fileprivate func strokes(noteID: String, pageID: String) throws -> [StoredStroke] {
+        try mappingErrors { try documents.readPageStrokes(docId: noteID, pageId: pageID) }
+            .map(StoredStroke.init)
+    }
+
+    fileprivate func save(_ strokes: [StoredStroke], noteID: String, pageID: String) throws {
+        try mappingErrors {
+            try documents.writePageStrokes(
+                docId: noteID, pageId: pageID, strokes: strokes.map(PageStrokeRecord.init)
+            )
+            _ = try documents.saveDocumentAtomic(docId: noteID)
+        }
+    }
+}
+
+private struct RustNoteDocument: NoteDocument {
+    let id: String
+    let pages: [NotePage]
+    let library: RustNoteLibrary
+
+    func strokes(onPage pageID: String) async throws -> [StoredStroke] {
+        try await library.strokes(noteID: id, pageID: pageID)
+    }
+
+    func save(_ strokes: [StoredStroke], onPage pageID: String) async throws {
+        try await library.save(strokes, noteID: id, pageID: pageID)
+    }
+}
+
+// MARK: - Errors
+
+private func mappingErrors<Result>(_ body: () throws -> Result) throws -> Result {
+    do {
+        return try body()
+    } catch {
+        throw NoteLibraryError(error)
+    }
+}
+
+private extension NoteLibraryError {
+    init(_ error: any Error) {
+        self = switch error {
+        case let error as NoteLibraryError: error
+        case ColdCoreError.UnsupportedMinReader: .needsNewerApp
+        case ColdCoreError.CorruptPackage, ColdCoreError.IntegrityMismatch: .damaged
+        case ColdCoreError.StorageIo(let detail), ColdCoreError.InvalidArgument(let detail):
+            .storage(detail)
+        case ColdCoreError.OomBudgetExceeded: .storage("There is not enough memory.")
+        default: .storage(String(describing: error))
+        }
+    }
+}
+
+// MARK: - Records
+
+private extension WorkspaceFolder {
+    init(_ record: FolderMetaRecord) {
+        self.init(
+            id: record.folderId, parentID: record.parentId, name: record.name,
+            orderKey: record.orderKey, colorHex: record.colorHex, iconName: record.iconName,
+            trashedAtMs: record.trashedAtMs
+        )
+    }
+}
+
+private extension WorkspaceNote {
+    init(_ record: DocumentMetaRecord) {
+        self.init(
+            id: record.docId, folderID: record.folderId, title: record.title,
+            orderKey: record.orderKey, pageCount: Int(record.pageCount),
+            strokeCount: Int(clamping: record.strokeCount), isFavorite: record.isFavorite,
+            isLocked: record.isVaultEncrypted, trashedAtMs: record.trashedAtMs,
+            createdAtMs: record.createdUnixMs, updatedAtMs: record.updatedUnixMs
+        )
+    }
+}
+
+private extension StoredStroke {
+    init(_ record: PageStrokeRecord) throws {
+        guard let brush = BrushConfigC(blob: record.brushBlob) else { throw NoteLibraryError.damaged }
+        self.init(
+            id: StrokeID(lo: record.strokeIdLo, hi: record.strokeIdHi),
+            layerID: record.layerId,
+            brush: brush,
+            points: record.points.map {
+                StrokePoint(
+                    x: $0.x, y: $0.y, width: $0.width, force: $0.force,
+                    tilt_packed: $0.tiltPacked, dt_micros: $0.dtMicros
+                )
+            },
+            createdAtMs: record.createdAtMs,
+            shapeFlags: record.shapeFlags
+        )
+    }
+}
+
+private extension PageStrokeRecord {
+    init(_ stroke: StoredStroke) {
+        self.init(
+            strokeIdLo: stroke.id.lo, strokeIdHi: stroke.id.hi, layerId: stroke.layerID,
+            brushBlob: stroke.brush.blob, createdAtMs: stroke.createdAtMs,
+            shapeFlags: stroke.shapeFlags,
+            points: stroke.points.map {
+                StrokePointRecord(
+                    x: $0.x, y: $0.y, width: $0.width, force: $0.force,
+                    tiltPacked: $0.tilt_packed, dtMicros: $0.dt_micros
+                )
+            }
+        )
+    }
+}
+
+/// The 49 bytes a brush is stored as (docs/CONTRACTS.md section 5.5), all numbers little-endian.
+extension BrushConfigC {
+    private static let blobVersion: UInt8 = 1
+    private static let blobLength = 49
+
+    var blob: Data {
+        var bytes = Data(capacity: Self.blobLength)
+        bytes.append(contentsOf: [Self.blobVersion, brush_kind, width_source, nib_rule, rotation_mode])
+        let words = [
+            base_width.bitPattern, min_width_mul.bitPattern, max_width_mul.bitPattern,
+            nib_angle_rad.bitPattern, nib_thin.bitPattern, streamline.bitPattern,
+            opacity.bitPattern, rgba_packed, stamp_spacing.bitPattern, flags, 0
+        ]
+        for word in words {
+            withUnsafeBytes(of: word.littleEndian) { bytes.append(contentsOf: $0) }
+        }
+        return bytes
+    }
+
+    /// `nil` for anything but a version 1 blob.
+    init?(blob: Data) {
+        let bytes = [UInt8](blob)
+        guard bytes.count == Self.blobLength, bytes[0] == Self.blobVersion else { return nil }
+        let words = stride(from: 5, to: bytes.count, by: 4).map { offset in
+            bytes[offset..<offset + 4].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        }
+        guard words[10] == 0 else { return nil }
+        let numbers = words.map(Float.init(bitPattern:))
+        self.init(
+            brush_kind: bytes[1], width_source: bytes[2], nib_rule: bytes[3],
+            rotation_mode: bytes[4], base_width: numbers[0], min_width_mul: numbers[1],
+            max_width_mul: numbers[2], nib_angle_rad: numbers[3], nib_thin: numbers[4],
+            streamline: numbers[5], opacity: numbers[6], rgba_packed: words[7],
+            stamp_spacing: numbers[8], flags: words[9], reserved: 0
+        )
+    }
+}
