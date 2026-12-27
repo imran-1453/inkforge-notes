@@ -348,11 +348,14 @@ impl WorkspaceStore {
 
 // Hold the same stripe across the disk generation check and manifest swap in
 // every session. Aliases of a workspace must also serialize the same document.
-fn document_gate(id: &str) -> Result<std::sync::MutexGuard<'static, ()>, ColdCoreError> {
+fn document_gate(id: &str) -> std::sync::MutexGuard<'static, ()> {
     static GATES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
     static HASH: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
     let key = HASH.get_or_init(Default::default).hash_one(id);
-    lock_or_err(&GATES[(key as usize) % GATES.len()])
+    // The gate holds no data, so a panic in one save must not lock out every note of the stripe.
+    GATES[(key as usize) % GATES.len()]
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[derive(Debug)]
@@ -448,7 +451,7 @@ impl DocumentSession {
         if doc_id.trim().is_empty() {
             return Err(invalid_arg("doc_id must not be empty"));
         }
-        let _gate = document_gate(&doc_id)?;
+        let _gate = document_gate(&doc_id);
         let mut doc_row = self.document_row(&doc_id)?;
 
         let pkg_dir = resolve_package_dir(&self.workspace_dir, &doc_row.package_rel_path)?;
@@ -585,7 +588,7 @@ impl DocumentSession {
     }
 
     pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
-        let _gate = document_gate(&doc_id)?;
+        let _gate = document_gate(&doc_id);
         let doc_lock = self.get_open_doc_lock(&doc_id)?;
         let mut state = lock_or_err(&doc_lock)?;
         let disk_manifest = LnotePackager::open_manifest(&state.package_dir)?;
@@ -2430,6 +2433,66 @@ mod tests {
             2
         );
         assert!(s.read_page_strokes(id, pid).is_err());
+    }
+
+    #[test]
+    fn guard_two_sessions_saving_at_once_never_lose_ink() {
+        let dir = TestDir::new("race");
+        let (first, id, pid, stroke) = pending_note(&dir);
+        first.save_document_atomic(id.clone()).unwrap();
+        for round in 0..10u64 {
+            let sessions: Vec<_> = (0..2)
+                .map(|n| {
+                    let s = DocumentSession::open(dir.path_str()).unwrap();
+                    s.open_document(id.clone()).unwrap();
+                    let mut ink = stroke.clone();
+                    ink.stroke_id_lo = 1000 + round * 2 + n;
+                    s.write_page_strokes(id.clone(), pid.clone(), vec![ink])
+                        .unwrap();
+                    s
+                })
+                .collect();
+            let start = std::sync::Barrier::new(2);
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let threads: Vec<_> = sessions
+                    .iter()
+                    .map(|s| {
+                        scope.spawn(|| {
+                            start.wait();
+                            s.save_document_atomic(id.clone())
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+
+            let winner = results.iter().position(Result::is_ok).expect("one save");
+            let loser = 1 - winner;
+            assert!(
+                matches!(results[loser], Err(ColdCoreError::SyncConflict { .. })),
+                "{results:?}"
+            );
+            assert_eq!(sessions[winner].pending_page_count(&id), 0);
+            assert_eq!(sessions[loser].pending_page_count(&id), 1);
+            let reader = DocumentSession::open(dir.path_str()).unwrap();
+            reader.open_document(id.clone()).unwrap();
+            let back = reader.read_page_strokes(id.clone(), pid.clone()).unwrap();
+            assert_eq!(back[0].stroke_id_lo, 1000 + round * 2 + winner as u64);
+        }
+    }
+
+    #[test]
+    fn guard_panic_during_a_save_does_not_lock_other_sessions_out() {
+        let dir = TestDir::new("gate");
+        let (s, id, _, _) = pending_note(&dir);
+        let gate_id = id.clone();
+        std::thread::spawn(move || {
+            let _gate = document_gate(&gate_id);
+            panic!("expected by this test");
+        })
+        .join()
+        .unwrap_err();
+        s.save_document_atomic(id).unwrap();
     }
 
     fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {
