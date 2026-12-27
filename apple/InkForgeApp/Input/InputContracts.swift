@@ -11,6 +11,7 @@ public enum InkInputSource: Sendable, Equatable {
 /// callbacks. The buffers are reused: copy or consume the samples before returning.
 @MainActor
 public protocol InkInputHandler: AnyObject {
+    /// - Parameter erasing: `true` for the selected eraser and for the temporary one.
     /// - Returns: `false` to ignore this touch until it lifts.
     func inkBegan(
         _ samples: UnsafeBufferPointer<RawTouchSample>,
@@ -24,7 +25,9 @@ public protocol InkInputHandler: AnyObject {
         predicted: UnsafeBufferPointer<RawTouchSample>
     )
 
-    /// The real force of a sample that was sent with an estimate. May arrive after `inkEnded`.
+    /// The real force of a sample that was sent with an estimate. May arrive after `inkEnded`, and
+    /// for a stroke that was cancelled or refused: ignore an index you do not know. Indices match
+    /// `RawTouchSample.estimation_update_index`, not UIKit's own number.
     func inkForceUpdated(
         estimationUpdateIndex: UInt64,
         force: Float,
