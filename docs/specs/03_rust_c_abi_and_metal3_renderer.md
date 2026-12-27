@@ -648,15 +648,16 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
   - `Erase`: `b*(1 - s.a)` (alfa dahil)
 - **Fosforlu kalemin `Automatic` modu** shader'da yoktur: çağıran açık kâğıtta `Multiply`, koyu kâğıtta `Screen` seçer.
 - **`activeOpacity`:** Bütün aktif vuruşa ek opaklıktır, normalde `1`. `BrushConfigC.opacity` buraya yazılmaz.
-- **Fırça opaklığı hangi yolda uygulanıyor?**
+- **Fırça opaklığı** her yolda köşe rengine veya `StampInstance.opacity` alanına işlenmiş gelir:
 
-  | C-ABI yolu | Desen/lazer fırçaları (teknik, kesikli, lazer) | Diğer fırçalar |
+  | C-ABI yolu | Şerit fırçaları (dolma, tükenmez, kaligrafi, fosforlu, desenli, bant, lazer) | Damga fırçaları (kurşun kalem, suluboya) |
   | :--- | :---: | :---: |
-  | `ink_tessellate_ribbon_into` | evet | evet; kurşun kalem ve suluboya hariç (damga yolunu kullan) |
-  | `ink_tessellate_stamps_into` | — | evet (`StampInstance.opacity`) |
-  | `ink_tessellate_into`, `ink_stroke_end` | evet | **hayır** |
+  | `ink_tessellate_ribbon_into`, `ink_tessellate_into`, `ink_stroke_end` | evet | köşe üretmez (`vertex_count = 0`) |
+  | `ink_tessellate_stamps_into` | damga üretmez (`stamp_count = 0`) | evet |
 
-  Son satır bilinen bir Rust hatasıdır: `%35` fosforlu kalem bu yoldan alfa `1.0` ile gelir ve vuruş bitince opaklaşır. Aynı yol şeridi de baştan sona farklı kalınlıkta üretir (`3 pt` tükenmez kalem yaklaşık `4.2 pt`). `T-017`'den önce Rust'ta düzeltilmelidir; shader'da telafi edilmez.
+  Üç şerit yolu aynı ağı üretir; `ink_stroke_end` yalnızca son noktaları sadeleştirilmiş hâliyle çizer. `ink_stroke_export_points` fırçanın gerçek kalınlıklarını taşır ve `BrushEngine::render_persisted_stroke` ile aynı çizgiyi verir. Damga fırçalarında `ink_stroke_end` yamasındaki `dirty_min` / `dirty_max`, bitmiş vuruşun damgalarını kapsar; damgalar dışa aktarılan noktalardan yeniden üretilir.
+
+  `BufferTooSmall` yalnızca çağıranın tamponu küçükse döner. Vuruş motorun sabit alanına sığmıyorsa sonuç `OutOfMemory` olur, tampon büyütmek işe yaramaz. `ink_stroke_end` bu durumda da vuruşu bitirir: köşe yazmaz, ama noktalar sayfaya işlenir ve `ink_stroke_export_points` ile alınır.
 
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 

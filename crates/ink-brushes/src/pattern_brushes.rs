@@ -12,6 +12,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use ink_contracts::{InkRibbonVertex, StrokePoint};
 use ink_math::options::{CapStyle, CentreLineCurve, CentreLineOptions, OutlineOptions};
+use ink_math::RibbonVertexFrame;
 
 use crate::descriptor::{
     BrushCapabilities, BrushDescriptor, BrushKind, BrushRenderError, BrushRenderOutput,
@@ -20,7 +21,7 @@ use crate::descriptor::{
 use crate::ribbon_brushes::{
     apply_straight_line_snap_bounded, collect_with_anchor_bounded, modulate_premul_rgba8,
     push_bounded, sanitize_base_width, sanitize_points_constant_width_bounded, sanitize_prior_arc,
-    sanitize_unit, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
+    sanitize_unit, tap_dot, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
 };
 use crate::scatter::{det_cos_f64, det_hypot_f64, det_sin_f64};
 
@@ -101,6 +102,9 @@ pub fn render_pattern_brush<'a>(
     points: &[StrokePoint],
     scratch: &'a mut RibbonBrushScratch,
 ) -> Result<BrushRenderOutput<'a>, BrushRenderError> {
+    if let Some(dot) = tap_dot(desc, points) {
+        return render_pattern_brush_impl(desc, &[dot], scratch, true, None);
+    }
     render_pattern_brush_impl(desc, points, scratch, false, None)
 }
 
@@ -148,6 +152,7 @@ fn render_pattern_brush_impl<'a>(
     if points.is_empty() {
         return Ok(BrushRenderOutput::Ribbon {
             vertices: &scratch.vertices,
+            frames: &scratch.frames,
             indices: &scratch.indices,
             no_buildup,
             blend,
@@ -168,6 +173,7 @@ fn render_pattern_brush_impl<'a>(
     if scratch.points_buf.is_empty() {
         return Ok(BrushRenderOutput::Ribbon {
             vertices: &scratch.vertices,
+            frames: &scratch.frames,
             indices: &scratch.indices,
             no_buildup,
             blend,
@@ -198,6 +204,7 @@ fn render_pattern_brush_impl<'a>(
 
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup,
         blend,
@@ -412,6 +419,7 @@ fn render_dotted(
             scratch.max_vertices,
             scratch.max_indices,
             &mut scratch.vertices,
+            &mut scratch.frames,
             &mut scratch.indices,
         )?;
         d_step
@@ -474,6 +482,7 @@ fn render_dotted(
                 scratch.max_vertices,
                 scratch.max_indices,
                 &mut scratch.vertices,
+                &mut scratch.frames,
                 &mut scratch.indices,
             )?;
             let next = next_dot_s + d_step;
@@ -1030,6 +1039,7 @@ fn render_double(
                 scratch.max_vertices,
                 scratch.max_indices,
                 &mut scratch.vertices,
+                &mut scratch.frames,
                 &mut scratch.indices,
             )?;
         }
@@ -1048,6 +1058,7 @@ fn render_double(
             scratch.max_vertices,
             scratch.max_indices,
             &mut scratch.vertices,
+            &mut scratch.frames,
             &mut scratch.indices,
         )?;
     }
@@ -1066,6 +1077,7 @@ fn emit_connected_offset_strip(
     max_vertices: usize,
     max_indices: usize,
     out_verts: &mut Vec<InkRibbonVertex>,
+    out_frames: &mut Vec<RibbonVertexFrame>,
     out_indices: &mut Vec<u32>,
 ) -> Result<(), BrushRenderError> {
     let count = points.len();
@@ -1073,7 +1085,9 @@ fn emit_connected_offset_strip(
         return Ok(());
     }
 
-    let vert_cap = max_vertices.min(out_verts.capacity());
+    let vert_cap = max_vertices
+        .min(out_verts.capacity())
+        .min(out_frames.capacity());
     let idx_cap = max_indices.min(out_indices.capacity());
     let vert_needed = count.saturating_mul(2);
     let idx_needed = count.saturating_sub(1).saturating_mul(6);
@@ -1145,6 +1159,13 @@ fn emit_connected_offset_strip(
             edge_dist: -1.0,
             arc_length: arc,
             flags: vertex_flags,
+        });
+        let normal = [nx as f32, ny as f32];
+        let width = (2.0 * half_w) as f32;
+        out_frames.push(RibbonVertexFrame { normal, width });
+        out_frames.push(RibbonVertexFrame {
+            normal: normal.map(|n| -n),
+            width,
         });
 
         if emitted_pairs > 0 {
@@ -1388,6 +1409,7 @@ fn emit_dot_disc(
     max_vertices: usize,
     max_indices: usize,
     out_verts: &mut Vec<InkRibbonVertex>,
+    out_frames: &mut Vec<RibbonVertexFrame>,
     out_indices: &mut Vec<u32>,
 ) -> Result<(), BrushRenderError> {
     let [cx, cy] = center;
@@ -1406,7 +1428,9 @@ fn emit_dot_disc(
 
     let vert_needed = (n_seg as usize).saturating_add(1);
     let idx_needed = (n_seg as usize).saturating_mul(3);
-    let vert_cap = max_vertices.min(out_verts.capacity());
+    let vert_cap = max_vertices
+        .min(out_verts.capacity())
+        .min(out_frames.capacity());
     let idx_cap = max_indices.min(out_indices.capacity());
     if out_verts
         .len()
@@ -1443,18 +1467,28 @@ fn emit_dot_disc(
         arc_length: safe_arc,
         flags: vertex_flags,
     });
+    let width = (2.0 * radius) as f32;
+    out_frames.push(RibbonVertexFrame {
+        normal: [1.0, 0.0],
+        width,
+    });
 
     let rim_start = center_idx + 1;
     for k in 0..n_seg {
         let theta = TAU * (f64::from(k) / f64::from(n_seg));
-        let px = radius.mul_add(det_cos_f64(theta), cx) as f32;
-        let py = radius.mul_add(det_sin_f64(theta), cy) as f32;
+        let (nx, ny) = (det_cos_f64(theta), det_sin_f64(theta));
+        let px = radius.mul_add(nx, cx) as f32;
+        let py = radius.mul_add(ny, cy) as f32;
         out_verts.push(InkRibbonVertex {
             pos: [px, py],
             rgba_packed,
             edge_dist: 1.0,
             arc_length: safe_arc,
             flags: vertex_flags,
+        });
+        out_frames.push(RibbonVertexFrame {
+            normal: [nx as f32, ny as f32],
+            width,
         });
     }
 

@@ -1,4 +1,4 @@
-//! Comprehensive integration test suite exercising all 21/21 `extern "C"` C-ABI hot-path
+//! Comprehensive integration test suite exercising the `extern "C"` C-ABI hot-path
 //! functions in `ink-ffi` (`docs/CONTRACTS.md` §2–§3, `T-013`).
 
 use core::f32::consts::TAU;
@@ -16,7 +16,8 @@ use ink_ffi::packing::{pack_delta, pack_delta_checked, unpack_delta, PACKED_ERRO
 use ink_ffi::{
     ink_clear_predicted, ink_core_abi_version, ink_engine_create, ink_engine_destroy,
     ink_eraser_drain_splits, ink_eraser_move_slice, ink_get_last_error, ink_hit_test_rect,
-    ink_page_clear, ink_page_remove_stroke, ink_page_upsert_stroke, ink_push_samples,
+    ink_page_clear, ink_page_remove_stroke, ink_page_render_ribbon_into,
+    ink_page_render_stamps_into, ink_page_upsert_stroke, ink_push_samples,
     ink_set_predicted_samples, ink_stroke_begin, ink_stroke_cancel, ink_stroke_end,
     ink_stroke_export_points, ink_tessellate_into, ink_tessellate_ribbon_into,
     ink_tessellate_stamps_into, ink_update_force, InkEngine,
@@ -860,6 +861,263 @@ fn page_hydration_hit_test_and_remove_stroke() {
         );
         assert_eq!(count, 1);
     }
+}
+
+type PageRenderer<T> =
+    unsafe extern "C" fn(*mut InkEngine, u64, u64, *mut T, usize, *mut StrokePatchHeader) -> u64;
+
+const RIBBON_MARKER: InkRibbonVertex = InkRibbonVertex {
+    pos: [-500.0; 2],
+    rgba_packed: 5,
+    edge_dist: 5.0,
+    arc_length: 5.0,
+    flags: 5,
+};
+const STAMP_MARKER: StampInstance = StampInstance {
+    center: [-500.0; 2],
+    size: [5.0; 2],
+    rotation_rad: 5.0,
+    opacity: 5.0,
+    rgba_packed: 5,
+    texture_slot_and_seed: 5,
+};
+const PATCH_MARKER: StrokePatchHeader = StrokePatchHeader {
+    stroke_id_lo: 5,
+    stroke_id_hi: 5,
+    first_vertex_offset: 5,
+    vertex_count: 5,
+    frozen_vertex_count: 5,
+    stamp_count: 5,
+    dirty_min: [-500.0; 2],
+    dirty_max: [-490.0; 2],
+};
+
+fn store_test_stroke(engine: &mut TestEngine, brush: BrushConfigC, points: &[StrokePoint]) {
+    // SAFETY: Both inputs are live for the serialized upsert.
+    unsafe {
+        assert_eq!(
+            ink_page_upsert_stroke(
+                engine.as_mut_ptr(),
+                11,
+                22,
+                0,
+                &raw const brush,
+                points.as_ptr(),
+                points.len()
+            ),
+            InkFfiStatus::Ok
+        );
+    }
+}
+
+fn check_page_retry<T: Copy + PartialEq + core::fmt::Debug>(
+    render: PageRenderer<T>,
+    marker: T,
+    brush: BrushConfigC,
+    mut engine: TestEngine,
+) {
+    store_test_stroke(&mut engine, brush, &horizontal_stroke(10.0, 20.0, 4, 2.5));
+    let eng = engine.as_mut_ptr();
+    let mut output = [marker; 512];
+    let mut patch = PATCH_MARKER;
+    // SAFETY: The non-overlapping buffers cover every requested capacity.
+    unsafe {
+        for cap in [0, 1] {
+            assert_eq!(
+                render(eng, 11, 22, output.as_mut_ptr(), cap, &raw mut patch),
+                PACKED_ERROR_SENTINEL
+            );
+            assert_eq!(ink_get_last_error(eng), InkFfiStatus::BufferTooSmall);
+            assert_eq!(output, [marker; 512]);
+            assert_eq!(patch, PATCH_MARKER);
+        }
+        let packed = render(
+            eng,
+            11,
+            22,
+            output.as_mut_ptr(),
+            output.len(),
+            &raw mut patch,
+        );
+        assert_eq!(ink_get_last_error(eng), InkFfiStatus::Ok);
+        let (offset, count) = unpack_delta(packed).expect("stored stroke retry");
+        assert_eq!(offset, 0);
+        let written = count as usize;
+        assert!((2..output.len()).contains(&written));
+        assert!(output[..written].iter().all(|v| *v != marker));
+        assert!(output[written..].iter().all(|v| *v == marker));
+        assert_ne!(patch, PATCH_MARKER);
+        assert_eq!(
+            render(eng, 11, 22, output.as_mut_ptr(), written, ptr::null_mut()),
+            packed
+        );
+        assert_eq!(ink_get_last_error(eng), InkFfiStatus::Ok);
+    }
+}
+
+#[test]
+fn page_render_retries_only_short_output_and_writes_just_the_prefix() {
+    check_page_retry(
+        ink_page_render_ribbon_into,
+        RIBBON_MARKER,
+        fountain_brush(),
+        TestEngine::new(512, 1),
+    );
+    check_page_retry(
+        ink_page_render_stamps_into,
+        STAMP_MARKER,
+        pencil_brush(),
+        TestEngine::new(1, 512),
+    );
+}
+
+fn check_page_exhaustion<T: Copy + PartialEq + core::fmt::Debug>(
+    render: PageRenderer<T>,
+    marker: T,
+    brush: BrushConfigC,
+    mut engine: TestEngine,
+    points: &[StrokePoint],
+    cap: usize,
+) {
+    store_test_stroke(&mut engine, brush, points);
+    let eng = engine.as_mut_ptr();
+    let mut output = [marker; 512];
+    let mut patch = PATCH_MARKER;
+    // SAFETY: The output array covers cap, and the patch is a distinct object.
+    unsafe {
+        assert_eq!(
+            render(eng, 11, 22, output.as_mut_ptr(), cap, &raw mut patch),
+            PACKED_ERROR_SENTINEL
+        );
+        assert_eq!(ink_get_last_error(eng), InkFfiStatus::OutOfMemory);
+    }
+    assert_eq!(output, [marker; 512]);
+    assert_eq!(patch, PATCH_MARKER);
+}
+
+#[test]
+fn page_render_engine_limits_take_priority_over_caller_capacity() {
+    let points = horizontal_stroke(10.0, 20.0, 4, 2.5);
+    for cap in [1, 512] {
+        check_page_exhaustion(
+            ink_page_render_ribbon_into,
+            RIBBON_MARKER,
+            fountain_brush(),
+            TestEngine::new(1, 512),
+            &points,
+            cap,
+        );
+        check_page_exhaustion(
+            ink_page_render_stamps_into,
+            STAMP_MARKER,
+            pencil_brush(),
+            TestEngine::new(512, 1),
+            &points,
+            cap,
+        );
+    }
+}
+
+#[test]
+fn page_render_brush_scratch_exhaustion_takes_priority_over_caller_capacity() {
+    // One point beyond ribbon scratch and a segment requiring more than 8192 stamps.
+    let ribbon = horizontal_stroke(0.0, 0.0, 16_384, 2.5);
+    let stamps = [ribbon[0], ribbon[16_384]];
+    check_page_exhaustion(
+        ink_page_render_ribbon_into,
+        RIBBON_MARKER,
+        fountain_brush(),
+        TestEngine::new(200_000, 1),
+        &ribbon,
+        1,
+    );
+    check_page_exhaustion(
+        ink_page_render_stamps_into,
+        STAMP_MARKER,
+        pencil_brush(),
+        TestEngine::new(1, 200_000),
+        &stamps,
+        1,
+    );
+}
+
+fn check_page_rejections<T: Copy + PartialEq + core::fmt::Debug>(
+    render: PageRenderer<T>,
+    marker: T,
+    brush: BrushConfigC,
+    wrong_kind: BrushConfigC,
+) {
+    let mut engine = TestEngine::new(512, 512);
+    let points = horizontal_stroke(0.0, 0.0, 4, 2.5);
+    let mut output = [marker; 512];
+    let mut patch = PATCH_MARKER;
+    let dst = output.as_mut_ptr();
+    let header = &raw mut patch;
+    let laser = BrushDescriptor::preset(BrushKind::LaserPointer).to_brush_config_c();
+    // SAFETY: Deliberately invalid pointers and lengths must be rejected before access.
+    unsafe {
+        for invalid in [wrong_kind, laser] {
+            store_test_stroke(&mut engine, invalid, &points);
+            assert_eq!(
+                render(engine.as_mut_ptr(), 11, 22, dst, output.len(), header),
+                PACKED_ERROR_SENTINEL
+            );
+            assert_eq!(
+                ink_get_last_error(engine.as_ptr()),
+                InkFfiStatus::InvalidArgument
+            );
+        }
+        store_test_stroke(&mut engine, brush, &points);
+        let eng = engine.as_mut_ptr();
+        assert_eq!(
+            render(ptr::null_mut(), 11, 22, dst, output.len(), header),
+            PACKED_ERROR_SENTINEL
+        );
+        for (lo, hi) in [(11, 23), (12, 22)] {
+            assert_eq!(
+                render(eng, lo, hi, dst, output.len(), header),
+                PACKED_ERROR_SENTINEL
+            );
+            assert_eq!(ink_get_last_error(eng), InkFfiStatus::InvalidArgument);
+        }
+        for cap in [0, output.len()] {
+            assert_eq!(
+                render(eng, 11, 22, ptr::null_mut(), cap, header),
+                PACKED_ERROR_SENTINEL
+            );
+            assert_eq!(ink_get_last_error(eng), InkFfiStatus::NullPointer);
+        }
+        for (out, cap, patch_ptr) in [
+            (dst.wrapping_byte_add(1), output.len() - 1, header),
+            (dst, output.len(), header.wrapping_byte_add(1)),
+            (dst, isize::MAX as usize / size_of::<T>() + 1, header),
+            (dst, usize::MAX, header),
+        ] {
+            assert_eq!(
+                render(eng, 11, 22, out, cap, patch_ptr),
+                PACKED_ERROR_SENTINEL
+            );
+            assert_eq!(ink_get_last_error(eng), InkFfiStatus::InvalidArgument);
+        }
+    }
+    assert_eq!(output, [marker; 512]);
+    assert_eq!(patch, PATCH_MARKER);
+}
+
+#[test]
+fn page_render_rejects_unknown_ids_laser_wrong_output_and_invalid_pointers() {
+    check_page_rejections(
+        ink_page_render_ribbon_into,
+        RIBBON_MARKER,
+        fountain_brush(),
+        pencil_brush(),
+    );
+    check_page_rejections(
+        ink_page_render_stamps_into,
+        STAMP_MARKER,
+        pencil_brush(),
+        fountain_brush(),
+    );
 }
 
 #[test]

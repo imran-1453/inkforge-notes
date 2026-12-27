@@ -114,20 +114,26 @@ impl OutlineWorkspace {
     /// Allocates a new workspace with pre-reserved hot-path capacities (`>= 4096` edges, `>= 512` aux).
     #[must_use]
     pub fn new() -> Self {
+        Self::with_capacities(DEFAULT_EDGE_CAPACITY, DEFAULT_AUX_CAPACITY)
+    }
+
+    /// Allocates a workspace for up to `edges` edge pairs and `corners` sharp turns.
+    #[must_use]
+    pub fn with_capacities(edges: usize, corners: usize) -> Self {
         Self {
-            edges: Vec::with_capacity(DEFAULT_EDGE_CAPACITY),
-            sub_ribbons: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            split_indices: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            turn_discs: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
+            edges: Vec::with_capacity(edges),
+            sub_ribbons: Vec::with_capacity(corners),
+            split_indices: Vec::with_capacity(corners),
+            turn_discs: Vec::with_capacity(corners),
             trimmed_count: 0,
             patched_count: 0,
-            sub_starts: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            sub_ends: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            sub_start_caps: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            sub_end_caps: Vec::with_capacity(DEFAULT_AUX_CAPACITY),
-            left_flags: Vec::with_capacity(DEFAULT_EDGE_CAPACITY),
-            right_flags: Vec::with_capacity(DEFAULT_EDGE_CAPACITY),
-            patch_marks: Vec::with_capacity(DEFAULT_EDGE_CAPACITY),
+            sub_starts: Vec::with_capacity(corners),
+            sub_ends: Vec::with_capacity(corners),
+            sub_start_caps: Vec::with_capacity(corners),
+            sub_end_caps: Vec::with_capacity(corners),
+            left_flags: Vec::with_capacity(edges),
+            right_flags: Vec::with_capacity(edges),
+            patch_marks: Vec::with_capacity(edges),
         }
     }
 

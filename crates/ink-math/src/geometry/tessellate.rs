@@ -70,6 +70,34 @@ impl VertexStyle {
     }
 }
 
+/// What a 24-byte [`InkRibbonVertex`] leaves out of a 56-byte [`InkVertex`].
+///
+/// Brushes emit ribbon vertices with one frame each, so both vertex layouts always describe the
+/// same mesh.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct RibbonVertexFrame {
+    /// Unit normal pointing out of the stroke (along it in the middle of a cap).
+    pub normal: [f32; 2],
+    /// Local stroke width in page points.
+    pub width: f32,
+}
+
+impl RibbonVertexFrame {
+    /// Combines `vertex` with this frame into the 56-byte layout.
+    #[must_use]
+    #[inline]
+    pub fn widen(self, vertex: InkRibbonVertex) -> InkVertex {
+        InkVertex::build(
+            vertex.pos,
+            self.normal,
+            vertex.edge_dist,
+            self.width,
+            vertex.arc_length,
+            VertexStyle::new(vertex.rgba_packed, vertex.flags),
+        )
+    }
+}
+
 trait RibbonVertexOps: Copy {
     fn build(
         pos: [f32; 2],
@@ -152,6 +180,34 @@ impl RibbonVertexOps for InkVertex {
     }
 }
 
+#[derive(Copy, Clone)]
+struct FramedVertex {
+    vertex: InkRibbonVertex,
+    frame: RibbonVertexFrame,
+}
+
+impl RibbonVertexOps for FramedVertex {
+    #[inline]
+    fn build(
+        pos: [f32; 2],
+        normal: [f32; 2],
+        edge_aa: f32,
+        width: f32,
+        arc_length: f32,
+        style: VertexStyle,
+    ) -> Self {
+        Self {
+            vertex: InkRibbonVertex::build(pos, normal, edge_aa, width, arc_length, style),
+            frame: RibbonVertexFrame { normal, width },
+        }
+    }
+
+    #[inline]
+    fn position(self) -> [f32; 2] {
+        self.vertex.pos
+    }
+}
+
 trait MeshSink<V: RibbonVertexOps> {
     fn push_vertex(&mut self, vertex: V) -> Result<u32, InkError>;
     fn push_triangle(&mut self, i0: u32, i1: u32, i2: u32) -> Result<(), InkError>;
@@ -228,6 +284,38 @@ impl<V: RibbonVertexOps> MeshSink<V> for SliceSink<'_, V> {
     }
 }
 
+/// [`SliceSink`] that also stores the frame of every vertex.
+struct FramedSink<'a> {
+    mesh: SliceSink<'a, InkRibbonVertex>,
+    frames: &'a mut [RibbonVertexFrame],
+}
+
+impl MeshSink<FramedVertex> for FramedSink<'_> {
+    #[inline]
+    fn push_vertex(&mut self, vertex: FramedVertex) -> Result<u32, InkError> {
+        let Some(slot) = self.frames.get_mut(self.mesh.v_len) else {
+            return Err(InkError::BufferTooSmall);
+        };
+        *slot = vertex.frame;
+        self.mesh.push_vertex(vertex.vertex)
+    }
+
+    #[inline]
+    fn push_triangle(&mut self, i0: u32, i1: u32, i2: u32) -> Result<(), InkError> {
+        self.mesh.push_triangle(i0, i1, i2)
+    }
+
+    #[inline]
+    fn vertex_pos(&self, index: u32) -> Option<[f32; 2]> {
+        self.mesh.vertex_pos(index)
+    }
+
+    #[inline]
+    fn counts(&self) -> StrokeMeshCounts {
+        self.mesh.counts()
+    }
+}
+
 struct VecSink<'a, V> {
     verts: &'a mut Vec<V>,
     indices: &'a mut Vec<u32>,
@@ -301,6 +389,29 @@ impl RibbonTessellator {
             spans: Vec::with_capacity(DEFAULT_SPAN_CAPACITY),
             samples: Vec::with_capacity(DEFAULT_SAMPLE_CAPACITY),
             outline_ws: OutlineWorkspace::new(),
+        }
+    }
+
+    /// [`Self::new`] with room for `max_samples` centerline samples and `max_corners` sharp turns.
+    ///
+    /// A path that needs more is cut off at the capacity, so callers have to check it first.
+    #[must_use]
+    pub fn with_capacities(
+        cl_opts: CentreLineOptions,
+        out_opts: OutlineOptions,
+        max_samples: usize,
+        max_corners: usize,
+    ) -> Self {
+        Self {
+            cl_opts,
+            out_opts,
+            spans: Vec::with_capacity(max_samples),
+            samples: Vec::with_capacity(max_samples),
+            // Both sides of a corner store its sample.
+            outline_ws: OutlineWorkspace::with_capacities(
+                max_samples.saturating_add(max_corners),
+                max_corners,
+            ),
         }
     }
 
@@ -448,6 +559,27 @@ impl RibbonTessellator {
     ) -> Result<StrokeMeshCounts, InkError> {
         let style = VertexStyle::new(rgba_packed, brush_flags);
         let mut sink = SliceSink::new(out_vertices, out_indices);
+        self.tessellate_into_sink(points, style, &mut sink, None)
+    }
+
+    /// [`Self::tessellate_ribbon_into`] that also writes the [`RibbonVertexFrame`] of every vertex
+    /// to the same index of `out_frames`.
+    ///
+    /// Returns [`InkError::BufferTooSmall`] without panicking if any slice cannot hold the mesh.
+    pub fn tessellate_framed_into(
+        &mut self,
+        points: &[StrokePoint],
+        rgba_packed: u32,
+        brush_flags: u32,
+        out_vertices: &mut [InkRibbonVertex],
+        out_frames: &mut [RibbonVertexFrame],
+        out_indices: &mut [u32],
+    ) -> Result<StrokeMeshCounts, InkError> {
+        let style = VertexStyle::new(rgba_packed, brush_flags);
+        let mut sink = FramedSink {
+            mesh: SliceSink::new(out_vertices, out_indices),
+            frames: out_frames,
+        };
         self.tessellate_into_sink(points, style, &mut sink, None)
     }
 
@@ -797,6 +929,50 @@ fn emit_ccw_quad<V: RibbonVertexOps, S: MeshSink<V>>(
     Ok(())
 }
 
+/// Emits one ribbon segment whose start and/or end edge is split at a cap's hub vertex, so cap and
+/// ribbon share every vertex of that edge.
+fn emit_ccw_quad_with_hubs<V: RibbonVertexOps, S: MeshSink<V>>(
+    sink: &mut S,
+    [l0, r0, l1, r1]: [u32; 4],
+    start_hub: Option<u32>,
+    end_hub: Option<u32>,
+) -> Result<(), InkError> {
+    let fan = match (start_hub, end_hub) {
+        (None, None) => return emit_ccw_quad(sink, l0, r0, l1, r1),
+        (Some(m0), None) => [
+            Some([m0, r0, r1]),
+            Some([m0, r1, l1]),
+            Some([m0, l1, l0]),
+            None,
+        ],
+        (None, Some(m1)) => [
+            Some([m1, l1, l0]),
+            Some([m1, l0, r0]),
+            Some([m1, r0, r1]),
+            None,
+        ],
+        (Some(m0), Some(m1)) => [
+            Some([m0, r0, r1]),
+            Some([m0, r1, m1]),
+            Some([m0, m1, l1]),
+            Some([m0, l1, l0]),
+        ],
+    };
+    let is_ccw =
+        |[a, b, c]: [u32; 3]| match (sink.vertex_pos(a), sink.vertex_pos(b), sink.vertex_pos(c)) {
+            (Some(pa), Some(pb), Some(pc)) => tri_cross_2x(pa, pb, pc) > MIN_TRI_CROSS_AREA,
+            _ => false,
+        };
+    if !fan.iter().flatten().all(|&tri| is_ccw(tri)) {
+        // Folded segment: a fan would overlap itself.
+        return emit_ccw_quad(sink, l0, r0, l1, r1);
+    }
+    for [a, b, c] in fan.into_iter().flatten() {
+        sink.push_triangle(a, b, c)?;
+    }
+    Ok(())
+}
+
 fn emit_full_disc<V: RibbonVertexOps, S: MeshSink<V>>(
     center: Vec2,
     radius: f64,
@@ -901,19 +1077,21 @@ fn resolve_round_cap_arc(edge: &OutlineEdgePair, is_start: bool) -> (f64, f64, b
     (base, PI, false)
 }
 
+/// Fills the area between the ribbon's end edge and the cap arc.
+///
+/// The fan starts from the middle of the end edge, not from `edge.center`: where the width changes,
+/// that edge lies in front of or behind the centre, and a fan from the centre would leave the
+/// triangle between them empty or cover it twice. Returns the index of that middle vertex, which
+/// the adjoining ribbon segment has to use as well.
 fn emit_round_cap<V: RibbonVertexOps, S: MeshSink<V>>(
     edge: &OutlineEdgePair,
     is_start: bool,
     opts: &OutlineOptions,
     style: VertexStyle,
     sink: &mut S,
-) -> Result<(), InkError> {
+) -> Result<Option<u32>, InkError> {
     if !edge.center.is_finite() || !edge.radius.is_finite() || edge.radius <= MIN_RADIUS_EPS {
-        return Ok(());
-    }
-    let c_pos = edge.center.to_f32_array();
-    if !is_finite_f32_pair(c_pos) {
-        return Ok(());
+        return Ok(None);
     }
 
     let r = edge.radius;
@@ -929,11 +1107,20 @@ fn emit_round_cap<V: RibbonVertexOps, S: MeshSink<V>>(
         (edge.right, edge.left)
     };
     let (a0, sweep, use_exact_endpoints) = resolve_round_cap_arc(edge, is_start);
+    let hub = if use_exact_endpoints {
+        (start_pt + end_pt).scale(0.5)
+    } else {
+        edge.center
+    };
+    let hub_pos = hub.to_f32_array();
+    if !is_finite_f32_pair(hub_pos) {
+        return Ok(None);
+    }
 
     let n_seg = cap_segment_count(r, sweep, opts);
     let center_normal = unit_normal_or_default(edge.tangent);
-    let center_idx = sink.push_vertex(V::build(
-        c_pos,
+    let hub_idx = sink.push_vertex(V::build(
+        hub_pos,
         center_normal,
         0.0,
         width_f32,
@@ -959,7 +1146,7 @@ fn emit_round_cap<V: RibbonVertexOps, S: MeshSink<V>>(
     };
 
     if !is_finite_f32_pair(p0) {
-        return Ok(());
+        return Ok(None);
     }
     let mut prev_idx = sink.push_vertex(V::build(p0, n0, 1.0, width_f32, arc_f32, style))?;
 
@@ -987,11 +1174,11 @@ fn emit_round_cap<V: RibbonVertexOps, S: MeshSink<V>>(
             continue;
         }
         let curr_idx = sink.push_vertex(V::build(pk, nk, 1.0, width_f32, arc_f32, style))?;
-        emit_ccw_triangle(sink, center_idx, prev_idx, curr_idx)?;
+        emit_ccw_triangle(sink, hub_idx, prev_idx, curr_idx)?;
         prev_idx = curr_idx;
     }
 
-    Ok(())
+    Ok(use_exact_endpoints.then_some(hub_idx))
 }
 
 fn emit_sub_ribbon<V: RibbonVertexOps, S: MeshSink<V>>(
@@ -1019,14 +1206,18 @@ fn emit_sub_ribbon<V: RibbonVertexOps, S: MeshSink<V>>(
         return Ok(());
     }
 
-    if start_round {
-        if let Some(first) = edges.first() {
-            emit_round_cap(first, true, opts, style, sink)?;
-        }
-    }
+    let mut start_hub = match edges.first() {
+        Some(first) if start_round => emit_round_cap(first, true, opts, style, sink)?,
+        _ => None,
+    };
+    let mut end_hub = match edges.last() {
+        Some(last) if end_round => emit_round_cap(last, false, opts, style, sink)?,
+        _ => None,
+    };
 
+    let last_idx = edges.len().saturating_sub(1);
     let mut prev_pair: Option<(u32, u32)> = None;
-    for edge in edges {
+    for (idx, edge) in edges.iter().enumerate() {
         if !edge.left.is_finite() || !edge.right.is_finite() {
             prev_pair = None;
             continue;
@@ -1069,15 +1260,14 @@ fn emit_sub_ribbon<V: RibbonVertexOps, S: MeshSink<V>>(
         ))?;
 
         if let Some((prev_l, prev_r)) = prev_pair {
-            emit_ccw_quad(sink, prev_l, prev_r, l_idx, r_idx)?;
+            emit_ccw_quad_with_hubs(
+                sink,
+                [prev_l, prev_r, l_idx, r_idx],
+                start_hub.take_if(|_| idx == 1),
+                end_hub.take_if(|_| idx == last_idx),
+            )?;
         }
         prev_pair = Some((l_idx, r_idx));
-    }
-
-    if end_round {
-        if let Some(last) = edges.last() {
-            emit_round_cap(last, false, opts, style, sink)?;
-        }
     }
 
     Ok(())
