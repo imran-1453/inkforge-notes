@@ -406,32 +406,25 @@ impl DocumentSession {
                     return Err(invalid_arg(format!("folder not found: '{fid}'")));
                 }
             }
-            reserve_unique_package_path(&self.workspace_dir, &guard)?
+            reserve_package_dir(&self.workspace_dir, &guard, generate_ulid)?
         };
 
         let page_id = generate_ulid();
         let now_ms = MetaDatabase::now_unix_ms();
         let (first_page, mut basenote) =
             make_initial_page_and_base(&doc_id, &page_id, &title, folder_id.clone(), now_ms);
-        let manifest = LnotePackager::create_empty(&pkg_dir, &basenote, &first_page)?;
-
-        let persist_res: Result<DocumentRow, ColdCoreError> = (|| {
-            let mut guard = lock_or_err(&self.storage)?;
-            let _ =
-                guard.create_document(&NewDocument::new(&doc_id, folder_id, &title, &rel_path))?;
-            guard.upsert_page(&page_to_storage_row(
-                &doc_id,
-                &first_page,
-                LEXO_INITIAL.to_owned(),
-                now_ms,
-            ))?;
-            guard
-                .get_document(&doc_id)?
-                .ok_or_else(|| invalid_arg(format!("document not found after create: '{doc_id}'")))
+        let persist_res: Result<_, ColdCoreError> = (|| {
+            let manifest = LnotePackager::create_empty(&pkg_dir, &basenote, &first_page)?;
+            let row = lock_or_err(&self.storage)?.create_document_with_page(
+                &NewDocument::new(&doc_id, folder_id, &title, &rel_path),
+                &page_to_storage_row(&doc_id, &first_page, LEXO_INITIAL.to_owned(), now_ms),
+            )?;
+            Ok((manifest, row))
         })();
-        let doc_row = match persist_res {
-            Ok(row) => row,
+        let (manifest, doc_row) = match persist_res {
+            Ok(created) => created,
             Err(err) => {
+                // The directory was reserved above, so nothing in it belongs to anyone else.
                 let _ = fs::remove_dir_all(&pkg_dir);
                 return Err(err);
             }
@@ -456,13 +449,7 @@ impl DocumentSession {
             return Err(invalid_arg("doc_id must not be empty"));
         }
         let _gate = document_gate(&doc_id)?;
-        let (doc_row, stroke_count) = {
-            let guard = lock_or_err(&self.storage)?;
-            let row = guard
-                .get_document(&doc_id)?
-                .ok_or_else(|| invalid_arg(format!("document not found: '{doc_id}'")))?;
-            (row, sum_storage_stroke_count(&guard, &doc_id)?)
-        };
+        let mut doc_row = self.document_row(&doc_id)?;
 
         let pkg_dir = resolve_package_dir(&self.workspace_dir, &doc_row.package_rel_path)?;
         let manifest = LnotePackager::open_manifest(&pkg_dir)?;
@@ -473,13 +460,20 @@ impl DocumentSession {
         let pages = load_and_validate_pages(&pkg_dir, &basenote)?;
         let active_generation = manifest.active_generation.unwrap_or(0);
         let page_count = u32::try_from(basenote.page_order.len()).unwrap_or(0);
+        let stroke_count = basenote.stroke_count_before_saving;
+        // A save may have reached the disk but not SQLite. The package is right in that case, and
+        // a busy database must not keep the note closed: the next save tries again.
+        let needs_storage_reconcile = self.sync_stale_pages(&doc_id, &basenote, &pages).is_err();
+        if !needs_storage_reconcile {
+            doc_row = self.document_row(&doc_id)?;
+        }
         let new_state = OpenDocumentState {
             package_dir: pkg_dir,
             active_generation,
             basenote,
             pages,
             pending_strokes: HashMap::new(),
-            needs_storage_reconcile: false,
+            needs_storage_reconcile,
         };
         let mut sessions = lock_or_err(&self.sessions)?;
         if let Some(existing) = sessions.get(&doc_id).cloned() {
@@ -492,6 +486,8 @@ impl DocumentSession {
                     doc_id,
                     remote_etag: active_generation.to_string(),
                 });
+            } else {
+                state.needs_storage_reconcile |= needs_storage_reconcile;
             }
         } else {
             sessions.insert(doc_id, Arc::new(Mutex::new(new_state)));
@@ -610,9 +606,7 @@ impl DocumentSession {
             self.reconcile_storage_from_disk(&doc_id, &mut state, disk_gen)?;
         }
 
-        let doc_row = lock_or_err(&self.storage)?
-            .get_document(&doc_id)?
-            .ok_or_else(|| invalid_arg(format!("document not found: '{doc_id}'")))?;
+        let doc_row = self.document_row(&doc_id)?;
         let now_ms = MetaDatabase::now_unix_ms();
         let mut updated_base = state.basenote.clone();
         updated_base.title = doc_row.title;
@@ -698,6 +692,46 @@ impl DocumentSession {
             .ok_or_else(|| invalid_arg(format!("document is not open: '{doc_id}'")))
     }
 
+    fn document_row(&self, doc_id: &str) -> Result<DocumentRow, ColdCoreError> {
+        lock_or_err(&self.storage)?
+            .get_document(doc_id)?
+            .ok_or_else(|| invalid_arg(format!("document not found: '{doc_id}'")))
+    }
+
+    /// Updates the page rows that do not match the active generation on disk.
+    fn sync_stale_pages(
+        &self,
+        doc_id: &str,
+        basenote: &BaseNoteMeta,
+        pages: &HashMap<String, PageRecord>,
+    ) -> Result<(), ColdCoreError> {
+        let mut guard = lock_or_err(&self.storage)?;
+        let rows = guard.list_pages(doc_id)?;
+        // A successful save stores `edited_at_ms` as the row's time; later changes only raise it.
+        let is_current = |row: &PageRow| {
+            pages.get(&row.id).is_some_and(|page| {
+                row.stroke_count == i64::from(page.stroke_count_before_saving)
+                    && row.updated_at_ms >= page.edited_at_ms
+            })
+        };
+        let current: HashSet<&str> = rows
+            .iter()
+            .filter(|row| is_current(row))
+            .map(|row| row.id.as_str())
+            .collect();
+        if rows.len() == current.len() && current.len() == basenote.page_order.len() {
+            return Ok(());
+        }
+        sync_storage_pages(
+            &mut guard,
+            doc_id,
+            &basenote.page_order,
+            |pid| pages.get(pid),
+            |pid| !current.contains(pid),
+            None,
+        )
+    }
+
     fn verify_and_sync_after_swap(
         &self,
         doc_id: &str,
@@ -713,9 +747,9 @@ impl DocumentSession {
                 actual_strokes: saved_base.stroke_count_before_saving,
             });
         }
-        let guard = lock_or_err(&self.storage)?;
+        let mut guard = lock_or_err(&self.storage)?;
         sync_storage_pages(
-            &guard,
+            &mut guard,
             doc_id,
             &saved_base.page_order,
             |pid| {
@@ -725,7 +759,7 @@ impl DocumentSession {
                     .or_else(|| state.pages.get(pid))
             },
             |pid| dirty_by_id.contains_key(pid),
-            now_ms,
+            Some(now_ms),
         )?;
         let stored_sum = sum_storage_stroke_count(&guard, doc_id)?;
         if stored_sum != total_strokes {
@@ -748,17 +782,7 @@ impl DocumentSession {
             return Err(corrupt_pkg(format!("basenote id mismatch for '{doc_id}'")));
         }
         let disk_pages = load_and_validate_pages(&state.package_dir, &disk_base)?;
-        let now_ms = MetaDatabase::now_unix_ms();
-        let guard = lock_or_err(&self.storage)?;
-        sync_storage_pages(
-            &guard,
-            doc_id,
-            &disk_base.page_order,
-            |pid| disk_pages.get(pid),
-            |_| true,
-            now_ms,
-        )?;
-        drop(guard);
+        self.sync_stale_pages(doc_id, &disk_base, &disk_pages)?;
         state.active_generation = disk_gen;
         state.basenote = disk_base;
         state.pages = disk_pages;
@@ -941,13 +965,15 @@ fn make_initial_page_and_base(
     (page, base)
 }
 
+/// Writes the rows of new and `changed` pages and drops the rows of removed pages, all in one
+/// transaction. Without `now_ms` a row gets the time its page was last edited.
 fn sync_storage_pages<'a>(
-    engine: &StorageEngine,
+    engine: &mut StorageEngine,
     doc_id: &str,
     page_order: &[String],
     get_page: impl Fn(&str) -> Option<&'a PageRecord>,
-    upsert_existing: impl Fn(&str) -> bool,
-    now_ms: i64,
+    changed: impl Fn(&str) -> bool,
+    now_ms: Option<i64>,
 ) -> Result<(), ColdCoreError> {
     let existing: HashMap<String, PageRow> = engine
         .list_pages(doc_id)?
@@ -955,8 +981,9 @@ fn sync_storage_pages<'a>(
         .map(|p| (p.id.clone(), p))
         .collect();
     let ranks = LexoRank::generate_balanced(page_order.len());
+    let mut rows = Vec::new();
     for (idx, pid) in page_order.iter().enumerate() {
-        if existing.contains_key(pid) && !upsert_existing(pid) {
+        if existing.contains_key(pid) && !changed(pid) {
             continue;
         }
         if let Some(page) = get_page(pid) {
@@ -965,22 +992,30 @@ fn sync_storage_pages<'a>(
                 .map(|r| r.order_key.clone())
                 .or_else(|| ranks.get(idx).map(|r| r.as_str().to_owned()))
                 .unwrap_or_else(|| LEXO_INITIAL.to_owned());
-            engine.upsert_page(&page_to_storage_row(doc_id, page, key, now_ms))?;
+            let updated_at_ms = now_ms.unwrap_or(page.edited_at_ms);
+            rows.push(page_to_storage_row(doc_id, page, key, updated_at_ms));
         }
     }
-    Ok(())
+    Ok(engine.sync_document_pages(doc_id, page_order, &rows)?)
 }
 
-fn reserve_unique_package_path(
+/// Creates an empty package directory that did not exist before, under a new document ID.
+fn reserve_package_dir(
     ws: &Path,
     engine: &StorageEngine,
+    mut next_id: impl FnMut() -> String,
 ) -> Result<(String, String, PathBuf), ColdCoreError> {
     for _ in 0..32 {
-        let doc_id = generate_ulid();
+        let doc_id = next_id();
+        if engine.get_document(&doc_id)?.is_some() {
+            continue;
+        }
         let rel = format!("{doc_id}.lnote");
         let path = ws.join(&rel);
-        if !path.exists() && engine.get_document(&doc_id)?.is_none() {
-            return Ok((doc_id, rel, path));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((doc_id, rel, path)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(DocError::Io(err).into()),
         }
     }
     Err(ColdCoreError::StorageIo {
@@ -2172,6 +2207,152 @@ mod tests {
                 ceiling_bytes: need - 1
             }
         );
+    }
+
+    fn sql(s: &DocumentSession, batch: &str) {
+        let guard = s.storage.lock().unwrap();
+        guard.conn().execute_batch(batch).unwrap();
+    }
+
+    fn listed(dir: &TestDir) -> (u32, u64) {
+        let docs = WorkspaceStore::open(dir.path_str())
+            .unwrap()
+            .list_documents(true)
+            .unwrap();
+        assert_eq!(docs.len(), 1);
+        (docs[0].page_count, docs[0].stroke_count)
+    }
+
+    #[test]
+    fn guard_reopen_reconciles_storage_after_a_failed_sync() {
+        let dir = TestDir::new("reconcile");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        let mut second = stroke.clone();
+        second.stroke_id_lo = 11;
+        s.write_page_strokes(id.clone(), pid.clone(), vec![stroke, second])
+            .unwrap();
+
+        // Another connection holds the write lock while the manifest is being replaced.
+        let later = DocumentSession::open(dir.path_str()).unwrap();
+        for session in [&s, &later] {
+            sql(session, "PRAGMA busy_timeout = 0");
+        }
+        let writer = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+        writer.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(
+            s.save_document_atomic(id.clone()),
+            Err(ColdCoreError::StorageIo { .. })
+        ));
+        assert_eq!(s.pending_page_count(&id), 1);
+        drop(s);
+
+        // Reading must not depend on the write lock, and the counts must be the real ones.
+        let s = later;
+        assert_eq!(s.open_document(id.clone()).unwrap().stroke_count, 2);
+        assert_eq!(s.read_page_strokes(id.clone(), pid).unwrap().len(), 2);
+        writer.conn().execute_batch("ROLLBACK").unwrap();
+
+        assert_eq!(listed(&dir), (1, 1));
+        assert_eq!(s.open_document(id.clone()).unwrap().stroke_count, 2);
+        assert_eq!(listed(&dir), (1, 2));
+        s.save_document_atomic(id).unwrap();
+        assert_eq!(listed(&dir), (1, 2));
+    }
+
+    /// Adds a page behind the session's back, as a sync or an interrupted save would.
+    fn add_disk_page(dir: &TestDir, id: &str, pid: &str, new_pid: &str) {
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        let mut page = LnotePackager::load_page(&pkg, pid).unwrap();
+        new_pid.clone_into(&mut page.id);
+        save_disk_page(&dir.0, id, page, &[]);
+    }
+
+    #[test]
+    fn guard_reopen_reconciles_missing_and_extra_page_rows() {
+        let dir = TestDir::new("page_rows");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "second");
+        sql(
+            &s,
+            &format!(
+                "INSERT INTO pages (id, document_id, order_key, width_pt, height_pt, stroke_count, updated_at_ms)
+                 VALUES ('gone', '{id}', '0|zzzzzz:', 1, 1, 7, 1)"
+            ),
+        );
+        let meta = s.open_document(id.clone()).unwrap();
+        assert_eq!((meta.page_count, meta.stroke_count), (2, 2));
+        assert_eq!(listed(&dir), (2, 2));
+        assert_eq!(s.list_pages(id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn guard_page_rows_are_written_all_or_nothing() {
+        let dir = TestDir::new("rows_tx");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "second");
+        s.open_document(id.clone()).unwrap();
+        for page in [pid.as_str(), "second"] {
+            s.write_page_strokes(id.clone(), page.to_owned(), vec![])
+                .unwrap();
+        }
+        sql(
+            &s,
+            "CREATE TRIGGER fail_second BEFORE UPDATE ON pages WHEN NEW.id = 'second'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        assert_eq!(listed(&dir), (2, 2), "half of the rows were written");
+        sql(&s, "DROP TRIGGER fail_second");
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(listed(&dir), (2, 0));
+        assert_eq!(s.pending_page_count(&id), 0);
+    }
+
+    #[test]
+    fn guard_package_dir_is_reserved_atomically() {
+        let dir = TestDir::new("reserve");
+        let db = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+        let taken = dir.0.join("A.lnote");
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("manifest.lnm"), b"someone else's").unwrap();
+        let mut ids = ["A", "B"].into_iter();
+        let (id, _, path) =
+            reserve_package_dir(&dir.0, &db, || ids.next().unwrap().to_owned()).unwrap();
+        assert_eq!((id.as_str(), path.is_dir()), ("B", true));
+        assert_eq!(
+            fs::read(taken.join("manifest.lnm")).unwrap(),
+            b"someone else's"
+        );
+        // The directory of B exists from the moment it is reserved, so it is never given out twice.
+        let mut ids = ["B", "C"].into_iter();
+        let (id, _, _) =
+            reserve_package_dir(&dir.0, &db, || ids.next().unwrap().to_owned()).unwrap();
+        assert_eq!(id, "C");
+    }
+
+    #[test]
+    fn guard_failed_create_leaves_no_document() {
+        let dir = TestDir::new("ghost");
+        let s = DocumentSession::open(dir.path_str()).unwrap();
+        sql(
+            &s,
+            "CREATE TRIGGER fail_page BEFORE INSERT ON pages
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        assert!(s.create_document("Ghost".into(), None).is_err());
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        assert_eq!(store.list_documents(true).unwrap(), Vec::new());
+        let packages = fs::read_dir(&dir.0)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir())
+            .count();
+        assert_eq!(packages, 0);
+        sql(&s, "DROP TRIGGER fail_page");
+        s.create_document("Real".into(), None).unwrap();
+        assert_eq!(listed(&dir), (1, 0));
     }
 
     fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {

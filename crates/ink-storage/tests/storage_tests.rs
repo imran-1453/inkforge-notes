@@ -191,6 +191,88 @@ fn test_fts5_turkish_diacritic_search() {
     }
 }
 
+fn page_row(doc_id: &str, page_id: &str, stroke_count: i64) -> PageRow {
+    PageRow {
+        id: page_id.to_owned(),
+        document_id: doc_id.to_owned(),
+        order_key: LexoRank::between(None, None).expect("rank").into_string(),
+        width_pt: f64::from(ISO_A4_PT.width_pt),
+        height_pt: f64::from(ISO_A4_PT.height_pt),
+        rotation_deg: 0,
+        template_json: None,
+        pdf_hash: None,
+        pdf_page_index: None,
+        stroke_count,
+        ocr_dirty: false,
+        updated_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn sync_document_pages_matches_the_package_or_changes_nothing() {
+    let mut engine = StorageEngine::open_in_memory().expect("open");
+    let doc = engine
+        .create_document_with_page(
+            &NewDocument::new("doc", None, "Note", "doc.lnote"),
+            &page_row("doc", "old", 5),
+        )
+        .expect("create");
+    assert_eq!(doc.page_count, 1);
+    engine
+        .index_fts_text("doc", "old", "handwriting", "gravity")
+        .expect("index");
+    let find = |engine: &StorageEngine| {
+        let query = SearchQuery {
+            text: "gravity".to_owned(),
+            folder_id: None,
+            include_locked: false,
+            limit: 10,
+        };
+        engine.search_fts5(&query).expect("search").len()
+    };
+    assert_eq!(find(&engine), 1);
+
+    let order = ["a".to_owned(), "b".to_owned()];
+    let mut bad = page_row("doc", "b", 2);
+    bad.width_pt = -1.0;
+    let before = engine.list_pages("doc").expect("list");
+    for second in [bad, page_row("other", "b", 2)] {
+        assert!(engine
+            .sync_document_pages("doc", &order, &[page_row("doc", "a", 1), second])
+            .is_err());
+        assert_eq!(engine.list_pages("doc").expect("list"), before);
+    }
+
+    engine
+        .sync_document_pages(
+            "doc",
+            &order,
+            &[page_row("doc", "a", 1), page_row("doc", "b", 2)],
+        )
+        .expect("sync");
+    let pages = engine.list_pages("doc").expect("list");
+    let counts: Vec<_> = pages
+        .iter()
+        .map(|p| (p.id.as_str(), p.stroke_count))
+        .collect();
+    assert_eq!(counts, [("a", 1), ("b", 2)]);
+    assert_eq!(find(&engine), 0, "text of a removed page is still found");
+    let row = engine.get_document("doc").expect("get").expect("row");
+    assert_eq!(row.page_count, 2);
+    // An old edit time never makes the document look older.
+    assert_eq!(row.updated_at_ms, doc.updated_at_ms);
+}
+
+#[test]
+fn create_document_with_page_is_all_or_nothing() {
+    let mut engine = StorageEngine::open_in_memory().expect("open");
+    let mut page = page_row("doc", "p", 0);
+    page.rotation_deg = 45;
+    let new_doc = NewDocument::new("doc", None, "Note", "doc.lnote");
+    assert!(engine.create_document_with_page(&new_doc, &page).is_err());
+    assert_eq!(engine.get_document("doc").expect("get"), None);
+}
+
 #[test]
 fn test_rtree_spatial_region_lookup() {
     let mut engine = StorageEngine::open_in_memory().expect("open in-memory");
