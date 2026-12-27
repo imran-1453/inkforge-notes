@@ -76,6 +76,7 @@ public enum InkPlane: Sendable, CaseIterable {
 /// once, so implementations hand out immutable snapshots.
 public protocol PageInkSource: AnyObject, Sendable {
     /// Strokes of `plane` whose bounds touch `pageRect`, in drawing order.
+    /// Soft edges reach half a pixel past the bounds, so ask for one pixel more than you draw.
     func strokes(in pageRect: CGRect, plane: InkPlane) -> [StrokeGeometry]
 }
 
@@ -142,8 +143,8 @@ public protocol StrokeRendering: Sendable {
     /// Encodes `strokes` in order on top of what `target` holds. `target` is `.bgra8Unorm`,
     /// premultiplied, and has the pixel size of `region`.
     ///
-    /// - Parameter highlighterMode: `sourceOver` when `target` has no paper in it, otherwise
-    ///   `multiply` on light and `screen` on dark paper.
+    /// - Parameter highlighterMode: `sourceOver` on a plane of its own that is blended with the
+    ///   paper later, otherwise `multiply` on light and `screen` on dark paper.
     func encode(
         _ strokes: [StrokeGeometry],
         in region: RenderRegion,
@@ -199,18 +200,20 @@ public enum BitmapLimits {
         guard size.width > 0, size.height > 0, scale > 0,
               size.width.isFinite, size.height.isFinite, scale.isFinite
         else { return nil }
-        let axis = CGFloat(maxAxisPx) / max(size.width, size.height)
-        let pixels = min(CGFloat(maxTotalPx), CGFloat(budget.maxSingleBitmapBytes / 4))
-        var result = min(scale, axis, (pixels / (size.width * size.height)).squareRoot())
-        // Rounding each side up to whole pixels can cross a limit by one row or column.
-        let fits: (CGFloat) -> Bool = { candidate in
-            let width = (size.width * candidate).rounded(.up)
-            let height = (size.height * candidate).rounded(.up)
-            return width <= CGFloat(maxAxisPx) && height <= CGFloat(maxAxisPx)
-                && width * height <= pixels
+        let maxPx = min(CGFloat(maxTotalPx), CGFloat(budget.maxSingleBitmapBytes / 4))
+        var result = scale
+        // Rounding each side up to whole pixels can cross a limit again, so shrink until it fits.
+        for _ in 0..<32 {
+            let width = (size.width * result).rounded(.up)
+            let height = (size.height * result).rounded(.up)
+            let shrink = min(
+                CGFloat(maxAxisPx) / max(width, height), (maxPx / (width * height)).squareRoot()
+            )
+            if shrink >= 1 { return result >= minimum ? result : nil }
+            result *= shrink * 0.9999
+            if result < minimum { return nil }
         }
-        if !fits(result) { result *= 0.999 }
-        return result >= minimum && fits(result) ? result : nil
+        return nil
     }
 }
 
