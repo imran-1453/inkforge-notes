@@ -19,7 +19,7 @@ use crate::codec::header::{
 };
 use crate::codec::quantize::{
     dequantize_coord, dequantize_force, dequantize_width, pack_tilt_bits, quantize_coord,
-    quantize_force, quantize_width, unpack_tilt_bits, MAX_WIDTH_PT,
+    quantize_force, quantize_width, unpack_tilt_bits, MAX_ABS_COORD_PT, MAX_WIDTH_PT,
 };
 use crate::codec::varint::{
     read_varint_u32, read_varint_u64, read_zigzag_i32, read_zigzag_i64, write_varint_u32,
@@ -403,6 +403,16 @@ pub fn encode_strokes_inkb(strokes: &[StrokeRecord]) -> Result<Vec<u8>, CodecErr
         write_varint_u64(&mut inkb_buf, stroke.author_replica);
         inkb_buf.extend_from_slice(&blob_bytes);
 
+        let range = -MAX_ABS_COORD_PT..=MAX_ABS_COORD_PT;
+        if stroke
+            .points
+            .iter()
+            .any(|point| !range.contains(&point.x) || !range.contains(&point.y))
+        {
+            return Err(CodecError::InvalidInput(
+                "stroke coordinate outside codec range",
+            ));
+        }
         inks_scratch.clear();
         encode_stroke_points_inks_into(
             &stroke.points,
@@ -443,6 +453,11 @@ pub fn encode_strokes_inkb(strokes: &[StrokeRecord]) -> Result<Vec<u8>, CodecErr
 ///   corruption or mismatch rejects the entire batch with [`CodecError::InvalidBrushBlob`]
 ///   (`InkCoreError::CorruptPackage`) and NEVER falls back to v1 defaults.
 pub fn decode_strokes_inkb(raw_inkb: &[u8]) -> Result<Vec<StrokeRecord>, CodecError> {
+    if raw_inkb.len() > MAX_DECOMPRESSED_BLOB_BYTES {
+        return Err(CodecError::LimitExceeded(
+            "raw INKB exceeds MAX_DECOMPRESSED_BLOB_BYTES",
+        ));
+    }
     let (header, mut cursor) = InkbBatchHeader::decode(raw_inkb)?;
     let stroke_count = header.stroke_count as usize;
 
@@ -511,7 +526,10 @@ pub fn decode_strokes_inkb(raw_inkb: &[u8]) -> Result<Vec<StrokeRecord>, CodecEr
         let (inks_bytes, after_inks) = cursor.split_at(inks_len);
         cursor = after_inks;
 
-        let (_mask, points, point_opacities) = decode_stroke_points_inks(inks_bytes)?;
+        let (mask, points, point_opacities) = decode_stroke_points_inks(inks_bytes)?;
+        if mask != ChannelMask::for_brush(brush) {
+            return Err(CodecError::InvalidChannelMask(mask.0));
+        }
 
         strokes.push(StrokeRecord {
             id,
