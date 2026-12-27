@@ -2630,3 +2630,28 @@ fn recovery_copy_lists_the_audio_it_leaves_out() {
         serde_json::json!([sha256_hex(b"never written")])
     );
 }
+
+/// JSON does not bring every decimal back exactly, and such a page must still be saved.
+#[test]
+fn every_template_spacing_can_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let base = sample_basenote("doc", "spacing", vec!["one".into()]);
+    LnotePackager::create_empty(&root, &base, &sample_page("one", None, 0)).unwrap();
+    for tenths in [101_u16, 181, 227, 399] {
+        for spacing in [
+            f64::from(f32::from(tenths) / 10.0),
+            f64::from(f32::from(tenths) / 10.0 + 0.01),
+        ] {
+            let mut page = sample_page("one", None, 0);
+            page.template_override = Some(serde_json::json!({ "spacingPt": spacing }));
+            LnotePackager::save_dirty_pages(&root, &base, &[page], &[], &recovery)
+                .unwrap_or_else(|err| panic!("{spacing}: {err}"));
+            // Once more with what was read, as after opening the note.
+            let read = LnotePackager::load_page(&root, "one").unwrap();
+            LnotePackager::save_dirty_pages(&root, &base, &[read], &[], &recovery)
+                .unwrap_or_else(|err| panic!("{spacing} again: {err}"));
+        }
+    }
+}

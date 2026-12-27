@@ -1324,6 +1324,10 @@ fn validate_page_strokes_for_write(
 
 type PriorStrokeMeta = HashMap<[u8; 16], (u64, usize, Option<Vec<u8>>)>;
 
+/// Author and point opacities of the strokes on disk, which the caller does not know.
+///
+/// A missing or damaged chunk gives none: the caller has every stroke of the page, and losing
+/// these details is better than never being able to save the page again.
 fn load_prior_stroke_meta(
     pkg_dir: &Path,
     page: &PageRecord,
@@ -1333,8 +1337,15 @@ fn load_prior_stroke_meta(
         let Some(ref hash) = layer.stroke_chunk else {
             continue;
         };
-        let raw = chunk_store::read_chunk(pkg_dir, hash)?;
-        for r in decode_strokes_inkb(&raw).map_err(|e| corrupt_pkg(e.to_string()))? {
+        let raw = match chunk_store::read_chunk(pkg_dir, hash) {
+            Ok(raw) => raw,
+            Err(DocError::MissingChunk(_) | DocError::ChunkChecksumMismatch { .. }) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        let Ok(strokes) = decode_strokes_inkb(&raw) else {
+            continue;
+        };
+        for r in strokes {
             prior.insert(r.id, (r.author_replica, r.points.len(), r.point_opacities));
         }
     }
@@ -2549,6 +2560,36 @@ mod tests {
         s.save_document_atomic(id.clone()).unwrap();
         assert_eq!(s.pending_page_count(&id), 0);
         assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn guard_page_can_be_saved_when_its_old_chunk_is_damaged() {
+        let dir = TestDir::new("old_chunk");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        s.save_document_atomic(id.clone()).unwrap();
+        for damaged in [true, false] {
+            let old = first_chunk(&pkg, &pid);
+            if damaged {
+                fs::write(&old, b"bad").unwrap();
+            } else {
+                fs::remove_file(&old).unwrap();
+            }
+            let ink = vec![
+                stroke.clone(),
+                PageStrokeRecord {
+                    stroke_id_lo: if damaged { 71 } else { 72 },
+                    ..stroke.clone()
+                },
+            ];
+            s.write_page_strokes(id.clone(), pid.clone(), ink.clone())
+                .unwrap();
+            s.save_document_atomic(id.clone()).unwrap();
+            assert_eq!(s.pending_page_count(&id), 0);
+            let read = s.read_page_strokes(id.clone(), pid.clone()).unwrap();
+            assert_eq!(read.len(), 2);
+            assert_eq!(read[1].stroke_id_lo, ink[1].stroke_id_lo);
+        }
     }
 
     /// Timing probe: `cargo test --release -p ink-ffi -- --ignored --nocapture edit_one_stroke`.
