@@ -110,8 +110,8 @@ public struct TelemetryHUDSnapshot: Sendable, Equatable {
 /// and publishing UI snapshots only on a throttled refresh tick (default 4 Hz).
 @MainActor
 public final class TelemetryHUDModel: ObservableObject {
-    public static let defaultRefreshIntervalSec: TimeInterval = 0.25
-    private static let bytesPerMiB: Double = 1024.0 * 1024.0
+    public nonisolated static let defaultRefreshIntervalSec: TimeInterval = 0.25
+    private nonisolated static let bytesPerMiB: Double = 1024.0 * 1024.0
 
     @Published public private(set) var snapshot: TelemetryHUDSnapshot = .empty
     @Published public var isExpanded = true
