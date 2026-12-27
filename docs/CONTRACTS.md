@@ -496,7 +496,9 @@ let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
 - Açık vuruş gerekmez. Tahmin eklenmez, kayıtlı genişliklere ve konumlara yeniden filtre veya hizalama uygulanmaz. Canlı vuruş, bekleyen örnekler, son dışa aktarılan noktalar ve sayfa dizini değişmez. Bulunmayan kimlik, lazer veya yanlış çıktı türü `InvalidArgument` verir.
 - §2.7 ve §3 geçerlidir. Çağıran motor erişimini sıralar. Çıktı işaretçisi null olamaz ve `out_cap` **eleman** yazılabilecek hizalı bir alanı göstermelidir. Bayt uzunluğu taşamaz ve `isize::MAX` sınırını aşamaz. `out_patch` null olabilir, verilirse hizalı ve yazılabilir olmalıdır. Çıktılar birbirleriyle veya motor belleğiyle örtüşemez. Motor yalnız önceden ayrılmış alanı kullanır. Heap tahsisi, kilit, disk ve UniFFI çağrısı yoktur.
 - Başarıda dönüş `(0_u64 << 32) | written_count` ve `last_error = Ok` olur. Yalnız ilk `written_count` eleman yazılır. İsteğe bağlı yama iki kimlik parçasını, `first_vertex_offset = 0` değerini ve çıktının `dirty_min/dirty_max` sınırlarını taşır. Şeritte `vertex_count = frozen_vertex_count = written_count`, `stamp_count = 0` olur. Damgada `stamp_count = written_count`, iki köşe sayısı sıfırdır.
-- Kapasite ve paketlenebilir `u32` sayaçlar yazmadan önce denetlenir. Yetersiz `out_cap` durumunda kısmi çıktı veya yama yazılmaz. `BufferTooSmall` sonrasında aynı kimlikle daha büyük tampon kullanılabilir. Hatalar `u64::MAX` döndürür, geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
+- Her iki giriş de yazmadan önce motor kapasitesini, `u32` sayaçlarını ve çağıranın `out_cap` değerini denetler. Kapasite hatasında çıktı tamponuna ve yamaya hiçbir şey yazılmaz. Hata dönüşü `u64::MAX` olur ve geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
+  - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`, `max_vertex_capacity` veya `max_stamp_capacity` sınırının aşılması) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
+  - **Yalnızca** motor çıktıyı üretebildiği halde `out_cap` gereken eleman sayısından küçükse `BufferTooSmall (-2)` döner. Çağıran yalnız bu durumda aynı kimlikle ve daha büyük bir tamponla yeniden deneyebilir.
 
 ---
 
@@ -622,6 +624,7 @@ pub trait WorkspaceStoreApi: Send + Sync {
     fn list_documents(&self, include_trashed: bool) -> Result<Vec<DocumentMetaRecord>, InkCoreError>;
     fn create_folder(&self, name: String, parent_id: Option<String>, color_hex: String) -> Result<FolderMetaRecord, InkCoreError>;
     fn soft_delete_folder(&self, folder_id: String) -> Result<(), InkCoreError>;
+    fn restore_folder(&self, folder_id: String) -> Result<(), InkCoreError>;
     fn reorder_folder(&self, folder_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
     fn update_title(&self, doc_id: String, new_title: String) -> Result<(), InkCoreError>;
     fn move_documents_batch(&self, doc_ids: Vec<String>, target_folder_id: Option<String>) -> Result<u64, InkCoreError>;
@@ -661,7 +664,9 @@ pub struct RemoteObjectMeta {
 - `include_trashed = false` yalnız etkin kayıtları, `true` etkin ve çöp kutusundaki kayıtları birlikte döndürür. `trashed_at_ms = None` etkin kaydı belirtir. Köprü, `list_folders` ile kökten başlayıp alt klasörleri de toplar. `list_documents` bütün klasörleri kapsar ve istenirse `list_trashed_documents` sonuçlarını ekler. Her kimlik bir kez döner. Listeleme çizimleri çözmez. `stroke_count` depodaki sayfa sayaçlarının toplamıdır.
 - `create_folder` kimliği ve sıra anahtarını üretir. `parent_id = None` kökü belirtir. `soft_delete_folder` klasörü, alt klasörlerini ve belgelerini tek işlemde çöpe taşır. Alt ağaçta kilitli belge varsa işlem değişiklik yapmadan `InvalidArgument` döndürür. `FolderRow` bağımsız bir klasör kilidi içermez.
 - Sıralama çağrıları komşu `order_key` değerlerinden yeni LexoRank anahtarını üretip döndürür. Eksik komşu ilgili uçtur. Klasörler aynı üst klasör içinde sıralanır. `move_documents_batch` belgeleri tek işlemde taşır, eşleşen satır sayısını döndürür. Hedef `None` ise köke taşır.
-- `update_title` boş adı reddeder. `set_favorite` verilen durumu yazar. Çöp zamanını depo belirler. `restore_document` yalnız ilgili belgenin çöp zamanını temizler. Çalışma alanındaki ad, klasör ve sıra için geçerli değerler depodan gelir. Açık oturum sonraki kayıtta eski alanları bunların üzerine yazamaz.
+- `update_title` boş adı reddeder. `set_favorite` verilen durumu yazar. Çöp zamanını depo belirler. Çalışma alanındaki ad, klasör ve sıra için geçerli değerler depodan gelir. Açık oturum sonraki kayıtta eski alanları bunların üzerine yazamaz.
+- `restore_folder` mevcut `StorageEngine::restore_folder` ile seçilen klasörü, tüm alt klasörlerini ve bu ağaçtaki belgeleri tek işlemde geri yükler.
+- `restore_document` yalnız seçilen belgeyi geri yükler. Belgenin klasörü hâlâ çöpteyse (`trashed_at_ms = Some(_)`), çöp zamanını temizlerken belgeyi köke taşır (`folder_id = None`). Böylece klasör çöpte kalırken not çalışma alanında görünür. Etkin klasördeki veya kökteki belgenin konumu korunur.
 
 **Belge ve sayfa**
 
