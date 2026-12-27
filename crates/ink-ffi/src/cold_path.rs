@@ -457,7 +457,7 @@ impl DocumentSession {
         if manifest.document_id != doc_id || basenote.document_id != doc_id {
             return Err(corrupt_pkg(format!("document id mismatch for '{doc_id}'")));
         }
-        let pages = load_and_validate_pages(&pkg_dir, &basenote)?;
+        let pages = load_and_validate_pages(&pkg_dir, &basenote, |_| None)?;
         let active_generation = manifest.active_generation.unwrap_or(0);
         let page_count = u32::try_from(basenote.page_order.len()).unwrap_or(0);
         let stroke_count = basenote.stroke_count_before_saving;
@@ -781,7 +781,15 @@ impl DocumentSession {
         if disk_base.document_id != doc_id {
             return Err(corrupt_pkg(format!("basenote id mismatch for '{doc_id}'")));
         }
-        let disk_pages = load_and_validate_pages(&state.package_dir, &disk_base)?;
+        let disk_pages = load_and_validate_pages(&state.package_dir, &disk_base, |pid| {
+            // A page that was damaged while the note is open must not block ink on the others.
+            let generation = |base: &BaseNoteMeta| base.page_generations.get(pid).copied();
+            state
+                .pages
+                .get(pid)
+                .filter(|_| generation(&disk_base) == generation(&state.basenote))
+                .cloned()
+        })?;
         self.sync_stale_pages(doc_id, &disk_base, &disk_pages)?;
         state.active_generation = disk_gen;
         state.basenote = disk_base;
@@ -1076,6 +1084,7 @@ fn parse_page_layers(page: &PageRecord) -> Result<HashSet<u32>, ColdCoreError> {
 fn load_and_validate_pages(
     pkg_dir: &Path,
     basenote: &BaseNoteMeta,
+    known_page: impl Fn(&str) -> Option<PageRecord>,
 ) -> Result<HashMap<String, PageRecord>, ColdCoreError> {
     let mut pages = HashMap::with_capacity(basenote.page_order.len());
     let mut total = 0u64;
@@ -1083,7 +1092,8 @@ fn load_and_validate_pages(
         if pages.contains_key(pid) {
             return Err(corrupt_pkg(format!("duplicate page_id '{pid}'")));
         }
-        let page = LnotePackager::load_page(pkg_dir, pid)?;
+        let page =
+            LnotePackager::load_page(pkg_dir, pid).or_else(|err| known_page(pid).ok_or(err))?;
         let _ = parse_page_layers(&page)?;
         total = total.saturating_add(u64::from(page.total_stroke_count()));
         pages.insert(pid.clone(), page);
@@ -2353,6 +2363,73 @@ mod tests {
         sql(&s, "DROP TRIGGER fail_page");
         s.create_document("Real".into(), None).unwrap();
         assert_eq!(listed(&dir), (1, 0));
+    }
+
+    #[test]
+    fn guard_damaged_page_does_not_block_ink_on_another_page() {
+        let dir = TestDir::new("damaged_page");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "second");
+        s.open_document(id.clone()).unwrap();
+        let mut other = stroke;
+        other.stroke_id_lo = 77;
+        // The pages share a chunk until the second one gets its own.
+        s.write_page_strokes(id.clone(), "second".into(), vec![other.clone()])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        fs::remove_file(first_chunk(&dir.0.join(format!("{id}.lnote")), &pid)).unwrap();
+
+        other.stroke_id_lo = 78;
+        s.write_page_strokes(id.clone(), "second".into(), vec![other])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(s.pending_page_count(&id), 0);
+
+        let s = DocumentSession::open(dir.path_str()).unwrap();
+        assert_eq!(s.open_document(id.clone()).unwrap().stroke_count, 2);
+        let back = s.read_page_strokes(id.clone(), "second".into()).unwrap();
+        assert_eq!(back[0].stroke_id_lo, 78);
+        assert!(matches!(
+            s.read_page_strokes(id, pid),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+    }
+
+    #[test]
+    fn guard_page_file_lost_while_open_does_not_block_a_retry() {
+        let dir = TestDir::new("lost_page");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "second");
+        s.open_document(id.clone()).unwrap();
+        fs::remove_file(dir.0.join(format!("{id}.lnote/pages/p{pid}.v2.lpage"))).unwrap();
+
+        let ink = vec![stroke.clone(), {
+            let mut more = stroke;
+            more.stroke_id_lo = 77;
+            more
+        }];
+        s.write_page_strokes(id.clone(), "second".into(), ink)
+            .unwrap();
+        // The first try fails after the manifest swap, so the second one has to reconcile.
+        sql(
+            &s,
+            "CREATE TRIGGER fail_page BEFORE UPDATE ON pages
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        sql(&s, "DROP TRIGGER fail_page");
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(listed(&dir), (2, 3));
+        assert_eq!(s.pending_page_count(&id), 0);
+        assert_eq!(
+            s.read_page_strokes(id.clone(), "second".into())
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(s.read_page_strokes(id, pid).is_err());
     }
 
     fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {

@@ -2481,3 +2481,72 @@ fn cleanup_removes_only_file_names_the_packager_writes() {
     assert!(!root.join("pages/ppage.v2.lpage").exists());
     assert!(!root.join("basenote.v2.json").exists());
 }
+
+#[test]
+fn damaged_clean_page_does_not_block_other_pages() {
+    let damage: [(&str, fn(&Path, &str)); 4] = [
+        ("chunk missing", |root, hash| {
+            fs::remove_file(root.join(format!("chunks/{hash}.zst"))).unwrap();
+        }),
+        ("chunk damaged", |root, hash| {
+            fs::write(root.join(format!("chunks/{hash}.zst")), b"bad").unwrap();
+        }),
+        ("page missing", |root, _| {
+            fs::remove_file(root.join("pages/pone.v2.lpage")).unwrap();
+        }),
+        ("page damaged", |root, _| {
+            fs::write(root.join("pages/pone.v2.lpage"), b"{bad").unwrap();
+        }),
+    ];
+    for (label, damage) in damage {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("note.lnote");
+        let recovery = dir.path().join("recovery");
+        let base = sample_basenote("doc", "damage", vec!["one".into(), "two".into()]);
+        LnotePackager::create_empty(
+            &root,
+            &sample_basenote("doc", "damage", vec!["one".into()]),
+            &sample_page("one", None, 0),
+        )
+        .unwrap();
+        let chunk = |count, tag: &[u8]| {
+            let raw = raw_inkb_chunk(count, 2, tag);
+            (sha256_hex(&raw), raw)
+        };
+        let (one, two) = (chunk(3, b"one"), chunk(2, b"two"));
+        let pages = [
+            sample_page("one", Some(one.0.clone()), 3),
+            sample_page("two", Some(two.0.clone()), 2),
+        ];
+        let hash = one.0.clone();
+        LnotePackager::save_dirty_pages(&root, &base, &pages, &[one, two], &recovery).unwrap();
+        damage(&root, &hash);
+        let file = root.join("pages/pone.v2.lpage");
+        let left = fs::read(&file).ok();
+
+        let new = chunk(7, b"new ink");
+        let page = sample_page("two", Some(new.0.clone()), 7);
+        for generation in [3, 4] {
+            // The total in `base` is stale on purpose: the packager must work it out itself.
+            let manifest = LnotePackager::save_dirty_pages(
+                &root,
+                &base,
+                std::slice::from_ref(&page),
+                std::slice::from_ref(&new),
+                &recovery,
+            )
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+            assert_eq!(manifest.active_generation, Some(generation));
+            assert_eq!(manifest.min_reader, 3, "{label}");
+            let saved = LnotePackager::open_basenote(&root).unwrap();
+            assert_eq!(saved.page_generations["one"], 2, "{label}");
+            assert_eq!(saved.stroke_count_before_saving, 3 + 7, "{label}");
+            assert_eq!(fs::read(&file).ok(), left, "{label}");
+        }
+        assert_eq!(LnotePackager::load_page(&root, "two").unwrap(), page);
+        // The damage is still reported, not papered over.
+        let health = LnotePackager::verify_health(&root, true);
+        assert!(!health.is_ok_and(|h| h.healthy), "{label}");
+        assert!(!recovery.exists(), "{label}: no recovery copy is needed");
+    }
+}

@@ -255,9 +255,13 @@ impl LnotePackager {
                     reason,
                 })
             };
+        let committed = existing_base
+            .as_ref()
+            .filter(|_| existing_min_reader.is_some());
         let (required_min_reader, total) = match validate_save(
             package_dir,
             existing_min_reader,
+            committed,
             &updated_base,
             &updated_dirty_pages,
             new_chunks,
@@ -296,10 +300,16 @@ impl LnotePackager {
             },
         )?;
 
-        // Retain the previous generation until every active page has reopened.
-        if let Err(reason) =
-            read_back_verify(package_dir, &manifest, &updated_base, &updated_dirty_pages)
-        {
+        // Retain the previous generation until the saved pages have reopened. Without a previous
+        // manifest nothing vouches for the other pages, so they are checked as well.
+        let read_back =
+            read_back_verify(package_dir, &manifest, &updated_base, &updated_dirty_pages).and_then(
+                |()| match committed {
+                    Some(_) => Ok(()),
+                    None => verify_pages(package_dir, &updated_base, None),
+                },
+            );
+        if let Err(reason) = read_back {
             return recovery(&updated_base, reason, manifest.min_reader);
         }
         cleanup_old_generations(package_dir, &updated_base, new_gen)?;
@@ -699,9 +709,16 @@ fn recover_generations(root: &Path) -> Result<(u64, Option<BaseNoteMeta>, Option
     Ok((highest, base, None))
 }
 
+/// Checks everything a save is about to commit and returns the reader version and the document
+/// stroke count it needs.
+///
+/// `committed` is the basenote of an intact manifest. Pages that this save does not change were
+/// checked when they were committed, so damage they took since then does not stop it: they keep
+/// their reference and their share of the stroke count. Reading such a page still reports it.
 fn validate_save(
     root: &Path,
     existing_reader: Option<u32>,
+    committed: Option<&BaseNoteMeta>,
     base: &BaseNoteMeta,
     dirty: &[PageRecord],
     chunks: &[(Sha256Hex, Vec<u8>)],
@@ -733,24 +750,31 @@ fn validate_save(
         return Err(DocError::MalformedBaseNote("duplicate page".into()));
     }
     let mut total = 0u64;
+    let mut has_unreadable = false;
     for id in &base.page_order {
         let clean;
-        let changed = by_id.get(id);
-        let page = if let Some(page) = changed {
+        let page = if let Some(page) = by_id.get(id) {
+            check_page_count(page)?;
             *page
         } else {
-            clean = read_page_raw(root, id, base.page_generations.get(id).copied())?;
+            let was_committed = committed.is_some_and(|old| old.page_order.contains(id));
+            match read_counted_page(root, base, id) {
+                Ok(page) if was_committed => {
+                    total += u64::from(page.stroke_count_before_saving);
+                    continue;
+                }
+                Ok(page) => clean = page,
+                Err(_) if was_committed => {
+                    has_unreadable = true;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
             &clean
         };
-        check_page_count(page)?;
         total += u64::from(page.stroke_count_before_saving);
-        let inspect = changed.is_some() || existing_reader.is_none();
         if let Some(hash) = &page.attachment_chunk {
-            if inspect {
-                check_blob(hash)?;
-            } else {
-                check_present(root, hash)?;
-            }
+            check_blob(hash)?;
         }
         for layer in &page.layers {
             let Some(hash) = &layer.stroke_chunk else {
@@ -763,11 +787,6 @@ fn validate_save(
                 }
                 continue;
             };
-            // Clean pages retain the immutable references of the committed generation.
-            if !inspect && !supplied.contains_key(hash) {
-                check_present(root, hash)?;
-                continue;
-            }
             let disk;
             let bytes = if let Some(bytes) = supplied.get(hash) {
                 *bytes
@@ -794,14 +813,37 @@ fn validate_save(
             }
         }
     }
+    if let Some(old) = committed.filter(|_| has_unreadable) {
+        let is_kept = |id: &String| !by_id.contains_key(id) && base.page_order.contains(id);
+        total += unreadable_stroke_count(root, old, is_kept)
+            // Only the caller can still know the total.
+            .unwrap_or_else(|| base.stroke_count_before_saving.saturating_sub(total));
+    }
     Ok((reader, total))
 }
 
-fn check_present(root: &Path, hash: &str) -> Result<(), DocError> {
-    if !chunk_store::chunk_path(root, hash)?.is_file() {
-        return Err(DocError::MissingChunk(hash.into()));
+fn read_counted_page(root: &Path, base: &BaseNoteMeta, id: &str) -> Result<PageRecord, DocError> {
+    let page = read_page_raw(root, id, base.page_generations.get(id).copied())?;
+    check_page_count(&page)?;
+    Ok(page)
+}
+
+/// Strokes on the unreadable pages of `old`: its total without the pages that can be read. `None`
+/// if that includes pages that are not `is_kept`, or if the counts do not add up.
+fn unreadable_stroke_count(
+    root: &Path,
+    old: &BaseNoteMeta,
+    is_kept: impl Fn(&String) -> bool,
+) -> Option<u64> {
+    let mut rest = old.stroke_count_before_saving;
+    for id in &old.page_order {
+        match read_counted_page(root, old, id) {
+            Ok(page) => rest = rest.checked_sub(u64::from(page.stroke_count_before_saving))?,
+            Err(_) if is_kept(id) => {}
+            Err(_) => return None,
+        }
     }
-    Ok(())
+    Some(rest)
 }
 
 fn check_page_count(page: &PageRecord) -> Result<(), DocError> {
@@ -1145,13 +1187,28 @@ fn read_back_verify(
         verify_chunk_present(package_dir, vault_hash)?;
     }
 
-    let dirty: BTreeMap<_, _> = dirty_pages.iter().map(|p| (&p.id, p)).collect();
+    verify_pages(package_dir, &rb_base, Some(dirty_pages))
+}
+
+/// Reopens `dirty_pages` and compares them, or reopens every page if there is no such list.
+fn verify_pages(
+    package_dir: &Path,
+    base: &BaseNoteMeta,
+    dirty_pages: Option<&[PageRecord]>,
+) -> Result<(), String> {
+    let dirty: Option<BTreeMap<_, _>> =
+        dirty_pages.map(|pages| pages.iter().map(|p| (&p.id, p)).collect());
     let mut total = 0;
-    for id in &rb_base.page_order {
-        let page = read_page_raw(package_dir, id, rb_base.page_generations.get(id).copied())
-            .map_err(|e| e.to_string())?;
-        check_page_count(&page).map_err(|e| e.to_string())?;
-        if dirty.get(id).is_some_and(|expected| **expected != page) {
+    for id in &base.page_order {
+        let expected = match &dirty {
+            Some(dirty) => match dirty.get(id) {
+                Some(page) => Some(*page),
+                None => continue,
+            },
+            None => None,
+        };
+        let page = read_counted_page(package_dir, base, id).map_err(|e| e.to_string())?;
+        if expected.is_some_and(|expected| *expected != page) {
             return Err(format!("dirty page {id} differs on disk"));
         }
         total += u64::from(page.stroke_count_before_saving);
@@ -1163,7 +1220,7 @@ fn read_back_verify(
             verify_chunk_present(package_dir, hash)?;
         }
     }
-    if total != rb_base.stroke_count_before_saving {
+    if dirty.is_none() && total != base.stroke_count_before_saving {
         return Err("document count mismatch".into());
     }
     Ok(())
