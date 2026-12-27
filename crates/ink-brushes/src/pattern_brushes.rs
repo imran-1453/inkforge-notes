@@ -21,7 +21,7 @@ use crate::descriptor::{
 use crate::ribbon_brushes::{
     apply_straight_line_snap_bounded, collect_with_anchor_bounded, modulate_premul_rgba8,
     push_bounded, sanitize_base_width, sanitize_points_constant_width_bounded, sanitize_prior_arc,
-    sanitize_unit, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
+    sanitize_unit, tap_dot, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
 };
 use crate::scatter::{det_cos_f64, det_hypot_f64, det_sin_f64};
 
@@ -102,6 +102,9 @@ pub fn render_pattern_brush<'a>(
     points: &[StrokePoint],
     scratch: &'a mut RibbonBrushScratch,
 ) -> Result<BrushRenderOutput<'a>, BrushRenderError> {
+    if let Some(dot) = tap_dot(desc, points) {
+        return render_pattern_brush_impl(desc, &[dot], scratch, true, None);
+    }
     render_pattern_brush_impl(desc, points, scratch, false, None)
 }
 

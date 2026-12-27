@@ -657,6 +657,8 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
 
   Üç şerit yolu aynı ağı üretir; `ink_stroke_end` yalnızca son noktaları sadeleştirilmiş hâliyle çizer. `ink_stroke_export_points` fırçanın gerçek kalınlıklarını taşır ve `BrushEngine::render_persisted_stroke` ile aynı çizgiyi verir. Damga fırçalarında `ink_stroke_end` yamasındaki `dirty_min` / `dirty_max`, bitmiş vuruşun damgalarını kapsar; damgalar dışa aktarılan noktalardan yeniden üretilir.
 
+  `BufferTooSmall` yalnızca çağıranın tamponu küçükse döner. Vuruş motorun sabit alanına sığmıyorsa sonuç `OutOfMemory` olur, tampon büyütmek işe yaramaz. `ink_stroke_end` bu durumda da vuruşu bitirir: köşe yazmaz, ama noktalar sayfaya işlenir ve `ink_stroke_export_points` ile alınır.
+
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 
 | `InkBlend` | Kaynak / hedef çarpanı | İşlem | Kullanım |

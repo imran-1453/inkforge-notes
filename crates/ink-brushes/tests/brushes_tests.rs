@@ -1622,17 +1622,33 @@ fn extreme_angles_and_laser_out_of_order_and_u_turn_ccw() {
 // Round-3 Audit Regressions (BLOCKER 01..02, MAJOR 03..13, NIT 14..16)
 // ============================================================================
 
+/// How far along the stroke the rendered ink reaches.
+fn drawn_length(output: Result<BrushRenderOutput<'_>, BrushRenderError>) -> f32 {
+    match output {
+        Ok(BrushRenderOutput::Ribbon { vertices, .. }) => {
+            vertices.iter().map(|v| v.arc_length).fold(0.0, f32::max)
+        }
+        other => panic!("expected a ribbon, got {other:?}"),
+    }
+}
+
 #[test]
-fn round3_overflow_limits_2000_points_and_huge_dashed_segment() {
+fn round3_long_strokes_are_complete_and_huge_dashed_segment_overflows() {
     let mut engine = BrushEngine::new();
 
-    // BLOCKER 01: 2000-point stroke exceeds RibbonTessellator span limit (1024) -> BufferTooSmall.
+    // BLOCKER 01: a 2000-point stroke is drawn to its end; beyond the scratch capacity it is
+    // refused, never cut off.
     let long_pts: Vec<StrokePoint> = (0..2000)
         .map(|i| make_point(i as f32 * 2.0, 25.0, 3.0, 0.5, FRAC_PI_2, 4_166))
         .collect();
     let fountain = BrushDescriptor::preset(BrushKind::Fountain);
+    let reach = drawn_length(engine.render_stroke(&fountain, &long_pts, 1));
+    assert!((reach - 3_998.0).abs() < 1.0, "{reach}");
+    let endless: Vec<StrokePoint> = (0..20_000)
+        .map(|i| make_point(i as f32, 25.0, 3.0, 0.5, FRAC_PI_2, 4_166))
+        .collect();
     assert_eq!(
-        engine.render_stroke(&fountain, &long_pts, 1).err(),
+        engine.render_stroke(&fountain, &endless, 1).err(),
         Some(BrushRenderError::BufferTooSmall)
     );
 
@@ -1901,21 +1917,18 @@ fn round3_graphite_seed_parity_wave_corner_period_and_non_persistent_laser() {
 // ============================================================================
 
 #[test]
-fn round4_long_retracing_stroke_buffer_too_small_and_thin_wave_preview() {
+fn round4_long_retracing_stroke_is_complete_and_thin_wave_preview() {
     let mut engine = BrushEngine::new();
 
-    // BLOCKER 2: Self-retracing stroke (1000+ pt chord returning back to origin) that exceeds
-    // RibbonTessellator sample capacity must return BufferTooSmall rather than silently clipping.
+    // BLOCKER 2: a self-retracing stroke of 109,500 pt must not be clipped silently.
     let mut retracing = Vec::with_capacity(220);
     for i in 0..220 {
         let x = if i % 2 == 0 { 0.0 } else { 500.0 };
         retracing.push(make_point(x, 20.0, 2.0, 0.5, FRAC_PI_2, 4_166));
     }
     let fountain = BrushDescriptor::preset(BrushKind::Fountain);
-    assert_eq!(
-        engine.render_stroke(&fountain, &retracing, 1).err(),
-        Some(BrushRenderError::BufferTooSmall)
-    );
+    let reach = drawn_length(engine.render_stroke(&fountain, &retracing, 1));
+    assert!((reach - 109_500.0).abs() < 50.0, "{reach}");
 
     // MAJOR 12: Thin Wave (W = 0.2 pt, spacing = 0.4) 250x66 preview renders cleanly without
     // hitting BufferTooSmall.
@@ -2200,21 +2213,26 @@ fn round4_predicted_stroke_laser_dwell_and_deterministic_slider() {
 // ============================================================================
 
 #[test]
-fn round5_sharp_turn_514_point_overflow_and_fountain_flow_strict_bounds() {
+fn round5_many_sharp_turns_and_fountain_flow_strict_bounds() {
     let mut engine = BrushEngine::new();
 
-    // B01: 514-point sharp zig-zag TechnicalUnderline exceeds outline 512 sub-ribbon limit.
-    let mut zigzag_514 = Vec::with_capacity(514);
-    for i in 0..514 {
-        let x = i as f32 * 2.0;
-        let y = if i % 2 == 0 { 0.0 } else { 4.0 };
-        zigzag_514.push(make_point(x, y, 2.0, 0.5, FRAC_PI_2, 4_166));
-    }
+    // B01: 514 sharp turns are drawn to the end; more than one pass can hold are refused.
+    let zigzag = |count: usize| -> Vec<StrokePoint> {
+        (0..count)
+            .map(|i| {
+                let y = if i % 2 == 0 { 0.0 } else { 4.0 };
+                make_point(i as f32 * 2.0, y, 2.0, 0.5, FRAC_PI_2, 4_166)
+            })
+            .collect()
+    };
     let mut tech = BrushDescriptor::preset(BrushKind::TechnicalUnderline);
     tech.horizontal_lock = false;
     tech.underline_pattern = UnderlinePattern::Single;
+    let reach = drawn_length(engine.render_stroke(&tech, &zigzag(514), 1));
+    let length = 513.0 * 20.0_f32.sqrt();
+    assert!(reach > 0.99 * length, "{reach} of {length}");
     assert_eq!(
-        engine.render_stroke(&tech, &zigzag_514, 1).err(),
+        engine.render_stroke(&tech, &zigzag(3_000), 1).err(),
         Some(BrushRenderError::BufferTooSmall)
     );
 

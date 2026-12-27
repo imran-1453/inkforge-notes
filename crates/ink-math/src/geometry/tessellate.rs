@@ -392,6 +392,29 @@ impl RibbonTessellator {
         }
     }
 
+    /// [`Self::new`] with room for `max_samples` centerline samples and `max_corners` sharp turns.
+    ///
+    /// A path that needs more is cut off at the capacity, so callers have to check it first.
+    #[must_use]
+    pub fn with_capacities(
+        cl_opts: CentreLineOptions,
+        out_opts: OutlineOptions,
+        max_samples: usize,
+        max_corners: usize,
+    ) -> Self {
+        Self {
+            cl_opts,
+            out_opts,
+            spans: Vec::with_capacity(max_samples),
+            samples: Vec::with_capacity(max_samples),
+            // Both sides of a corner store its sample.
+            outline_ws: OutlineWorkspace::with_capacities(
+                max_samples.saturating_add(max_corners),
+                max_corners,
+            ),
+        }
+    }
+
     /// Clears all internal working buffers while preserving allocated capacity.
     pub fn reset(&mut self) {
         self.spans.clear();
