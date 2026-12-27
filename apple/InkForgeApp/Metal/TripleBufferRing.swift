@@ -113,23 +113,29 @@ public struct StrokeEndResult: Sendable, Equatable {
     public let gestureKind: StrokeGestureKind
     public let patch: StrokePatchHeader
     public let didGrowBuffer: Bool
+    /// `true` when the stroke was too large for the engine to draw (`InkStatus.outOfMemory`).
+    /// `vertexCount` is 0, but the stroke is finished and its points can be exported and saved.
+    public let isTooLargeToDraw: Bool
 
     public init(
         vertexCount: Int,
         gestureKind: StrokeGestureKind,
         patch: StrokePatchHeader,
-        didGrowBuffer: Bool
+        didGrowBuffer: Bool,
+        isTooLargeToDraw: Bool = false
     ) {
         self.vertexCount = vertexCount
         self.gestureKind = gestureKind
         self.patch = patch
         self.didGrowBuffer = didGrowBuffer
+        self.isTooLargeToDraw = isTooLargeToDraw
     }
 
     public static func == (lhs: StrokeEndResult, rhs: StrokeEndResult) -> Bool {
         lhs.vertexCount == rhs.vertexCount
             && lhs.gestureKind == rhs.gestureKind
             && lhs.didGrowBuffer == rhs.didGrowBuffer
+            && lhs.isTooLargeToDraw == rhs.isTooLargeToDraw
             && strokePatchHeadersEqual(lhs.patch, rhs.patch)
     }
 }
@@ -642,7 +648,9 @@ public final class InkEngineHandle: @unchecked Sendable {
     /// Finalizes the active stroke directly into `ring.activeRawPointer()` (`ink_stroke_end`).
     ///
     /// On `InkStatus.bufferTooSmall` (`-2`), Rust preserves the prepared finalization state so the
-    /// active slot can grow and retry cleanly; all other errors throw immediately without growing.
+    /// active slot can grow and retry cleanly. `InkStatus.outOfMemory` (`-5`) is not an error here:
+    /// Rust has finished the stroke and only its picture is missing, so the result is returned with
+    /// `isTooLargeToDraw`. All other errors throw immediately without growing.
     public func endStrokeInto(
         ring: TripleBufferRing<InkVertex>,
         maxGrowthRetries: Int = 1
@@ -688,7 +696,7 @@ public final class InkEngineHandle: @unchecked Sendable {
                 )
             }
 
-            guard status.isOk else {
+            guard status.isOk || status == .outOfMemory else {
                 throw MetalRingError.ffiError(status)
             }
 
@@ -696,7 +704,8 @@ public final class InkEngineHandle: @unchecked Sendable {
                 vertexCount: Int(patch.vertex_count),
                 gestureKind: StrokeGestureKind(ffiRaw: gestureRaw),
                 patch: patch,
-                didGrowBuffer: didGrow
+                didGrowBuffer: didGrow,
+                isTooLargeToDraw: status == .outOfMemory
             )
         }
     }

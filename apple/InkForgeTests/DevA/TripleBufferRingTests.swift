@@ -412,6 +412,62 @@ final class TripleBufferRingTests: XCTestCase {
         XCTAssertEqual(engine.lastError, .invalidHandle)
     }
 
+    func testStrokeTooLargeToDrawIsFinishedAndKeepsItsPoints() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal GPU device available on host")
+        }
+
+        // A hair-thin dotted line this long needs far more dots than the engine has room for.
+        var brush = makeFountainBrush()
+        brush.brush_kind = 7 // Dashed or dotted pen
+        brush.flags = 1 << 5 // LINE_PATTERN = Dotted
+        brush.width_source = 0
+        brush.base_width = 0.2
+        let samples = (0..<4_000).map { index in
+            let t = Float(index) * 0.05
+            return makeSample(
+                x: 160.0 + 130.0 * sin(t * 1.03),
+                y: 80.0 + 70.0 * cos(t * 0.71),
+                timestampSec: 1.0 + Double(index) / 240.0,
+                phase: 1
+            )
+        }
+
+        let engine = try InkEngineHandle()
+        let ring = try TripleBufferRing<InkVertex>(
+            device: device,
+            initialCapacity: TripleBufferRing<InkVertex>.fullVertexCapacity,
+            label: "test.too.large"
+        )
+        try engine.beginStroke(strokeIdLo: 7, strokeIdHi: 9, brush: brush)
+        try engine.pushSamples(samples)
+        let result = try engine.endStrokeInto(ring: ring)
+
+        XCTAssertTrue(result.isTooLargeToDraw)
+        XCTAssertEqual(result.vertexCount, 0)
+        XCTAssertEqual(result.gestureKind, .normalStroke)
+        XCTAssertEqual(result.patch.stroke_id_lo, 7)
+        XCTAssertEqual(result.patch.stroke_id_hi, 9)
+        XCTAssertGreaterThan(result.patch.dirty_max.0, result.patch.dirty_min.0)
+        XCTAssertFalse(result.didGrowBuffer, "A larger buffer does not help")
+
+        var points = [StrokePoint](repeating: StrokePoint(), count: samples.count)
+        var written: UInt = 0
+        let status = try engine.withRawHandle { handle in
+            InkStatus(
+                ffiRaw: ink_stroke_export_points(handle, &points, UInt(samples.count), &written)
+            )
+        }
+        XCTAssertEqual(status, .ok)
+        XCTAssertGreaterThan(written, 1_000)
+
+        // The stroke is over: lifting the pen again is an error and the next stroke can begin.
+        XCTAssertThrowsError(try engine.endStrokeInto(ring: ring)) { error in
+            XCTAssertEqual(error as? MetalRingError, .ffiError(.strokeNotActive))
+        }
+        try engine.beginStroke(strokeIdLo: 8, strokeIdHi: 9, brush: brush)
+    }
+
     // MARK: - 7. MetalDeviceContext & MemorylessMSAATarget
 
     func testMemorylessMSAATargetAndDeviceContext() throws {

@@ -68,9 +68,7 @@ struct InkVertex {
     packed_float2 pos;
     packed_float2 normal;
     packed_float2 uv;
-    // Premultiplied, display-encoded. Known Rust bug: brush opacity is missing here unless the
-    // stroke is a pattern or laser brush (see StrokeStyleUniforms in PipelineLibrary.swift).
-    packed_float4 color;
+    packed_float4 color; // Same colour as InkRibbonVertex::rgba_packed, one float per channel
     float width;
     float arc_length;
     float edge_aa; // Same meaning as InkRibbonVertex::edge_dist

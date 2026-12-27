@@ -12,6 +12,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use ink_contracts::{InkRibbonVertex, StrokePoint};
 use ink_math::options::{CapStyle, CentreLineCurve, CentreLineOptions, OutlineOptions};
+use ink_math::RibbonVertexFrame;
 
 use crate::descriptor::{
     BrushCapabilities, BrushDescriptor, BrushKind, BrushRenderError, BrushRenderOutput,
@@ -20,7 +21,7 @@ use crate::descriptor::{
 use crate::ribbon_brushes::{
     apply_straight_line_snap_bounded, collect_with_anchor_bounded, modulate_premul_rgba8,
     push_bounded, sanitize_base_width, sanitize_points_constant_width_bounded, sanitize_prior_arc,
-    sanitize_unit, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
+    sanitize_unit, tap_dot, RibbonBrushScratch, VERTEX_FLAG_HIGHLIGHTER,
 };
 use crate::scatter::{det_cos_f64, det_hypot_f64, det_sin_f64};
 
@@ -36,6 +37,10 @@ const WAVE_CHUNK_POINTS: usize = 512;
 
 /// Minimum polygon segments per circular dot disc.
 const DOT_SEGMENTS_MIN: u32 = 12;
+
+/// Fewest segments per dot of a stroke with too many dots for round ones. Its flat sides cut 13 %
+/// of the radius off the circle at most.
+const DOT_SEGMENTS_CROWDED: u32 = 6;
 
 /// Maximum polygon segments per circular dot disc.
 const DOT_SEGMENTS_MAX: u32 = 32;
@@ -101,6 +106,9 @@ pub fn render_pattern_brush<'a>(
     points: &[StrokePoint],
     scratch: &'a mut RibbonBrushScratch,
 ) -> Result<BrushRenderOutput<'a>, BrushRenderError> {
+    if let Some(dot) = tap_dot(desc, points) {
+        return render_pattern_brush_impl(desc, &[dot], scratch, true, None);
+    }
     render_pattern_brush_impl(desc, points, scratch, false, None)
 }
 
@@ -148,6 +156,7 @@ fn render_pattern_brush_impl<'a>(
     if points.is_empty() {
         return Ok(BrushRenderOutput::Ribbon {
             vertices: &scratch.vertices,
+            frames: &scratch.frames,
             indices: &scratch.indices,
             no_buildup,
             blend,
@@ -168,6 +177,7 @@ fn render_pattern_brush_impl<'a>(
     if scratch.points_buf.is_empty() {
         return Ok(BrushRenderOutput::Ribbon {
             vertices: &scratch.vertices,
+            frames: &scratch.frames,
             indices: &scratch.indices,
             no_buildup,
             blend,
@@ -198,6 +208,7 @@ fn render_pattern_brush_impl<'a>(
 
     Ok(BrushRenderOutput::Ribbon {
         vertices: &scratch.vertices,
+        frames: &scratch.frames,
         indices: &scratch.indices,
         no_buildup,
         blend,
@@ -400,18 +411,30 @@ fn render_dotted(
     let Some(first) = scratch.points_buf.first().copied() else {
         return Ok(());
     };
+    // Counted ahead, so that all dots of a stroke look the same. Moving them further apart instead
+    // would shift the whole pattern while the user is still drawing.
+    let dots = (compute_polyline_length(&scratch.points_buf)? / d_step).ceil() + 1.0;
+    let room = (scratch.max_vertices as f64 / dots - 1.0)
+        .min(scratch.max_indices as f64 / (3.0 * dots))
+        .floor();
+    if room < f64::from(DOT_SEGMENTS_CROWDED) {
+        return Err(BrushRenderError::BufferTooSmall);
+    }
+    let segments = dot_segments(radius).min(room as u32);
 
     let mut cum_s = prior_s;
     let mut next_dot_s = if prior_s <= SEG_EPS {
         emit_dot_disc(
             [f64::from(first.x), f64::from(first.y)],
             radius,
+            segments,
             0.0,
             rgba_packed,
             vertex_flags,
             scratch.max_vertices,
             scratch.max_indices,
             &mut scratch.vertices,
+            &mut scratch.frames,
             &mut scratch.indices,
         )?;
         d_step
@@ -443,37 +466,25 @@ fn render_dotted(
             continue;
         }
 
-        let rem_v = scratch.max_vertices.saturating_sub(scratch.vertices.len());
-        let rem_i = scratch.max_indices.saturating_sub(scratch.indices.len());
-        let max_dots = (rem_v / ((DOT_SEGMENTS_MIN as usize) + 1))
-            .min(rem_i / ((DOT_SEGMENTS_MIN as usize) * 3))
-            .saturating_add(1);
-        let est_dots = (seg_len / d_step).ceil();
-        if !est_dots.is_finite() || est_dots > (max_dots as f64) {
-            return Err(BrushRenderError::BufferTooSmall);
-        }
-
         let seg_end_s = cum_s + seg_len;
         if !seg_end_s.is_finite() {
             return Err(BrushRenderError::BufferTooSmall);
         }
-        let mut emitted = 0_usize;
         while next_dot_s <= seg_end_s + SEG_EPS {
-            if emitted > max_dots {
-                return Err(BrushRenderError::BufferTooSmall);
-            }
             let t = ((next_dot_s - cum_s) / seg_len).clamp(0.0, 1.0);
             let cx = dx.mul_add(t, x0);
             let cy = dy.mul_add(t, y0);
             emit_dot_disc(
                 [cx, cy],
                 radius,
+                segments,
                 next_dot_s as f32,
                 rgba_packed,
                 vertex_flags,
                 scratch.max_vertices,
                 scratch.max_indices,
                 &mut scratch.vertices,
+                &mut scratch.frames,
                 &mut scratch.indices,
             )?;
             let next = next_dot_s + d_step;
@@ -481,7 +492,6 @@ fn render_dotted(
                 return Err(BrushRenderError::BufferTooSmall);
             }
             next_dot_s = next;
-            emitted += 1;
         }
         cum_s = seg_end_s;
     }
@@ -1024,12 +1034,14 @@ fn render_double(
             emit_dot_disc(
                 [cx, cy],
                 half_w,
+                dot_segments(half_w),
                 prior_s as f32,
                 rgba_packed,
                 vertex_flags,
                 scratch.max_vertices,
                 scratch.max_indices,
                 &mut scratch.vertices,
+                &mut scratch.frames,
                 &mut scratch.indices,
             )?;
         }
@@ -1048,6 +1060,7 @@ fn render_double(
             scratch.max_vertices,
             scratch.max_indices,
             &mut scratch.vertices,
+            &mut scratch.frames,
             &mut scratch.indices,
         )?;
     }
@@ -1066,6 +1079,7 @@ fn emit_connected_offset_strip(
     max_vertices: usize,
     max_indices: usize,
     out_verts: &mut Vec<InkRibbonVertex>,
+    out_frames: &mut Vec<RibbonVertexFrame>,
     out_indices: &mut Vec<u32>,
 ) -> Result<(), BrushRenderError> {
     let count = points.len();
@@ -1073,7 +1087,9 @@ fn emit_connected_offset_strip(
         return Ok(());
     }
 
-    let vert_cap = max_vertices.min(out_verts.capacity());
+    let vert_cap = max_vertices
+        .min(out_verts.capacity())
+        .min(out_frames.capacity());
     let idx_cap = max_indices.min(out_indices.capacity());
     let vert_needed = count.saturating_mul(2);
     let idx_needed = count.saturating_sub(1).saturating_mul(6);
@@ -1145,6 +1161,13 @@ fn emit_connected_offset_strip(
             edge_dist: -1.0,
             arc_length: arc,
             flags: vertex_flags,
+        });
+        let normal = [nx as f32, ny as f32];
+        let width = (2.0 * half_w) as f32;
+        out_frames.push(RibbonVertexFrame { normal, width });
+        out_frames.push(RibbonVertexFrame {
+            normal: normal.map(|n| -n),
+            width,
         });
 
         if emitted_pairs > 0 {
@@ -1378,16 +1401,28 @@ fn lerp_unit_normal(n0: [f64; 2], n1: [f64; 2], t: f64, fallback: [f64; 2]) -> [
     }
 }
 
+/// Polygon segments of a round dot.
+fn dot_segments(radius: f64) -> u32 {
+    let raw = (PI * radius / 1.5).ceil();
+    if raw.is_finite() {
+        raw.clamp(f64::from(DOT_SEGMENTS_MIN), f64::from(DOT_SEGMENTS_MAX)) as u32
+    } else {
+        DOT_SEGMENTS_MIN
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_dot_disc(
     center: [f64; 2],
     radius: f64,
+    n_seg: u32,
     arc_length: f32,
     rgba_packed: u32,
     vertex_flags: u32,
     max_vertices: usize,
     max_indices: usize,
     out_verts: &mut Vec<InkRibbonVertex>,
+    out_frames: &mut Vec<RibbonVertexFrame>,
     out_indices: &mut Vec<u32>,
 ) -> Result<(), BrushRenderError> {
     let [cx, cy] = center;
@@ -1395,18 +1430,11 @@ fn emit_dot_disc(
         return Ok(());
     }
 
-    let raw_segs = (PI * radius / 1.5).ceil();
-    let n_seg = if !raw_segs.is_finite() || raw_segs <= f64::from(DOT_SEGMENTS_MIN) {
-        DOT_SEGMENTS_MIN
-    } else if raw_segs >= f64::from(DOT_SEGMENTS_MAX) {
-        DOT_SEGMENTS_MAX
-    } else {
-        raw_segs as u32
-    };
-
     let vert_needed = (n_seg as usize).saturating_add(1);
     let idx_needed = (n_seg as usize).saturating_mul(3);
-    let vert_cap = max_vertices.min(out_verts.capacity());
+    let vert_cap = max_vertices
+        .min(out_verts.capacity())
+        .min(out_frames.capacity());
     let idx_cap = max_indices.min(out_indices.capacity());
     if out_verts
         .len()
@@ -1443,18 +1471,28 @@ fn emit_dot_disc(
         arc_length: safe_arc,
         flags: vertex_flags,
     });
+    let width = (2.0 * radius) as f32;
+    out_frames.push(RibbonVertexFrame {
+        normal: [1.0, 0.0],
+        width,
+    });
 
     let rim_start = center_idx + 1;
     for k in 0..n_seg {
         let theta = TAU * (f64::from(k) / f64::from(n_seg));
-        let px = radius.mul_add(det_cos_f64(theta), cx) as f32;
-        let py = radius.mul_add(det_sin_f64(theta), cy) as f32;
+        let (nx, ny) = (det_cos_f64(theta), det_sin_f64(theta));
+        let px = radius.mul_add(nx, cx) as f32;
+        let py = radius.mul_add(ny, cy) as f32;
         out_verts.push(InkRibbonVertex {
             pos: [px, py],
             rgba_packed,
             edge_dist: 1.0,
             arc_length: safe_arc,
             flags: vertex_flags,
+        });
+        out_frames.push(RibbonVertexFrame {
+            normal: [nx as f32, ny as f32],
+            width,
         });
     }
 

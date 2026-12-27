@@ -23,14 +23,17 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use ink_brushes::ribbon_brushes::{
+    DEFAULT_RIBBON_INDEX_CAPACITY, DEFAULT_RIBBON_POINT_CAPACITY, DEFAULT_RIBBON_VERTEX_CAPACITY,
+};
 use ink_brushes::{
     recognize_shape, BrushDescriptor, BrushEngine, BrushKind, BrushRenderError, BrushRenderOutput,
     InkHitQuery, PredictedStrokeContinuation, ScribbleDetector, ShapeRecognizerOptions,
 };
 use ink_contracts::{
-    unpack_premul_rgba8, BrushConfigC, EraserSplitDescriptorC, InkFfiStatus, InkRibbonVertex,
-    InkVertex, RawTouchSample, StampInstance, StrokePatchHeader, StrokePoint, ABI_VERSION,
-    ERASER_FLAG_SPLIT_REPLACEMENT, ERASER_FLAG_WHOLE_REMOVED,
+    BrushConfigC, EraserSplitDescriptorC, InkFfiStatus, InkRibbonVertex, InkVertex, RawTouchSample,
+    StampInstance, StrokePatchHeader, StrokePoint, ABI_VERSION, ERASER_FLAG_SPLIT_REPLACEMENT,
+    ERASER_FLAG_WHOLE_REMOVED,
 };
 use ink_eraser::{
     build_eraser_capsule, index_stroke_chunks, slice_stroke_points_by_capsule,
@@ -40,7 +43,7 @@ use ink_eraser::{
 use ink_math::width::pack_tilt;
 use ink_math::{
     force_update_flags, touch_flags, ForceUpdate, InkError, InkPipelineOptions, LiveStrokePipeline,
-    TouchPhase,
+    RibbonVertexFrame, TouchPhase,
 };
 
 use self::guard::{
@@ -54,8 +57,11 @@ use self::packing::pack_delta_checked;
 const MIN_PENDING_CAPACITY: usize = 256;
 const DEFAULT_PREDICTED_CAPACITY: usize = 256;
 const DEFAULT_SPLIT_CAPACITY: usize = 64;
-const MIN_TESS_VERTEX_CAPACITY: usize = 4096;
-const MAX_TESS_VERTEX_CAPACITY: usize = 32_768;
+/// Smallest number of centerline samples an engine has room to draw, even if it takes few points:
+/// long segments are split.
+const MIN_MESH_SAMPLES: usize = 4096;
+/// Strokes no longer than this many pen widths keep the points they were drawn with.
+const SHORT_STROKE_WIDTHS: f32 = 4.0;
 const MIN_STAMP_SCRATCH_CAPACITY: usize = 512;
 const MAX_STAMP_SCRATCH_CAPACITY: usize = 8192;
 const DEFAULT_BASE_WIDTH_PT: f32 = 2.5;
@@ -142,8 +148,8 @@ struct PendingStrokeEnd {
     gesture_kind: u8,
     final_points: Vec<StrokePoint>,
     scribble_targets: Vec<u64>,
-    dirty_min: [f32; 2],
-    dirty_max: [f32; 2],
+    /// Known once drawn. The vertices themselves are drawn again when the caller has room.
+    vertex_count: usize,
 }
 
 /// Spatial hit-query adapter bridging [`PageSpatialIndex`] into `ink-brushes` [`ScribbleDetector`].
@@ -187,17 +193,16 @@ pub struct InkEngine {
     committed_rdp_points: Vec<StrokePoint>,
     live_raw_points: Vec<StrokePoint>,
     scratch_live_points: Vec<StrokePoint>,
-    scratch_pred_chain: Vec<StrokePoint>,
+    /// `scratch_live_points` with the brush's own widths and line snapping applied.
+    baked_live_points: Vec<StrokePoint>,
     last_sample_timestamp: Option<f64>,
     last_finished_points: Vec<StrokePoint>,
-    tess_full_verts: Vec<InkVertex>,
-    tess_ribbon_verts: Vec<InkRibbonVertex>,
-    tess_indices: Vec<u32>,
-    scratch_out_full: Vec<InkVertex>,
+    /// The mesh of the current call. Every call draws its own.
     scratch_out_ribbon: Vec<InkRibbonVertex>,
+    /// Frames of `scratch_out_ribbon`, for calls that write [`InkVertex`].
+    scratch_out_frames: Vec<RibbonVertexFrame>,
     scratch_out_stamps: Vec<StampInstance>,
     pending_end: Option<PendingStrokeEnd>,
-    pending_end_verts: Vec<InkVertex>,
     pending_eraser_splits: Vec<EraserSplitDescriptorC>,
     pending_eraser_points: Vec<StrokePoint>,
     spatial_index: PageSpatialIndex,
@@ -231,74 +236,121 @@ fn effective_stroke_width(brush: &BrushConfigC) -> f32 {
     }
 }
 
+/// Pencil and brushes made of [`StampInstance`]s. They have no triangle geometry: a ribbon in
+/// their place would be a solid line of the wrong shape and opacity.
 #[inline]
-const fn brush_uses_pattern_or_laser_path(kind: BrushKind) -> bool {
+const fn is_stamp_brush(kind: BrushKind) -> bool {
     matches!(
         kind,
-        BrushKind::TechnicalUnderline
-            | BrushKind::DashedPen
-            | BrushKind::DottedPen
-            | BrushKind::LaserPointer
+        BrushKind::GraphitePencil | BrushKind::Watercolor | BrushKind::SoftBrush
     )
 }
 
-#[inline]
-fn widen_ribbon_to_full(vertex: InkRibbonVertex, width_pt: f32, extra_flags: u32) -> InkVertex {
-    let [r, g, b, a] = unpack_premul_rgba8(vertex.rgba_packed);
-    let safe_width = if width_pt.is_finite() && width_pt > 0.0 {
-        width_pt
-    } else {
-        DEFAULT_BASE_WIDTH_PT
-    };
-    let normal_y = if vertex.edge_dist < 0.0 { -1.0 } else { 1.0 };
-    InkVertex {
-        pos: vertex.pos,
-        normal: [0.0, normal_y],
-        uv: [vertex.arc_length / safe_width, vertex.edge_dist],
-        color: [
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-            f32::from(a) / 255.0,
-        ],
-        width: safe_width,
-        arc_length: vertex.arc_length,
-        edge_aa: vertex.edge_dist,
-        brush_flags: vertex.flags | extra_flags,
+/// The brush engine ran out of its own fixed space. That is never `BufferTooSmall`: the caller
+/// would grow its buffer and try again for ever.
+const fn status_from_render_error(err: BrushRenderError) -> InkFfiStatus {
+    match err {
+        BrushRenderError::BufferTooSmall => InkFfiStatus::OutOfMemory,
+        BrushRenderError::NonPersistentBrush => InkFfiStatus::InvalidArgument,
     }
 }
 
-fn compute_aabb_full(verts: &[InkVertex]) -> ([f32; 2], [f32; 2]) {
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    let mut any = false;
-    for v in verts {
-        let [x, y] = v.pos;
-        if x.is_finite() && y.is_finite() {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            any = true;
+/// Expanded triangle list in engine memory of fixed size.
+trait MeshBuffer {
+    /// Vertex layout the caller gets.
+    type Vertex: Copy;
+
+    fn vertices(&self) -> &[InkRibbonVertex];
+    fn capacity(&self) -> usize;
+    fn push(&mut self, vertex: InkRibbonVertex, frame: RibbonVertexFrame);
+    fn clear(&mut self);
+
+    /// # Safety
+    /// `out` must be aligned, writable for all `vertices` and must not overlap them.
+    unsafe fn write_to(&self, out: *mut Self::Vertex);
+}
+
+impl MeshBuffer for Vec<InkRibbonVertex> {
+    type Vertex = InkRibbonVertex;
+
+    fn vertices(&self) -> &[InkRibbonVertex] {
+        self
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity()
+    }
+
+    #[inline]
+    fn push(&mut self, vertex: InkRibbonVertex, _frame: RibbonVertexFrame) {
+        self.push(vertex);
+    }
+
+    fn clear(&mut self) {
+        self.clear();
+    }
+
+    unsafe fn write_to(&self, out: *mut InkRibbonVertex) {
+        // SAFETY: Upheld by the caller.
+        let _ = unsafe { write_slice_uninit(out, self) };
+    }
+}
+
+/// Mesh for [`InkVertex`] output. Kept as ribbon vertices and frames, which take 36 instead of 56
+/// bytes and share their memory with the ribbon path.
+struct FullMesh<'a> {
+    vertices: &'a mut Vec<InkRibbonVertex>,
+    frames: &'a mut Vec<RibbonVertexFrame>,
+}
+
+impl<'a> FullMesh<'a> {
+    fn cleared(
+        vertices: &'a mut Vec<InkRibbonVertex>,
+        frames: &'a mut Vec<RibbonVertexFrame>,
+    ) -> Self {
+        vertices.clear();
+        frames.clear();
+        Self { vertices, frames }
+    }
+}
+
+impl MeshBuffer for FullMesh<'_> {
+    type Vertex = InkVertex;
+
+    fn vertices(&self) -> &[InkRibbonVertex] {
+        self.vertices
+    }
+
+    fn capacity(&self) -> usize {
+        self.vertices.capacity().min(self.frames.capacity())
+    }
+
+    #[inline]
+    fn push(&mut self, vertex: InkRibbonVertex, frame: RibbonVertexFrame) {
+        self.vertices.push(vertex);
+        self.frames.push(frame);
+    }
+
+    fn clear(&mut self) {
+        self.vertices.clear();
+        self.frames.clear();
+    }
+
+    unsafe fn write_to(&self, out: *mut InkVertex) {
+        for (i, (&vertex, frame)) in self.vertices.iter().zip(self.frames.iter()).enumerate() {
+            // SAFETY: `i` is below the number of vertices, which `out` holds per caller contract.
+            unsafe { out.add(i).write(frame.widen(vertex)) };
         }
     }
-    if any {
-        ([min_x, min_y], [max_x, max_y])
-    } else {
-        ([0.0, 0.0], [0.0, 0.0])
-    }
 }
 
-fn compute_aabb_ribbon(verts: &[InkRibbonVertex]) -> ([f32; 2], [f32; 2]) {
+fn compute_aabb(positions: impl Iterator<Item = [f32; 2]>) -> ([f32; 2], [f32; 2]) {
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
     let mut any = false;
-    for v in verts {
-        let [x, y] = v.pos;
+    for [x, y] in positions {
         if x.is_finite() && y.is_finite() {
             min_x = min_x.min(x);
             min_y = min_y.min(y);
@@ -403,72 +455,186 @@ fn stroke_hits_circle(points: &[StrokePoint], center: [f32; 2], radius: f32) -> 
         .is_some_and(|ribbon| slice_stroke_polygon(&[ribbon], &capsule).0)
 }
 
-fn expand_indexed_full(
-    verts: &[InkVertex],
-    indices: &[u32],
+/// Frame of a laser trail vertex. The trail is a list of left/right border pairs, so a vertex's
+/// partner lies straight across the line.
+fn laser_trail_frame(verts: &[InkRibbonVertex], idx: usize) -> Option<RibbonVertexFrame> {
+    let [x, y] = verts.get(idx)?.pos;
+    let [across_x, across_y] = verts.get(idx ^ 1)?.pos;
+    let (dx, dy) = (x - across_x, y - across_y);
+    let width = dx.hypot(dy);
+    let normal = if width > 0.0 {
+        [dx / width, dy / width]
+    } else {
+        [0.0, 1.0]
+    };
+    Some(RibbonVertexFrame { normal, width })
+}
+
+/// Appends the triangles of `output` to `dst` as an expanded list, without growing `dst`, which
+/// is engine memory of fixed size.
+///
+/// Stamps are not triangles, so [`BrushRenderOutput::Stamps`] appends nothing.
+fn append_triangles<M: MeshBuffer>(
+    output: &BrushRenderOutput<'_>,
     extra_flags: u32,
-    dst: &mut Vec<InkVertex>,
+    dst: &mut M,
 ) -> Result<(), InkFfiStatus> {
-    let Some(new_len) = dst.len().checked_add(indices.len()) else {
-        return Err(InkFfiStatus::BufferTooSmall);
+    let (verts, frames, indices) = match *output {
+        BrushRenderOutput::Ribbon {
+            vertices,
+            frames,
+            indices,
+            ..
+        } => (vertices, Some(frames), indices),
+        BrushRenderOutput::EphemeralLaser {
+            trail_vertices,
+            trail_indices,
+            ..
+        } => (trail_vertices, None, trail_indices),
+        BrushRenderOutput::Stamps { .. } => return Ok(()),
+    };
+    let Some(new_len) = dst.vertices().len().checked_add(indices.len()) else {
+        return Err(InkFfiStatus::OutOfMemory);
     };
     if new_len > dst.capacity() {
-        return Err(InkFfiStatus::BufferTooSmall);
+        return Err(InkFfiStatus::OutOfMemory);
     }
     for &idx in indices {
-        let Some(&v) = verts.get(idx as usize) else {
+        let idx = idx as usize;
+        let frame = match frames {
+            Some(frames) => frames.get(idx).copied(),
+            None => laser_trail_frame(verts, idx),
+        };
+        let (Some(&vertex), Some(frame)) = (verts.get(idx), frame) else {
             return Err(InkFfiStatus::InvalidArgument);
         };
-        let mut out_v = v;
-        out_v.brush_flags |= extra_flags;
-        dst.push(out_v);
+        let mut vertex = vertex;
+        vertex.flags |= extra_flags;
+        dst.push(vertex, frame);
     }
     Ok(())
 }
 
-fn expand_indexed_ribbon_as_full(
-    verts: &[InkRibbonVertex],
-    indices: &[u32],
-    width_pt: f32,
-    extra_flags: u32,
-    dst: &mut Vec<InkVertex>,
+/// Draws points that already carry the brush's widths, exactly as a reopened document does.
+fn append_baked_stroke<M: MeshBuffer>(
+    brush_engine: &mut BrushEngine,
+    active: &ActiveStrokeState,
+    points: &[StrokePoint],
+    dst: &mut M,
 ) -> Result<(), InkFfiStatus> {
-    let Some(new_len) = dst.len().checked_add(indices.len()) else {
-        return Err(InkFfiStatus::BufferTooSmall);
-    };
-    if new_len > dst.capacity() {
-        return Err(InkFfiStatus::BufferTooSmall);
+    let output = brush_engine
+        .render_persisted_stroke(&active.desc, points, active.stroke_seed)
+        .map_err(status_from_render_error)?;
+    append_triangles(&output, 0, dst)
+}
+
+/// Writes the brush's own widths and line snapping for `points` into `baked`, whose capacity must
+/// hold them all.
+fn bake_points(
+    brush_engine: &BrushEngine,
+    desc: &BrushDescriptor,
+    points: &[StrokePoint],
+    baked: &mut Vec<StrokePoint>,
+) -> Result<(), InkFfiStatus> {
+    baked.clear();
+    if points.len() > baked.capacity() {
+        return Err(InkFfiStatus::OutOfMemory);
     }
-    for &idx in indices {
-        let Some(&v) = verts.get(idx as usize) else {
-            return Err(InkFfiStatus::InvalidArgument);
-        };
-        dst.push(widen_ribbon_to_full(v, width_pt, extra_flags));
-    }
+    baked.resize(points.len(), StrokePoint::default());
+    let written = brush_engine
+        .bake_ribbon_widths(desc, points, baked)
+        .map_err(status_from_render_error)?;
+    baked.truncate(written);
     Ok(())
 }
 
-fn expand_indexed_ribbon(
-    verts: &[InkRibbonVertex],
-    indices: &[u32],
-    extra_flags: u32,
-    dst: &mut Vec<InkRibbonVertex>,
-) -> Result<(), InkFfiStatus> {
-    let Some(new_len) = dst.len().checked_add(indices.len()) else {
-        return Err(InkFfiStatus::BufferTooSmall);
-    };
-    if new_len > dst.capacity() {
-        return Err(InkFfiStatus::BufferTooSmall);
+/// Triangles of the stroke in progress plus its predicted tail. Returns how many vertices belong
+/// to the real stroke.
+///
+/// Both vertex layouts and `ink_stroke_end` share this route (bake, then draw the baked points),
+/// so lifting the pen or reopening the document cannot change a stroke's look.
+fn append_live_stroke<M: MeshBuffer>(
+    brush_engine: &mut BrushEngine,
+    active: &ActiveStrokeState,
+    points: &[StrokePoint],
+    predicted: &[StrokePoint],
+    baked: &mut Vec<StrokePoint>,
+    dst: &mut M,
+) -> Result<usize, InkFfiStatus> {
+    let desc = &active.desc;
+    if points.is_empty() || is_stamp_brush(desc.kind) {
+        return Ok(0);
     }
-    for &idx in indices {
-        let Some(&v) = verts.get(idx as usize) else {
-            return Err(InkFfiStatus::InvalidArgument);
+    if !desc.is_persistent() {
+        let output = brush_engine
+            .render_stroke(desc, points, active.stroke_seed)
+            .map_err(status_from_render_error)?;
+        append_triangles(&output, 0, dst)?;
+        return Ok(dst.vertices().len());
+    }
+
+    bake_points(brush_engine, desc, points, baked)?;
+    append_baked_stroke(brush_engine, active, baked, dst)?;
+    let committed = dst.vertices().len();
+
+    if !predicted.is_empty() && desc.accepts_predicted_samples() {
+        let anchor = baked.last().copied();
+        let continuation = PredictedStrokeContinuation {
+            anchor_point: anchor,
+            prior_arc_length_pt: compute_polyline_arc_length(baked),
+            prior_width_pt: anchor.map_or(effective_stroke_width(&active.brush), |p| p.width),
         };
-        let mut out_v = v;
-        out_v.flags |= extra_flags;
-        dst.push(out_v);
+        if let Ok(Some(output)) =
+            brush_engine.render_predicted_stroke(desc, predicted, continuation, active.stroke_seed)
+        {
+            append_triangles(&output, VERTEX_FLAG_PREDICTED, dst)?;
+        }
     }
-    Ok(())
+    Ok(committed)
+}
+
+/// Copies a live mesh and its patch header to the caller.
+///
+/// # Safety
+/// `out_verts` must be non-null, aligned, valid for writes of `out_cap` elements and must not
+/// overlap `mesh`. When non-null, `out_patch` must be aligned and writable.
+unsafe fn write_live_mesh<M: MeshBuffer>(
+    active: &ActiveStrokeState,
+    mesh: &M,
+    committed: usize,
+    out_verts: *mut M::Vertex,
+    out_cap: usize,
+    out_patch: *mut StrokePatchHeader,
+) -> Result<u64, InkFfiStatus> {
+    let verts = mesh.vertices();
+    if verts.len() > out_cap {
+        return Err(InkFfiStatus::BufferTooSmall);
+    }
+    let packed = pack_delta_checked(0, verts.len()).ok_or(InkFfiStatus::InvalidArgument)?;
+    let vertex_count = u32::try_from(verts.len()).map_err(|_| InkFfiStatus::InvalidArgument)?;
+    let frozen_vertex_count =
+        u32::try_from(committed).map_err(|_| InkFfiStatus::InvalidArgument)?;
+
+    // SAFETY: `out_verts` holds `out_cap >= verts.len()` elements per caller contract.
+    unsafe { mesh.write_to(out_verts) };
+    let (dirty_min, dirty_max) = compute_aabb(verts.iter().map(|v| v.pos));
+    // SAFETY: Caller verified `out_patch` is null or aligned and writable.
+    unsafe {
+        write_optional_uninit(
+            out_patch,
+            StrokePatchHeader {
+                stroke_id_lo: active.id_lo,
+                stroke_id_hi: active.id_hi,
+                first_vertex_offset: 0,
+                vertex_count,
+                frozen_vertex_count,
+                stamp_count: 0,
+                dirty_min,
+                dirty_max,
+            },
+        );
+    }
+    Ok(packed)
 }
 
 impl InkEngine {
@@ -486,13 +652,15 @@ impl InkEngine {
         }
 
         let max_pending_capacity = max_vertex_capacity.max(MIN_PENDING_CAPACITY);
-        let tess_vert_cap =
-            max_vertex_capacity.clamp(MIN_TESS_VERTEX_CAPACITY, MAX_TESS_VERTEX_CAPACITY);
-        let tess_index_cap = tess_vert_cap
-            .saturating_mul(3)
-            .min(MAX_TESS_VERTEX_CAPACITY * 3);
         let stamp_cap =
             max_stamp_capacity.clamp(MIN_STAMP_SCRATCH_CAPACITY, MAX_STAMP_SCRATCH_CAPACITY);
+        // Two samples per point, up to what the largest brush engine draws. An engine that takes
+        // fewer points gets a proportional share of the default mesh.
+        let brush_points = max_pending_capacity.min(DEFAULT_RIBBON_POINT_CAPACITY);
+        let mesh_samples =
+            (2 * brush_points).clamp(MIN_MESH_SAMPLES, DEFAULT_RIBBON_POINT_CAPACITY);
+        let mesh_share = |capacity: usize| capacity / DEFAULT_RIBBON_POINT_CAPACITY * mesh_samples;
+        let index_cap = mesh_share(DEFAULT_RIBBON_INDEX_CAPACITY);
 
         let pending = preallocate(max_pending_capacity)?;
         let predicted_samples = preallocate(DEFAULT_PREDICTED_CAPACITY)?;
@@ -500,24 +668,19 @@ impl InkEngine {
         let committed_rdp_points = preallocate(max_pending_capacity)?;
         let live_raw_points = preallocate(max_pending_capacity)?;
         let scratch_live_points = preallocate(max_pending_capacity)?;
-        let scratch_pred_chain = preallocate(DEFAULT_PREDICTED_CAPACITY.saturating_add(1))?;
+        let baked_live_points = preallocate(max_pending_capacity)?;
         let last_finished_points = preallocate(max_pending_capacity)?;
-        let tess_full_verts = preallocate(tess_vert_cap)?;
-        let tess_ribbon_verts = preallocate(tess_vert_cap)?;
-        let tess_indices = preallocate(tess_index_cap)?;
-        let scratch_out_full = preallocate(tess_index_cap)?;
-        let scratch_out_ribbon = preallocate(tess_index_cap)?;
+        let scratch_out_ribbon = preallocate(index_cap)?;
+        let scratch_out_frames = preallocate(index_cap)?;
         let scratch_out_stamps = preallocate(stamp_cap)?;
-        let pending_end_verts = preallocate(tess_index_cap)?;
         let pending_eraser_splits = preallocate(DEFAULT_SPLIT_CAPACITY)?;
         let pending_eraser_points = preallocate(max_pending_capacity)?;
 
         let pipeline = Box::new(LiveStrokePipeline::new(InkPipelineOptions::default()).ok()?);
-        let brush_points_cap = max_pending_capacity.clamp(512, 4096);
         let brush_engine = Box::new(BrushEngine::with_capacities(
-            brush_points_cap,
-            tess_vert_cap,
-            tess_index_cap,
+            brush_points,
+            mesh_share(DEFAULT_RIBBON_VERTEX_CAPACITY),
+            index_cap,
             stamp_cap,
         ));
 
@@ -531,17 +694,13 @@ impl InkEngine {
             committed_rdp_points,
             live_raw_points,
             scratch_live_points,
-            scratch_pred_chain,
+            baked_live_points,
             last_sample_timestamp: None,
             last_finished_points,
-            tess_full_verts,
-            tess_ribbon_verts,
-            tess_indices,
-            scratch_out_full,
             scratch_out_ribbon,
+            scratch_out_frames,
             scratch_out_stamps,
             pending_end: None,
-            pending_end_verts,
             pending_eraser_splits,
             pending_eraser_points,
             spatial_index: PageSpatialIndex::new(),
@@ -683,81 +842,14 @@ impl InkEngine {
         self.committed_rdp_points.clear();
         self.live_raw_points.clear();
         self.scratch_live_points.clear();
-        self.scratch_pred_chain.clear();
+        self.baked_live_points.clear();
         self.last_sample_timestamp = None;
         self.pending_end = None;
-        self.pending_end_verts.clear();
-    }
-
-    /// Tessellates `points` into `dst` (`Vec<InkVertex>`) with zero heap allocation using either
-    /// `BrushEngine` (for pattern/laser brushes) or `LiveStrokePipeline::tessellate_full_into`.
-    fn tessellate_points_to_full_scratch(
-        pipeline: &mut LiveStrokePipeline,
-        brush_engine: &mut BrushEngine,
-        active: &ActiveStrokeState,
-        points: &[StrokePoint],
-        extra_flags: u32,
-        scratch: (&mut Vec<InkVertex>, &mut Vec<u32>, &mut Vec<InkVertex>),
-    ) -> Result<(), InkFfiStatus> {
-        let (tess_full_verts, tess_indices, dst) = scratch;
-        if points.is_empty() {
-            return Ok(());
-        }
-        let width_pt = effective_stroke_width(&active.brush);
-        if brush_uses_pattern_or_laser_path(active.desc.kind) {
-            let output = brush_engine
-                .render_stroke(&active.desc, points, active.stroke_seed)
-                .map_err(|err| match err {
-                    BrushRenderError::BufferTooSmall => InkFfiStatus::BufferTooSmall,
-                    BrushRenderError::NonPersistentBrush => InkFfiStatus::InvalidArgument,
-                })?;
-            match output {
-                BrushRenderOutput::Ribbon {
-                    vertices, indices, ..
-                } => {
-                    expand_indexed_ribbon_as_full(vertices, indices, width_pt, extra_flags, dst)?;
-                }
-                BrushRenderOutput::EphemeralLaser {
-                    trail_vertices,
-                    trail_indices,
-                    ..
-                } => {
-                    expand_indexed_ribbon_as_full(
-                        trail_vertices,
-                        trail_indices,
-                        width_pt,
-                        extra_flags,
-                        dst,
-                    )?;
-                }
-                BrushRenderOutput::Stamps { .. } => {}
-            }
-            return Ok(());
-        }
-
-        let v_cap = tess_full_verts.capacity();
-        let i_cap = tess_indices.capacity();
-        tess_full_verts.resize(v_cap, InkVertex::default());
-        tess_indices.resize(i_cap, 0);
-
-        let counts = pipeline
-            .tessellate_full_into(points, tess_full_verts, tess_indices)
-            .map_err(|err| match err {
-                InkError::BufferTooSmall | InkError::CapacityExceeded => {
-                    InkFfiStatus::BufferTooSmall
-                }
-                InkError::StrokeNotActive => InkFfiStatus::StrokeNotActive,
-                InkError::InvalidInput | InkError::StrokeAlreadyActive => {
-                    InkFfiStatus::InvalidArgument
-                }
-            })?;
-
-        let used_verts = tess_full_verts.get(..counts.vertex_count).unwrap_or(&[]);
-        let used_indices = tess_indices.get(..counts.index_count).unwrap_or(&[]);
-        expand_indexed_full(used_verts, used_indices, extra_flags, dst)
     }
 
     /// Tessellates the active stroke (+ optional transient predicted continuation) into `out_verts`.
+    ///
+    /// Writes nothing for stamp brushes; see [`ink_tessellate_stamps_into`].
     ///
     /// # Safety
     /// `out_verts` must be non-null, aligned for `InkVertex`, non-overlapping with engine buffers,
@@ -772,139 +864,22 @@ impl InkEngine {
         let Some(active) = self.active_stroke.clone() else {
             return Err(InkFfiStatus::StrokeNotActive);
         };
-
         self.collect_live_points();
-        self.scratch_out_full.clear();
-
-        Self::tessellate_points_to_full_scratch(
-            &mut self.pipeline,
+        let mut mesh =
+            FullMesh::cleared(&mut self.scratch_out_ribbon, &mut self.scratch_out_frames);
+        let committed = append_live_stroke(
             &mut self.brush_engine,
             &active,
             &self.scratch_live_points,
-            0,
-            (
-                &mut self.tess_full_verts,
-                &mut self.tess_indices,
-                &mut self.scratch_out_full,
-            ),
+            &self.predicted_points,
+            &mut self.baked_live_points,
+            &mut mesh,
         )?;
-        let committed_vert_count = self.scratch_out_full.len();
-
-        if !self.predicted_points.is_empty() && active.desc.accepts_predicted_samples() {
-            self.scratch_pred_chain.clear();
-            let pred_cap = self.scratch_pred_chain.capacity();
-            if let Some(&anchor) = self.scratch_live_points.last() {
-                if self.scratch_pred_chain.len() < pred_cap {
-                    self.scratch_pred_chain.push(anchor);
-                }
-            }
-            for &pt in &self.predicted_points {
-                if self.scratch_pred_chain.len() >= pred_cap {
-                    break;
-                }
-                self.scratch_pred_chain.push(pt);
-            }
-            Self::tessellate_points_to_full_scratch(
-                &mut self.pipeline,
-                &mut self.brush_engine,
-                &active,
-                &self.scratch_pred_chain,
-                VERTEX_FLAG_PREDICTED,
-                (
-                    &mut self.tess_full_verts,
-                    &mut self.tess_indices,
-                    &mut self.scratch_out_full,
-                ),
-            )?;
-        }
-
-        let required = self.scratch_out_full.len();
-        if required > out_cap {
-            return Err(InkFfiStatus::BufferTooSmall);
-        }
-        let packed = pack_delta_checked(0, required).ok_or(InkFfiStatus::InvalidArgument)?;
-        let written_u32 = u32::try_from(required).map_err(|_| InkFfiStatus::InvalidArgument)?;
-        let frozen_u32 =
-            u32::try_from(committed_vert_count).map_err(|_| InkFfiStatus::InvalidArgument)?;
-
-        // SAFETY: Caller verified `out_verts` is non-null, aligned, non-overlapping, and valid
-        // for `out_cap >= required` writes.
-        let _ = unsafe { write_slice_uninit(out_verts, &self.scratch_out_full) };
-        let (dirty_min, dirty_max) = compute_aabb_full(&self.scratch_out_full);
-        // SAFETY: Caller verified `out_patch` is null or aligned and writable.
-        unsafe {
-            write_optional_uninit(
-                out_patch,
-                StrokePatchHeader {
-                    stroke_id_lo: active.id_lo,
-                    stroke_id_hi: active.id_hi,
-                    first_vertex_offset: 0,
-                    vertex_count: written_u32,
-                    frozen_vertex_count: frozen_u32,
-                    stamp_count: 0,
-                    dirty_min,
-                    dirty_max,
-                },
-            );
-        }
-        Ok(packed)
+        // SAFETY: Upheld by the caller.
+        unsafe { write_live_mesh(&active, &mesh, committed, out_verts, out_cap, out_patch) }
     }
 
-    fn render_committed_ribbon_to_scratch(
-        &mut self,
-        active: &ActiveStrokeState,
-    ) -> Result<(), InkFfiStatus> {
-        if self.scratch_live_points.is_empty() {
-            return Ok(());
-        }
-        let output = self
-            .brush_engine
-            .render_stroke(&active.desc, &self.scratch_live_points, active.stroke_seed)
-            .map_err(|err| match err {
-                BrushRenderError::BufferTooSmall => InkFfiStatus::BufferTooSmall,
-                BrushRenderError::NonPersistentBrush => InkFfiStatus::InvalidArgument,
-            })?;
-
-        match output {
-            BrushRenderOutput::Ribbon {
-                vertices, indices, ..
-            } => expand_indexed_ribbon(vertices, indices, 0, &mut self.scratch_out_ribbon),
-            BrushRenderOutput::EphemeralLaser {
-                trail_vertices,
-                trail_indices,
-                ..
-            } => expand_indexed_ribbon(
-                trail_vertices,
-                trail_indices,
-                0,
-                &mut self.scratch_out_ribbon,
-            ),
-            BrushRenderOutput::Stamps { .. } => {
-                let v_cap = self.tess_ribbon_verts.capacity();
-                let i_cap = self.tess_indices.capacity();
-                self.tess_ribbon_verts
-                    .resize(v_cap, InkRibbonVertex::default());
-                self.tess_indices.resize(i_cap, 0);
-                let counts = self
-                    .pipeline
-                    .tessellate_ribbon_into(
-                        &self.scratch_live_points,
-                        &mut self.tess_ribbon_verts,
-                        &mut self.tess_indices,
-                    )
-                    .map_err(|_| InkFfiStatus::BufferTooSmall)?;
-                let used_v = self
-                    .tess_ribbon_verts
-                    .get(..counts.vertex_count)
-                    .unwrap_or(&[]);
-                let used_i = self.tess_indices.get(..counts.index_count).unwrap_or(&[]);
-                expand_indexed_ribbon(used_v, used_i, 0, &mut self.scratch_out_ribbon)
-            }
-        }
-    }
-
-    /// Tessellates the active stroke (+ optional transient predicted continuation) into lightweight
-    /// 24-byte `InkRibbonVertex` output via `ink-brushes::BrushEngine`.
+    /// [`Self::tessellate_active_full`] in the lightweight 24-byte `InkRibbonVertex` layout.
     ///
     /// # Safety
     /// `out_verts` must be non-null, aligned for `InkRibbonVertex`, non-overlapping with engine
@@ -919,68 +894,19 @@ impl InkEngine {
         let Some(active) = self.active_stroke.clone() else {
             return Err(InkFfiStatus::StrokeNotActive);
         };
-
         self.collect_live_points();
         self.scratch_out_ribbon.clear();
-        self.render_committed_ribbon_to_scratch(&active)?;
-        let committed_vert_count = self.scratch_out_ribbon.len();
-
-        if !self.predicted_points.is_empty() && active.desc.accepts_predicted_samples() {
-            let continuation = PredictedStrokeContinuation {
-                anchor_point: self.scratch_live_points.last().copied(),
-                prior_arc_length_pt: compute_polyline_arc_length(&self.scratch_live_points),
-                prior_width_pt: self
-                    .scratch_live_points
-                    .last()
-                    .map_or(effective_stroke_width(&active.brush), |p| p.width),
-            };
-            if let Ok(Some(BrushRenderOutput::Ribbon {
-                vertices, indices, ..
-            })) = self.brush_engine.render_predicted_stroke(
-                &active.desc,
-                &self.predicted_points,
-                continuation,
-                active.stroke_seed,
-            ) {
-                expand_indexed_ribbon(
-                    vertices,
-                    indices,
-                    VERTEX_FLAG_PREDICTED,
-                    &mut self.scratch_out_ribbon,
-                )?;
-            }
-        }
-
-        let required = self.scratch_out_ribbon.len();
-        if required > out_cap {
-            return Err(InkFfiStatus::BufferTooSmall);
-        }
-        let packed = pack_delta_checked(0, required).ok_or(InkFfiStatus::InvalidArgument)?;
-        let written_u32 = u32::try_from(required).map_err(|_| InkFfiStatus::InvalidArgument)?;
-        let frozen_u32 =
-            u32::try_from(committed_vert_count).map_err(|_| InkFfiStatus::InvalidArgument)?;
-
-        // SAFETY: Caller verified `out_verts` is non-null, aligned, non-overlapping, and valid
-        // for `out_cap >= required` writes.
-        let _ = unsafe { write_slice_uninit(out_verts, &self.scratch_out_ribbon) };
-        let (dirty_min, dirty_max) = compute_aabb_ribbon(&self.scratch_out_ribbon);
-        // SAFETY: Caller verified `out_patch` is null or aligned and writable.
-        unsafe {
-            write_optional_uninit(
-                out_patch,
-                StrokePatchHeader {
-                    stroke_id_lo: active.id_lo,
-                    stroke_id_hi: active.id_hi,
-                    first_vertex_offset: 0,
-                    vertex_count: written_u32,
-                    frozen_vertex_count: frozen_u32,
-                    stamp_count: 0,
-                    dirty_min,
-                    dirty_max,
-                },
-            );
-        }
-        Ok(packed)
+        let committed = append_live_stroke(
+            &mut self.brush_engine,
+            &active,
+            &self.scratch_live_points,
+            &self.predicted_points,
+            &mut self.baked_live_points,
+            &mut self.scratch_out_ribbon,
+        )?;
+        let verts = &self.scratch_out_ribbon;
+        // SAFETY: Upheld by the caller.
+        unsafe { write_live_mesh(&active, verts, committed, out_verts, out_cap, out_patch) }
     }
 
     /// Tessellates stamp instances for stamp-family brushes (`GraphitePencil`, `Watercolor`,
@@ -1003,29 +929,24 @@ impl InkEngine {
         self.collect_live_points();
         self.scratch_out_stamps.clear();
 
-        if !self.scratch_live_points.is_empty() {
+        let draws_stamps = is_stamp_brush(active.desc.kind);
+        if draws_stamps && !self.scratch_live_points.is_empty() {
             let output = self
                 .brush_engine
                 .render_stroke(&active.desc, &self.scratch_live_points, active.stroke_seed)
-                .map_err(|err| match err {
-                    BrushRenderError::BufferTooSmall => InkFfiStatus::BufferTooSmall,
-                    BrushRenderError::NonPersistentBrush => InkFfiStatus::InvalidArgument,
-                })?;
+                .map_err(status_from_render_error)?;
 
             if let BrushRenderOutput::Stamps { instances, .. } = output {
                 if instances.len() > self.scratch_out_stamps.capacity() {
-                    return Err(InkFfiStatus::BufferTooSmall);
+                    return Err(InkFfiStatus::OutOfMemory);
                 }
                 self.scratch_out_stamps.extend_from_slice(instances);
             }
         }
 
-        if !self.predicted_points.is_empty()
+        if draws_stamps
+            && !self.predicted_points.is_empty()
             && active.desc.accepts_predicted_samples()
-            && matches!(
-                active.desc.kind,
-                BrushKind::GraphitePencil | BrushKind::Watercolor | BrushKind::SoftBrush
-            )
         {
             let continuation = PredictedStrokeContinuation {
                 anchor_point: self.scratch_live_points.last().copied(),
@@ -1048,7 +969,7 @@ impl InkEngine {
                     .capacity()
                     .saturating_sub(self.scratch_out_stamps.len());
                 if instances.len() > remaining {
-                    return Err(InkFfiStatus::BufferTooSmall);
+                    return Err(InkFfiStatus::OutOfMemory);
                 }
                 self.scratch_out_stamps.extend_from_slice(instances);
             }
@@ -1084,11 +1005,94 @@ impl InkEngine {
         Ok(packed)
     }
 
+    /// Fills the scratch mesh with the finished stroke and returns the area it changes.
+    ///
+    /// A stroke too large for the engine's fixed buffers yields no vertices and `OutOfMemory`,
+    /// but it is finished all the same: left open, it could never be saved.
+    fn draw_finished_stroke(
+        &mut self,
+        active: &ActiveStrokeState,
+        points: &[StrokePoint],
+    ) -> ([f32; 2], [f32; 2], InkFfiStatus) {
+        let mut mesh =
+            FullMesh::cleared(&mut self.scratch_out_ribbon, &mut self.scratch_out_frames);
+        if points.is_empty() {
+            return ([0.0; 2], [0.0; 2], InkFfiStatus::Ok);
+        }
+        if is_stamp_brush(active.desc.kind) {
+            // This call has no stamp output. The caller draws the exported points as stamps and
+            // still needs to know where.
+            if let Ok(BrushRenderOutput::Stamps { instances, .. }) = self
+                .brush_engine
+                .render_persisted_stroke(&active.desc, points, active.stroke_seed)
+            {
+                let (lo, hi) = compute_aabb_stamps(instances);
+                return (lo, hi, InkFfiStatus::Ok);
+            }
+        } else {
+            let drawn = if active.desc.is_persistent() {
+                append_baked_stroke(&mut self.brush_engine, active, points, &mut mesh)
+            } else {
+                append_live_stroke(
+                    &mut self.brush_engine,
+                    active,
+                    points,
+                    &[],
+                    &mut self.baked_live_points,
+                    &mut mesh,
+                )
+                .map(|_| ())
+            };
+            if drawn.is_ok() {
+                let (lo, hi) = compute_aabb(mesh.vertices.iter().map(|v| v.pos));
+                return (lo, hi, InkFfiStatus::Ok);
+            }
+            mesh.clear();
+        }
+        // A flat pencil, the widest case, reaches 3.3 widths off its path.
+        let base = effective_stroke_width(&active.brush);
+        let margin = 4.0 * points.iter().map(|p| p.width).fold(base, f32::max);
+        let ([min_x, min_y], [max_x, max_y]) = compute_aabb(points.iter().map(|p| [p.x, p.y]));
+        (
+            [min_x - margin, min_y - margin],
+            [max_x + margin, max_y + margin],
+            InkFfiStatus::OutOfMemory,
+        )
+    }
+
+    /// Points of the finished freehand stroke, with the brush's own widths.
+    fn finished_points(
+        &self,
+        active: &ActiveStrokeState,
+    ) -> Result<Vec<StrokePoint>, InkFfiStatus> {
+        let mut points = if self.committed_rdp_points.is_empty() {
+            &self.live_raw_points
+        } else {
+            &self.committed_rdp_points
+        };
+        if !active.desc.is_persistent() {
+            return Ok(points.clone());
+        }
+        // Simplifying moves points by a fraction of a point. That is invisible along a line, but
+        // it turns the flat end of a stroke shorter than the pen is wide.
+        let (lo, hi) = compute_aabb(self.scratch_live_points.iter().map(|p| [p.x, p.y]));
+        let short = SHORT_STROKE_WIDTHS * effective_stroke_width(&active.brush);
+        let extent = (hi[0] - lo[0]).hypot(hi[1] - lo[1]);
+        if extent <= short && !self.scratch_live_points.is_empty() {
+            points = &self.scratch_live_points;
+        }
+        // Exported points are drawn as they are when the document is reopened.
+        let mut baked = Vec::with_capacity(points.len());
+        bake_points(&self.brush_engine, &active.desc, points, &mut baked)?;
+        Ok(baked)
+    }
+
     fn prepare_stroke_end(&mut self, active: &ActiveStrokeState) -> Result<(), InkFfiStatus> {
         if self.pending_end.is_some() {
             return Ok(());
         }
 
+        self.collect_live_points();
         let _ = self.pipeline.end_stroke();
         self.drain_rdp_window();
 
@@ -1119,46 +1123,35 @@ impl InkEngine {
                 // 2. 0-ms pure geometric DrawnShape check on dense pre-RDP stroke geometry.
                 let recognized =
                     if active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape {
-                        recognize_shape(&self.live_raw_points, ShapeRecognizerOptions::default())
+                        // The shape takes the median width of its input, so hand it the pen's widths.
+                        let mut outline = self.live_raw_points.clone();
+                        let mut baked = Vec::with_capacity(outline.len());
+                        bake_points(&self.brush_engine, &active.desc, &outline, &mut baked)?;
+                        for (pt, pen) in outline.iter_mut().zip(&baked) {
+                            pt.width = pen.width;
+                        }
+                        recognize_shape(&outline, ShapeRecognizerOptions::default())
                     } else {
                         None
                     };
 
-                if let Some(mut shape) = recognized {
-                    distribute_duration_across_snapped(&mut shape.snapped_points, total_dt_us);
-                    (GESTURE_AUTO_SHAPE_SNAPPED, shape.snapped_points, Vec::new())
+                if let Some(shape) = recognized {
+                    // Bare corners would make the brush's curve bulge between them, here and in
+                    // every reopened document.
+                    let mut points = shape.render_points();
+                    distribute_duration_across_snapped(&mut points, total_dt_us);
+                    (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
                 } else {
-                    let pts = if self.committed_rdp_points.is_empty() {
-                        self.live_raw_points.clone()
-                    } else {
-                        self.committed_rdp_points.clone()
-                    };
-                    (GESTURE_NORMAL_STROKE, pts, Vec::new())
+                    let points = self.finished_points(active)?;
+                    (GESTURE_NORMAL_STROKE, points, Vec::new())
                 }
             };
 
-        self.pending_end_verts.clear();
-        if gesture_kind != GESTURE_SCRIBBLE_ERASED && !final_points.is_empty() {
-            Self::tessellate_points_to_full_scratch(
-                &mut self.pipeline,
-                &mut self.brush_engine,
-                active,
-                &final_points,
-                0,
-                (
-                    &mut self.tess_full_verts,
-                    &mut self.tess_indices,
-                    &mut self.pending_end_verts,
-                ),
-            )?;
-        }
-        let (dirty_min, dirty_max) = compute_aabb_full(&self.pending_end_verts);
         self.pending_end = Some(PendingStrokeEnd {
             gesture_kind,
             final_points,
             scribble_targets,
-            dirty_min,
-            dirty_max,
+            vertex_count: 0,
         });
         Ok(())
     }
@@ -1519,7 +1512,6 @@ pub unsafe extern "C" fn ink_stroke_begin(
         engine.scratch_live_points.clear();
         engine.last_sample_timestamp = None;
         engine.pending_end = None;
-        engine.pending_end_verts.clear();
         engine.active_stroke = Some(ActiveStrokeState {
             id_lo: stroke_id_lo,
             id_hi: stroke_id_hi,
@@ -1777,7 +1769,8 @@ pub unsafe extern "C" fn ink_stroke_cancel(eng: *mut InkEngine) -> InkFfiStatus 
     }
 }
 
-/// Writes full 56-byte [`InkVertex`] triangle geometry directly into a `Swift` `.storageModeShared`
+/// Writes the same mesh as [`ink_tessellate_ribbon_into`] as full 56-byte [`InkVertex`] geometry
+/// directly into a `Swift` `.storageModeShared`
 /// `MTLBuffer`. Returns bit-packed `(first_offset << 32) | written_count`, or `u64::MAX` on error.
 ///
 /// Requires an active stroke started with [`ink_stroke_begin`]; otherwise records
@@ -1807,6 +1800,12 @@ pub unsafe extern "C" fn ink_tessellate_into(
 
 /// Writes lightweight 24-byte [`InkRibbonVertex`] triangle geometry directly into a shared
 /// `MTLBuffer`. Returns bit-packed `(first_offset << 32) | written_count`, or `u64::MAX` on error.
+///
+/// [`InkFfiStatus::OutOfMemory`] means the stroke is too large for the engine; a larger buffer
+/// does not help.
+///
+/// Stamp brushes have no triangles: the call succeeds with zero vertices. Draw them with
+/// [`ink_tessellate_stamps_into`].
 ///
 /// # Safety
 /// `eng` must be a valid live handle; `out_verts` must be non-null, aligned for
@@ -1862,6 +1861,14 @@ pub unsafe extern "C" fn ink_tessellate_stamps_into(
 ///
 /// `out_gesture_kind`: `0 = NormalStroke`, `1 = AutoShapeSnapped`, `2 = ScribbleErased`.
 ///
+/// The geometry is exactly what `BrushEngine::render_persisted_stroke` draws from the exported
+/// points. Stamp brushes get zero vertices; draw them as stamps from the exported points inside
+/// the patch's dirty rectangle.
+///
+/// [`InkFfiStatus::OutOfMemory`] means the picture does not fit the engine's fixed buffers. The
+/// stroke is finished nevertheless: it is on the page, its points can be exported, `out_patch`
+/// and `out_gesture_kind` are written, and calling again returns `StrokeNotActive`.
+///
 /// On [`InkFfiStatus::BufferTooSmall`], the active stroke and prepared finalization state are
 /// preserved untouched so the caller can grow `out_verts` and retry cleanly.
 ///
@@ -1896,21 +1903,30 @@ pub unsafe extern "C" fn ink_stroke_end(
             return status;
         }
 
-        let required = engine.pending_end_verts.len();
-        if required > out_cap {
+        let Some(mut prepared) = engine.pending_end.take() else {
+            return InkFfiStatus::InternalPanic;
+        };
+        let mut drawn = ([0.0; 2], [0.0; 2], InkFfiStatus::Ok);
+        if prepared.vertex_count <= out_cap {
+            drawn = engine.draw_finished_stroke(&active, &prepared.final_points);
+            prepared.vertex_count = engine.scratch_out_ribbon.len();
+        }
+        if prepared.vertex_count > out_cap {
+            engine.pending_end = Some(prepared);
             return InkFfiStatus::BufferTooSmall;
         }
-        let Ok(written_u32) = u32::try_from(required) else {
+        let (dirty_min, dirty_max, status) = drawn;
+        let Ok(written_u32) = u32::try_from(prepared.vertex_count) else {
             return InkFfiStatus::InvalidArgument;
         };
 
-        let Some(prepared) = engine.pending_end.take() else {
-            return InkFfiStatus::InternalPanic;
+        let mesh = FullMesh {
+            vertices: &mut engine.scratch_out_ribbon,
+            frames: &mut engine.scratch_out_frames,
         };
-
-        // SAFETY: Output pointers validated above and `out_cap >= required`.
+        // SAFETY: Output pointers validated above and `out_cap >= vertex_count`.
         unsafe {
-            let _ = write_slice_uninit(out_verts, &engine.pending_end_verts);
+            mesh.write_to(out_verts);
             write_optional_uninit(
                 out_patch,
                 StrokePatchHeader {
@@ -1920,8 +1936,8 @@ pub unsafe extern "C" fn ink_stroke_end(
                     vertex_count: written_u32,
                     frozen_vertex_count: written_u32,
                     stamp_count: 0,
-                    dirty_min: prepared.dirty_min,
-                    dirty_max: prepared.dirty_max,
+                    dirty_min,
+                    dirty_max,
                 },
             );
         }
@@ -1964,7 +1980,7 @@ pub unsafe extern "C" fn ink_stroke_end(
         unsafe {
             write_optional_uninit(out_gesture_kind, prepared.gesture_kind);
         }
-        InkFfiStatus::Ok
+        status
     };
     // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
     unsafe { with_engine_status(eng, op) }
