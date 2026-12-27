@@ -1120,3 +1120,21 @@ pub struct AppearanceEyeCareConfig {
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
 3. PR açılır; hem **Dev A (İmran / `@imran-1453`)** hem **Dev B (Süleyman / `@Suleyman-k`)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
 4. `main`'e merge sonrası yeni `docs/handoff/T-XXX.md` kaydı eklenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.
+
+---
+
+## 10. Platform-Bağımsız Render Backend Sözleşmesi (`crates/ink-contracts/src/render_backend.rs` — `T-018`)
+
+Bu sözleşme iPadOS Metal 3, gelecekteki Android GLES 3.2 (`GLFrontBufferedRenderer`) ve Windows `ink-sandbox` katmanlarının aynı GPU tampon yerleşimlerini (`InkRibbonVertex` `24 B`, `InkVertex` `56 B`, `StampInstance` `32 B`) paylaşmasını sağlar; mevcut `#[repr(C)]` tipleri ve `ABI_VERSION = 1` değerini değiştirmez.
+
+- **`BlendMode` (`4 bytes`, `align(4)`, `#[repr(C)]`):** `SourceOver = 0`, `Multiply = 1`, `DestinationOut = 2`.
+- **`ViewportCamera` (`24 bytes`, `align(4)`, `#[repr(C)]`):** `pan_x: f32`, `pan_y: f32`, `zoom_scale: f32`, `viewport_w_px: u32`, `viewport_h_px: u32`, `display_rotation_deg: u16` (SurfaceFlinger ön-döndürme / iPad yönelimi) ve `reserved: u16` (4 bayt hizalama için açık sıfır dolgu baytı, örtük dolgu `0`).
+- **`CanvasRenderBackend` trait'i:** `BufferHandle: Copy`, `TextureHandle: Copy` ve çağıran tarafından belirlenen `Error` ilişkili tipleriyle sıcak yolda heap tahsisi gerektirmeden şu işlemleri tanımlar:
+  - `begin_frame(&mut self, camera: &ViewportCamera)`
+  - `upload_ribbon_vertices(&mut self, slot: usize, verts: &[InkRibbonVertex])`
+  - `upload_full_vertices(&mut self, slot: usize, verts: &[InkVertex])`
+  - `upload_stamp_instances(&mut self, slot: usize, stamps: &[StampInstance])`
+  - `draw_ribbon(&mut self, buf, offset: u32, count: u32, blend: BlendMode)`
+  - `draw_stamps(&mut self, buf, count: u32, tex: Option<Self::TextureHandle>, blend: BlendMode)`
+  - `composite_dual_layer(&mut self, base, active: Option<Self::TextureHandle>, blend: BlendMode, dark_mode_strength: f32)`
+  - `present_low_latency(&mut self)` (iPadOS `UIUpdateLink` / Android `ASurfaceTransaction` ön-tampon).
