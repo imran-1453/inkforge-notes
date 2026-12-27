@@ -29,14 +29,14 @@ public struct BatchActionBar: View {
 
             if horizontalSizeClass == .regular {
                 HStack(spacing: 6) {
-                    ForEach(WorkspaceBatchAction.allCases) { action in
+                    ForEach(viewModel.availableBatchActions) { action in
                         actionButton(for: action)
                             .frame(maxWidth: .infinity)
                     }
                 }
             } else {
                 LazyVGrid(columns: Self.compactColumns, spacing: 6) {
-                    ForEach(WorkspaceBatchAction.allCases) { action in
+                    ForEach(viewModel.availableBatchActions) { action in
                         actionButton(for: action)
                     }
                 }
@@ -92,7 +92,7 @@ public struct BatchActionBar: View {
         case .recover:
             return count >= 1 && viewModel.isInTrashSection
         case .delete:
-            return count >= 1
+            return count >= 1 && (!viewModel.isInTrashSection || viewModel.canDeletePermanently)
         }
     }
 }

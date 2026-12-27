@@ -397,6 +397,7 @@ public struct WorkspaceSettingsSplitView: View {
                 Toggle("Horizontal Page Scrolling", isOn: $viewModel.defaultScrollDirectionHorizontal)
                     .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
+            .disabled(!viewModel.canChooseTemplate)
 
             Section("Export Defaults") {
                 Toggle(
@@ -436,6 +437,7 @@ public struct WorkspaceSettingsSplitView: View {
             } footer: {
                 Text("Documents stay local-first in atomic .lnote packages and synchronize deltas via CloudKit.")
             }
+            .disabled(!viewModel.canSync)
 
             Section("Additional Sync Providers") {
                 Label("WebDAV & Nextcloud", systemImage: "externaldrive.connected.to.line.below")
@@ -465,6 +467,7 @@ public struct WorkspaceSettingsSplitView: View {
             } footer: {
                 Text("Locked notes are encrypted locally and excluded from full-text search indexes unless explicitly enabled.")
             }
+            .disabled(!viewModel.canUseVault)
 
             Section("Network Privacy") {
                 Toggle("Local Wi-Fi Transfer", isOn: $viewModel.localWiFiTransferEnabled)
@@ -473,6 +476,7 @@ public struct WorkspaceSettingsSplitView: View {
                 Toggle("Offline-Only Mode", isOn: $viewModel.offlineOnlyModeEnabled)
                     .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
+            .disabled(!viewModel.canSync)
         }
     }
 

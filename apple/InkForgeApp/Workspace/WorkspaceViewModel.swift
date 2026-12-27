@@ -356,6 +356,36 @@ public enum WorkspaceNavigationSection: Hashable, Sendable {
     case tag(String)
 }
 
+public enum WorkspaceLoadState: Equatable, Sendable {
+    case loading
+    case loaded
+    /// The first load failed; the text says why.
+    case failed(String)
+}
+
+/// One change to the workspace lists. It must give the same result when it is applied again.
+private typealias WorkspaceEdit = @Sendable (inout WorkspaceContents) -> Void
+
+private extension WorkspaceContents {
+    mutating func updateNote(_ id: String, _ change: (inout WorkspaceNote) -> Void) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        change(&notes[index])
+    }
+
+    func folderSubtree(_ rootID: String) -> Set<String> {
+        var result: Set<String> = [rootID]
+        var queue: [String] = [rootID]
+        while let current = queue.first {
+            queue.removeFirst()
+            for folder in folders where folder.parentID == current && !result.contains(folder.id) {
+                result.insert(folder.id)
+                queue.append(folder.id)
+            }
+        }
+        return result
+    }
+}
+
 /// All 8 Workspace batch actions required by Spec 05 §2 (`T-027`).
 public enum WorkspaceBatchAction: String, CaseIterable, Identifiable, Hashable, Sendable {
     case selectAll
@@ -854,6 +884,8 @@ public final class WorkspaceViewModel {
 
     public var folders: [WorkspaceFolder]
     public var notes: [WorkspaceNote]
+    public private(set) var loadState: WorkspaceLoadState = .loaded
+    public private(set) var isCreatingNote: Bool = false
 
     // MARK: - Selection & Sheets
 
@@ -894,22 +926,164 @@ public final class WorkspaceViewModel {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
+    // MARK: - Write-Through State
+
+    private struct PendingChange {
+        let id: Int
+        let edit: WorkspaceEdit
+    }
+
+    private let library: (any NoteLibrary)?
+    /// What the library holds, as far as the finished calls tell.
+    @ObservationIgnored private var stored = WorkspaceContents()
+    /// Changes that are on screen but not yet stored, oldest first.
+    @ObservationIgnored private var pending: [PendingChange] = []
+    @ObservationIgnored private var lastChangeID = 0
+    /// The newest library call; every call waits for the one before it.
+    @ObservationIgnored private var queueTail: Task<Void, Never>?
+    @ObservationIgnored private var isReloadQueued = false
+
+    /// With a `library` the workspace shows what is stored there and `folders` and `notes` are
+    /// ignored. Without one it keeps them in memory only (previews and tests).
     public init(
         preferencesClient: (any WorkspacePreferencesClient)? = nil,
         iconApplicator: (any AlternateIconApplying)? = nil,
+        library: (any NoteLibrary)? = nil,
         folders: [WorkspaceFolder] = WorkspaceViewModel.defaultFolders(),
         notes: [WorkspaceNote] = WorkspaceViewModel.defaultNotes()
     ) {
         self.preferencesClient = preferencesClient
         self.iconApplicator = iconApplicator ?? UIApplicationAlternateIconApplicator()
-        self.folders = folders
-        self.notes = notes
+        self.library = library
+        self.folders = library == nil ? folders : []
+        self.notes = library == nil ? notes : []
         self.appearanceConfig = AppearanceEyeCarePayload()
         self.eraserPrefs = EraserPreferencesPayload()
         self.toolbarLayout = ToolbarLayoutPayload()
         self.penCase = CustomPenCasePayload()
+        self.loadState = library == nil ? .loaded : .loading
 
         loadPreferencesFromStore()
+        reload()
+    }
+
+    // MARK: - Features Without an Implementation Behind the Library
+
+    /// Voice notes arrive with T-037.
+    public var canRecordVoice: Bool { library == nil }
+    /// The encrypted vault arrives with T-028.
+    public var canUseVault: Bool { library == nil }
+    /// Paper templates and defaults arrive with T-028.
+    public var canChooseTemplate: Bool { library == nil }
+    /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
+    public var canSync: Bool { library == nil }
+    /// `NoteLibrary` has no call for it yet.
+    public var canDeletePermanently: Bool { library == nil }
+
+    /// Export arrives with T-032; `NoteLibrary` cannot merge or copy notes yet.
+    public var availableBatchActions: [WorkspaceBatchAction] {
+        guard library != nil else { return WorkspaceBatchAction.allCases }
+        let missing: Set<WorkspaceBatchAction> = [.merge, .export, .duplicate]
+        return WorkspaceBatchAction.allCases.filter { !missing.contains($0) }
+    }
+
+    // MARK: - Loading
+
+    /// Reads the workspace again, for example after a note was closed. Changes that are still being
+    /// written stay on screen.
+    public func reload() {
+        guard let library, !isReloadQueued else { return }
+        isReloadQueued = true
+        if loadState != .loaded {
+            loadState = .loading
+        }
+        enqueue {
+            self.isReloadQueued = false
+            do {
+                self.stored = try await library.contents()
+                self.loadState = .loaded
+                self.showStored()
+            } catch {
+                if self.loadState == .loaded {
+                    self.report("Could not refresh your notes.", error)
+                } else {
+                    self.loadState = .failed(Self.reason(error))
+                }
+            }
+        }
+    }
+
+    /// Returns when every queued library call has finished.
+    func waitForLibrary() async {
+        while let tail = queueTail {
+            await tail.value
+            if tail == queueTail { return }
+        }
+    }
+
+    private func enqueue(_ work: @escaping @MainActor @Sendable () async -> Void) {
+        let previous = queueTail
+        queueTail = Task {
+            await previous?.value
+            await work()
+        }
+    }
+
+    /// Shows a change at once and writes it through. A failed write takes exactly that change back.
+    /// `write` may return the change to keep when the library decided something itself.
+    private func commit(
+        _ failure: String,
+        edit: @escaping WorkspaceEdit,
+        write: @escaping @MainActor @Sendable (any NoteLibrary) async throws -> WorkspaceEdit?
+    ) {
+        var contents = WorkspaceContents(folders: folders, notes: notes)
+        edit(&contents)
+        show(contents)
+
+        guard let library else { return }
+        lastChangeID += 1
+        let changeID = lastChangeID
+        pending.append(PendingChange(id: changeID, edit: edit))
+        enqueue {
+            do {
+                if let confirmed = try await write(library) {
+                    confirmed(&self.stored)
+                } else {
+                    edit(&self.stored)
+                }
+            } catch {
+                self.report(failure, error)
+            }
+            self.pending.removeAll { $0.id == changeID }
+            self.showStored()
+        }
+    }
+
+    private func showStored() {
+        var contents = stored
+        for change in pending {
+            change.edit(&contents)
+        }
+        show(contents)
+    }
+
+    private func show(_ contents: WorkspaceContents) {
+        folders = contents.folders
+        notes = contents.notes
+    }
+
+    private func report(_ failure: String, _ error: any Error) {
+        alertMessage = "\(failure) \(Self.reason(error))"
+    }
+
+    private nonisolated static func reason(_ error: any Error) -> String {
+        switch error as? NoteLibraryError {
+        case .needsNewerApp?: "A newer version of the app is needed."
+        case .damaged?: "The file is damaged."
+        case .notFound?: "It no longer exists."
+        case .storage(let detail)?: detail
+        case nil: error.localizedDescription
+        }
     }
 
     // MARK: - Derived Appearance Tokens
@@ -1148,11 +1322,13 @@ public final class WorkspaceViewModel {
 
     // MARK: - Note & Folder Operations
 
+    /// - Returns: the new note, or `nil` when it could not be stored or another one is still being
+    ///   stored. With a library the ID comes from there, so the note appears once it is stored.
     public func createNote(
         title: String,
         folderID: String? = nil,
         template: WorkspacePaperTemplateOption? = nil
-    ) -> WorkspaceNote {
+    ) async -> WorkspaceNote? {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = resolvedTitle.isEmpty ? "Untitled Note" : resolvedTitle
         let resolvedFolderID: String?
@@ -1162,6 +1338,10 @@ public final class WorkspaceViewModel {
             resolvedFolderID = currentFolderID
         } else {
             resolvedFolderID = nil
+        }
+
+        if let library {
+            return await storeNewNote(title: finalTitle, folderID: resolvedFolderID, in: library)
         }
 
         let now = Self.nowUnixMs()
@@ -1192,9 +1372,65 @@ public final class WorkspaceViewModel {
         return note
     }
 
+    private func storeNewNote(
+        title: String,
+        folderID: String?,
+        in library: any NoteLibrary
+    ) async -> WorkspaceNote? {
+        guard !isCreatingNote else { return nil }
+        isCreatingNote = true
+        let isFavorite = selectedSection == .favorites
+
+        return await withCheckedContinuation { continuation in
+            enqueue {
+                var created: WorkspaceNote?
+                do {
+                    let note = try await library.createNote(title: title, folderID: folderID)
+                    self.stored.notes.insert(note, at: 0)
+                    self.showStored()
+                    if isFavorite {
+                        self.toggleFavorite(noteID: note.id)
+                    }
+                    created = note
+                } catch {
+                    self.report("Could not create the note.", error)
+                }
+                self.isCreatingNote = false
+                continuation.resume(returning: created)
+            }
+        }
+    }
+
+    public func renameNote(noteID: String, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, notes.contains(where: { $0.id == noteID }) else { return }
+        let now = Self.nowUnixMs()
+        commit("Could not rename the note.") { contents in
+            contents.updateNote(noteID) { note in
+                note.title = trimmed
+                note.updatedAtMs = now
+            }
+        } write: { library in
+            try await library.renameNote(id: noteID, title: trimmed)
+            return nil
+        }
+    }
+
     public func createFolder(name: String, parentID: String? = nil, colorHex: String = "#007AFF") {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if let library {
+            enqueue {
+                do {
+                    let folder = try await library.createFolder(name: trimmed, parentID: parentID, colorHex: colorHex)
+                    self.stored.folders.append(folder)
+                    self.showStored()
+                } catch {
+                    self.report("Could not create the folder.", error)
+                }
+            }
+            return
+        }
         let lastKey = folders.filter { $0.parentID == parentID }.map(\.orderKey).max()
         let folder = WorkspaceFolder(
             id: UUID().uuidString,
@@ -1209,7 +1445,7 @@ public final class WorkspaceViewModel {
     /// Recursively checks descendants for locked notes before allowing folder deletion (Spec 05 §4.2).
     @discardableResult
     public func deleteFolder(id folderID: String) -> Bool {
-        let subtreeIDs = descendantFolderIDs(including: folderID)
+        let subtreeIDs = WorkspaceContents(folders: folders).folderSubtree(folderID)
         let hasLockedFolder = folders.contains { subtreeIDs.contains($0.id) && $0.isLocked }
         let lockedNotesCount = notes.filter { note in
             guard let fid = note.folderID else { return false }
@@ -1222,13 +1458,19 @@ public final class WorkspaceViewModel {
         }
 
         let now = Self.nowUnixMs()
-        for idx in folders.indices where subtreeIDs.contains(folders[idx].id) {
-            folders[idx].trashedAtMs = now
-        }
-        for idx in notes.indices {
-            if let fid = notes[idx].folderID, subtreeIDs.contains(fid) {
-                notes[idx].trashedAtMs = now
+        commit("Could not delete the folder.") { contents in
+            let subtree = contents.folderSubtree(folderID)
+            for idx in contents.folders.indices where subtree.contains(contents.folders[idx].id) {
+                contents.folders[idx].trashedAtMs = contents.folders[idx].trashedAtMs ?? now
             }
+            for idx in contents.notes.indices {
+                if let fid = contents.notes[idx].folderID, subtree.contains(fid) {
+                    contents.notes[idx].trashedAtMs = contents.notes[idx].trashedAtMs ?? now
+                }
+            }
+        } write: { library in
+            try await library.trashFolder(id: folderID)
+            return nil
         }
         if case .folder(let current) = selectedSection, subtreeIDs.contains(current) {
             selectedSection = .allNotes
@@ -1236,10 +1478,38 @@ public final class WorkspaceViewModel {
         return true
     }
 
+    /// Brings back a trashed folder with everything inside it.
+    public func restoreFolder(id folderID: String) {
+        guard folders.contains(where: { $0.id == folderID }) else { return }
+        commit("Could not restore the folder.") { contents in
+            let subtree = contents.folderSubtree(folderID)
+            for idx in contents.folders.indices where subtree.contains(contents.folders[idx].id) {
+                contents.folders[idx].trashedAtMs = nil
+            }
+            for idx in contents.notes.indices {
+                if let fid = contents.notes[idx].folderID, subtree.contains(fid) {
+                    contents.notes[idx].trashedAtMs = nil
+                }
+            }
+        } write: { library in
+            try await library.restoreFolder(id: folderID)
+            return nil
+        }
+    }
+
     public func toggleFavorite(noteID: String) {
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        notes[idx].isFavorite.toggle()
-        notes[idx].updatedAtMs = Self.nowUnixMs()
+        guard let note = notes.first(where: { $0.id == noteID }) else { return }
+        let isFavorite = !note.isFavorite
+        let now = Self.nowUnixMs()
+        commit("Could not change the favorite.") { contents in
+            contents.updateNote(noteID) { note in
+                note.isFavorite = isFavorite
+                note.updatedAtMs = now
+            }
+        } write: { library in
+            try await library.setFavorite(id: noteID, isFavorite)
+            return nil
+        }
     }
 
     public func openNote(_ note: WorkspaceNote) {
@@ -1268,29 +1538,68 @@ public final class WorkspaceViewModel {
             .filter { $0.id != draggedID }
             .sorted { $0.orderKey < $1.orderKey }
         guard let targetIdx = orderedWithoutDragged.firstIndex(where: { $0.id == targetID }),
-              let draggedModelIdx = notes.firstIndex(where: { $0.id == draggedID })
+              notes.contains(where: { $0.id == draggedID })
         else { return }
 
-        let prevKey: String? = targetIdx > 0 ? orderedWithoutDragged[targetIdx - 1].orderKey : nil
-        let nextKey: String? = orderedWithoutDragged[targetIdx].orderKey
-        notes[draggedModelIdx].orderKey = WorkspaceLexoRank.between(prevKey, nextKey)
-        notes[draggedModelIdx].updatedAtMs = Self.nowUnixMs()
+        // Keys repeat across folders, so the neighbour before is the last one with a smaller key.
+        let nextKey = orderedWithoutDragged[targetIdx].orderKey
+        let previous = orderedWithoutDragged[..<targetIdx].last(where: { $0.orderKey < nextKey })
+        let previousID = previous?.id
+        let newKey = WorkspaceLexoRank.between(previous?.orderKey, nextKey)
+        let now = Self.nowUnixMs()
+        commit("Could not move the note.") { contents in
+            contents.updateNote(draggedID) { note in
+                note.orderKey = newKey
+                note.updatedAtMs = now
+            }
+        } write: { library in
+            let storedKey = try await library.reorderNote(
+                id: draggedID,
+                after: self.stored.notes.first(where: { $0.id == previousID })?.orderKey,
+                before: self.stored.notes.first(where: { $0.id == targetID })?.orderKey
+            )
+            return { contents in
+                contents.updateNote(draggedID) { note in
+                    note.orderKey = storedKey
+                    note.updatedAtMs = now
+                }
+            }
+        }
         sortOption = .customOrder
     }
 
     public func reorderFolder(draggedID: String, targetID: String) {
         guard draggedID != targetID,
-              let draggedIdx = folders.firstIndex(where: { $0.id == draggedID }),
+              let dragged = folders.first(where: { $0.id == draggedID }),
               let targetFolder = folders.first(where: { $0.id == targetID })
         else { return }
+        // `NoteLibrary` cannot give a folder another parent.
+        guard library == nil || dragged.parentID == targetFolder.parentID else { return }
 
         let siblingsWithoutDragged = activeFolders.filter {
             $0.parentID == targetFolder.parentID && $0.id != draggedID
         }
         guard let targetPos = siblingsWithoutDragged.firstIndex(where: { $0.id == targetID }) else { return }
-        let prevKey = targetPos > 0 ? siblingsWithoutDragged[targetPos - 1].orderKey : nil
-        folders[draggedIdx].parentID = targetFolder.parentID
-        folders[draggedIdx].orderKey = WorkspaceLexoRank.between(prevKey, targetFolder.orderKey)
+        let nextKey = targetFolder.orderKey
+        let previous = siblingsWithoutDragged[..<targetPos].last(where: { $0.orderKey < nextKey })
+        let previousID = previous?.id
+        let parentID = targetFolder.parentID
+        let newKey = WorkspaceLexoRank.between(previous?.orderKey, nextKey)
+        commit("Could not move the folder.") { contents in
+            guard let idx = contents.folders.firstIndex(where: { $0.id == draggedID }) else { return }
+            contents.folders[idx].parentID = parentID
+            contents.folders[idx].orderKey = newKey
+        } write: { library in
+            let storedKey = try await library.reorderFolder(
+                id: draggedID,
+                after: self.stored.folders.first(where: { $0.id == previousID })?.orderKey,
+                before: self.stored.folders.first(where: { $0.id == targetID })?.orderKey
+            )
+            return { contents in
+                guard let idx = contents.folders.firstIndex(where: { $0.id == draggedID }) else { return }
+                contents.folders[idx].orderKey = storedKey
+            }
+        }
     }
 
     // MARK: - Selection & 8 Batch Actions
@@ -1311,6 +1620,7 @@ public final class WorkspaceViewModel {
     }
 
     public func performBatchAction(_ action: WorkspaceBatchAction) {
+        guard availableBatchActions.contains(action) else { return }
         switch action {
         case .selectAll:
             let visibleIDs = Set(visibleNotes.map(\.id))
@@ -1340,9 +1650,19 @@ public final class WorkspaceViewModel {
 
     public func moveSelectedNotes(toFolderID targetFolderID: String?) {
         let now = Self.nowUnixMs()
-        for idx in notes.indices where selectedNoteIDs.contains(notes[idx].id) {
-            notes[idx].folderID = targetFolderID
-            notes[idx].updatedAtMs = now
+        let ids = notes.map(\.id).filter { selectedNoteIDs.contains($0) }
+        if !ids.isEmpty {
+            commit("Could not move the notes.") { contents in
+                for id in ids {
+                    contents.updateNote(id) { note in
+                        note.folderID = targetFolderID
+                        note.updatedAtMs = now
+                    }
+                }
+            } write: { library in
+                try await library.moveNotes(ids: ids, toFolder: targetFolderID)
+                return nil
+            }
         }
         isMoveSheetPresented = false
         exitSelectionMode()
@@ -1420,20 +1740,42 @@ public final class WorkspaceViewModel {
 
     private func recoverSelectedNotes() {
         let now = Self.nowUnixMs()
-        for idx in notes.indices where selectedNoteIDs.contains(notes[idx].id) {
-            notes[idx].trashedAtMs = nil
-            notes[idx].updatedAtMs = now
+        let ids = notes.filter { selectedNoteIDs.contains($0.id) && $0.trashedAtMs != nil }.map(\.id)
+        for id in ids {
+            commit("Could not restore the note.") { contents in
+                // A note whose folder is still in the trash comes back to the root.
+                let trashedFolderIDs = Set(contents.folders.filter { $0.trashedAtMs != nil }.map(\.id))
+                contents.updateNote(id) { note in
+                    note.trashedAtMs = nil
+                    note.updatedAtMs = now
+                    if let fid = note.folderID, trashedFolderIDs.contains(fid) {
+                        note.folderID = nil
+                    }
+                }
+            } write: { library in
+                try await library.restoreNote(id: id)
+                return nil
+            }
         }
         exitSelectionMode()
     }
 
     private func deleteSelectedNotes() {
         if isInTrashSection {
+            guard canDeletePermanently else { return }
             notes.removeAll { selectedNoteIDs.contains($0.id) }
         } else {
             let now = Self.nowUnixMs()
-            for idx in notes.indices where selectedNoteIDs.contains(notes[idx].id) {
-                notes[idx].trashedAtMs = now
+            let ids = notes.filter { selectedNoteIDs.contains($0.id) && $0.trashedAtMs == nil }.map(\.id)
+            for id in ids {
+                commit("Could not delete the note.") { contents in
+                    contents.updateNote(id) { note in
+                        note.trashedAtMs = now
+                    }
+                } write: { library in
+                    try await library.trashNote(id: id)
+                    return nil
+                }
             }
         }
         exitSelectionMode()
@@ -1452,19 +1794,6 @@ public final class WorkspaceViewModel {
         case .customOrder:
             return input.sorted { $0.orderKey < $1.orderKey }
         }
-    }
-
-    private func descendantFolderIDs(including rootID: String) -> Set<String> {
-        var result: Set<String> = [rootID]
-        var queue: [String] = [rootID]
-        while let current = queue.first {
-            queue.removeFirst()
-            for folder in folders where folder.parentID == current && !result.contains(folder.id) {
-                result.insert(folder.id)
-                queue.append(folder.id)
-            }
-        }
-        return result
     }
 
     private func activeAccentHexString() -> String {
