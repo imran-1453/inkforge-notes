@@ -236,13 +236,10 @@ fn recover_pdf(source: &Path, snapshot: &Path, hash: &str) -> Result<bool, DocEr
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
-    let from = pdf_path(source, hash)?;
-    if path_guard::check_package_dir(source, "pdfs").is_err()
-        || !matches!(path_guard::metadata_without_links(&from), Ok(Some(meta)) if meta.is_file())
-    {
+    if path_guard::check_package_dir(source, "pdfs").is_err() {
         return Ok(false);
     }
-    let Ok(mut input) = fs::File::open(from) else {
+    let Ok(Some((mut input, _))) = path_guard::open_file(&pdf_path(source, hash)?) else {
         return Ok(false);
     };
     let path = pdf_path(snapshot, hash)?;

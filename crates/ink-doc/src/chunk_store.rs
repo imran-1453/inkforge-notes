@@ -20,6 +20,11 @@ pub const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 /// to defend against Zstd decompression bombs (`CONTRACTS.md` §5.4).
 pub const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 
+/// Largest `.zst` file a chunk of [`MAX_DECOMPRESSED_CHUNK_BYTES`] can become (`ZSTD_compressBound`
+/// plus frame overhead). Anything bigger is damaged or hostile and is not read.
+const MAX_COMPRESSED_CHUNK_BYTES: u64 =
+    (MAX_DECOMPRESSED_CHUNK_BYTES + (MAX_DECOMPRESSED_CHUNK_BYTES >> 8) + 1024) as u64;
+
 /// Computes the canonical lowercase 64-character SHA-256 hex digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> Sha256Hex {
@@ -105,23 +110,27 @@ pub fn put_chunk_checked(
     read_chunk(package_dir, expected_hash).map(drop)
 }
 
-/// Reads and decompresses `chunks/<hash>.zst`, enforcing the 64 MiB cap and verifying
+/// Reads and decompresses `chunks/<hash>.zst`, enforcing the size caps and verifying
 /// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
 pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
     let path = chunk_path(package_dir, hash)?;
     path_guard::check_package_dir(package_dir, "chunks")?;
-    let compressed =
-        path_guard::read_file(&path)?.ok_or_else(|| DocError::MissingChunk(hash.to_owned()))?;
+    let damaged = || DocError::ChunkChecksumMismatch {
+        hash: hash.to_owned(),
+    };
+    let (file, len) =
+        path_guard::open_file(&path)?.ok_or_else(|| DocError::MissingChunk(hash.to_owned()))?;
+    if len > MAX_COMPRESSED_CHUNK_BYTES {
+        return Err(damaged());
+    }
+    let mut compressed = Vec::new();
+    // The file may still grow after the check above.
+    file.take(MAX_COMPRESSED_CHUNK_BYTES)
+        .read_to_end(&mut compressed)?;
 
-    let decoded =
-        decompress_zstd_capped(&compressed).map_err(|_| DocError::ChunkChecksumMismatch {
-            hash: hash.to_owned(),
-        })?;
-
+    let decoded = decompress_zstd_capped(&compressed).map_err(|_| damaged())?;
     if sha256_hex(&decoded) != hash {
-        return Err(DocError::ChunkChecksumMismatch {
-            hash: hash.to_owned(),
-        });
+        return Err(damaged());
     }
 
     Ok(decoded)
@@ -278,6 +287,28 @@ mod tests {
             assert_eq!(put_chunk(dir.path(), b"good bytes").expect("repair"), hash);
             assert_eq!(read_chunk(dir.path(), &hash).expect("read"), b"good bytes");
         }
+    }
+
+    #[test]
+    fn read_chunk_refuses_an_oversized_file_before_reading_it() {
+        let dir = TempDir::new().expect("tempdir");
+        let hash = put_chunk(dir.path(), b"small").expect("put");
+        let path = chunk_path(dir.path(), &hash).expect("path");
+        // Zstd skips this padding frame, so the content alone would still look intact.
+        let padding = MAX_COMPRESSED_CHUNK_BYTES as u32;
+        let mut bytes = fs::read(&path).expect("read");
+        bytes.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
+        bytes.extend_from_slice(&padding.to_le_bytes());
+        fs::write(&path, &bytes).expect("write");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(bytes.len() as u64 + u64::from(padding)))
+            .expect("grow");
+        assert!(matches!(
+            read_chunk(dir.path(), &hash),
+            Err(DocError::ChunkChecksumMismatch { .. })
+        ));
     }
 
     #[test]

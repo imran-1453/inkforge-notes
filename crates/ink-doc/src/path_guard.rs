@@ -59,8 +59,8 @@ pub(crate) fn check_package_dir(package_dir: &Path, name: &str) -> Result<(), Do
     Ok(())
 }
 
-/// Reads a regular file, or returns `None` if there is none.
-pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, DocError> {
+/// Opens a regular file and returns it with its length, or `None` if there is none.
+pub(crate) fn open_file(path: &Path) -> Result<Option<(fs::File, u64)>, DocError> {
     let Some(meta) = metadata_without_links(path)? else {
         return Ok(None);
     };
@@ -70,8 +70,16 @@ pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, DocError> {
             path.display()
         )));
     }
+    Ok(Some((fs::File::open(path)?, meta.len())))
+}
+
+/// Reads a regular file, or returns `None` if there is none.
+pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, DocError> {
+    let Some((mut file, _)) = open_file(path)? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::new();
-    fs::File::open(path)?.read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
 

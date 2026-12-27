@@ -28,6 +28,9 @@ use ink_storage::{
 
 const MAX_ABS_COORD_PT: f32 = 1_000_000.0;
 const MAX_WIDTH_PT: f32 = 512.0;
+/// Memory one page of strokes may take, on the way in and on the way out. 5,000 strokes of 100
+/// points take 13 MiB.
+const MAX_PAGE_STROKE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Cold-path error contract exported to `Swift` / `Kotlin` via `UniFFI`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -557,7 +560,7 @@ impl DocumentSession {
         if let Some(pending) = state.pending_strokes.get(&page_id) {
             return Ok(pending.clone());
         }
-        read_page_strokes_from_disk(&state.package_dir, &page_id)
+        read_page_strokes_from_disk(&state.package_dir, &page_id, MAX_PAGE_STROKE_BYTES)
     }
 
     pub fn write_page_strokes(
@@ -576,6 +579,11 @@ impl DocumentSession {
             .get(&page_id)
             .ok_or_else(|| corrupt_pkg(format!("missing page '{page_id}'")))?;
         validate_page_strokes_for_write(&strokes, &parse_page_layers(page)?)?;
+        // Never accept a page that could not be read back.
+        let bytes = strokes.iter().fold(0u64, |sum, s| {
+            sum.saturating_add(stroke_bytes(s.points.len()))
+        });
+        check_budget(bytes, MAX_PAGE_STROKE_BYTES)?;
         state.pending_strokes.insert(page_id, strokes);
         Ok(())
     }
@@ -1105,13 +1113,34 @@ fn derive_v1_brush_blob(rec: &StrokeRecord) -> Result<Vec<u8>, ColdCoreError> {
     Ok(encode_brush_blob(&cfg).to_vec())
 }
 
+/// Memory of one stroke record with a full brush blob and `points` points.
+fn stroke_bytes(points: usize) -> u64 {
+    let fixed = size_of::<PageStrokeRecord>() + BRUSH_BLOB_V1_LEN;
+    (fixed as u64).saturating_add((points as u64).saturating_mul(size_of::<StrokePoint>() as u64))
+}
+
+fn check_budget(requested_bytes: u64, ceiling_bytes: u64) -> Result<(), ColdCoreError> {
+    if requested_bytes > ceiling_bytes {
+        return Err(ColdCoreError::OomBudgetExceeded {
+            requested_bytes,
+            ceiling_bytes,
+        });
+    }
+    Ok(())
+}
+
 fn read_page_strokes_from_disk(
     pkg_dir: &Path,
     page_id: &str,
+    ceiling_bytes: u64,
 ) -> Result<Vec<PageStrokeRecord>, ColdCoreError> {
     let page = LnotePackager::load_page(pkg_dir, page_id)?;
     let _ = parse_page_layers(&page)?;
-    let mut out = Vec::with_capacity(page.stroke_count_before_saving as usize);
+    // The counts in the page file are claims. They may refuse the page, never size a buffer.
+    let claimed = u64::from(page.stroke_count_before_saving).saturating_mul(stroke_bytes(0));
+    check_budget(claimed, ceiling_bytes)?;
+    let mut used_bytes = 0u64;
+    let mut out = Vec::new();
     for layer in &page.layers {
         let layer_id = parse_canonical_layer_id(&layer.id)?;
         let Some(ref hash) = layer.stroke_chunk else {
@@ -1131,6 +1160,15 @@ fn read_page_strokes_from_disk(
                 actual_strokes: decoded.len() as u64,
             });
         }
+        used_bytes = decoded.iter().fold(used_bytes, |sum, rec| {
+            sum.saturating_add(stroke_bytes(rec.points.len()))
+        });
+        check_budget(used_bytes, ceiling_bytes)?;
+        out.try_reserve(decoded.len())
+            .map_err(|_| ColdCoreError::OomBudgetExceeded {
+                requested_bytes: used_bytes,
+                ceiling_bytes,
+            })?;
         for rec in decoded {
             let brush_blob = match rec.brush_blob {
                 Some(blob) => blob.to_vec(),
@@ -2081,6 +2119,59 @@ mod tests {
             resolve_package_dir(&ws, "alias/note.lnote"),
             Err(ColdCoreError::CorruptPackage { .. })
         ));
+    }
+
+    #[test]
+    fn guard_untrusted_stroke_count_does_not_allocate() {
+        let dir = TestDir::new("count");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.write_page_strokes(id.clone(), pid.clone(), vec![])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        let file = dir.0.join(format!("{id}.lnote/pages/p{pid}.v2.lpage"));
+        let honest = fs::read_to_string(&file).unwrap();
+        let claim = |count: u32| {
+            let lie = honest
+                .replace("\"strokeCount\":0", &format!("\"strokeCount\":{count}"))
+                .replace(
+                    "\"strokeCountBeforeSaving\":0",
+                    &format!("\"strokeCountBeforeSaving\":{count}"),
+                );
+            assert_ne!(lie, honest);
+            fs::write(&file, lie).unwrap();
+            s.read_page_strokes(id.clone(), pid.clone()).unwrap_err()
+        };
+        assert!(matches!(
+            claim(3),
+            ColdCoreError::IntegrityMismatch {
+                expected_strokes: 3,
+                actual_strokes: 0
+            }
+        ));
+        assert!(matches!(
+            claim(u32::MAX),
+            ColdCoreError::OomBudgetExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn guard_page_over_the_memory_budget_is_refused() {
+        let dir = TestDir::new("budget");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        let need = stroke_bytes(stroke.points.len());
+        assert_eq!(
+            read_page_strokes_from_disk(&pkg, &pid, need).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            read_page_strokes_from_disk(&pkg, &pid, need - 1).unwrap_err(),
+            ColdCoreError::OomBudgetExceeded {
+                requested_bytes: need,
+                ceiling_bytes: need - 1
+            }
+        );
     }
 
     fn first_chunk(pkg: &Path, pid: &str) -> PathBuf {
