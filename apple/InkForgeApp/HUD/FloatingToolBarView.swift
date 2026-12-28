@@ -1,15 +1,5 @@
 import SwiftUI
 
-private enum CapsuleSizeTag {}
-private enum ClusterSizeTag {}
-private struct FloatingSizeKey<Tag>: PreferenceKey {
-    static var defaultValue: CGSize { .zero }
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let next = nextValue()
-        if next.width > 0 || next.height > 0 { value = next }
-    }
-}
-
 /// Floating toolbar mode: a Liquid Glass function capsule plus a draggable pen case
 /// that snaps to any of the 4 edges within 72pt and stays inside the safe area.
 public struct FloatingToolBarView: View {
@@ -66,12 +56,18 @@ public struct FloatingToolBarView: View {
         ZStack(alignment: .topLeading) {
             if let snapPreview { edgeLandingIndicator(for: snapPreview, in: rect).allowsHitTesting(false).transition(.opacity) }
             functionCapsule(maxWidth: max(120, rect.width - 24))
-                .background(sizeMeasurer(key: FloatingSizeKey<CapsuleSizeTag>.self))
-                .onPreferenceChange(FloatingSizeKey<CapsuleSizeTag>.self) { if $0.width > 0 { capsuleSize = $0 } }
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    if newSize.width > 0 && capsuleSize != newSize { capsuleSize = newSize }
+                }
                 .offset(x: physicalOffsetX(rect.midX - capsuleSize.width * 0.5, childWidth: capsuleSize.width), y: rect.minY + ToolbarDockingGeometry.edgeInset)
             penCaseCluster(in: rect, topClearance: topClearance, baseCenter: baseCenter)
-                .background(sizeMeasurer(key: FloatingSizeKey<ClusterSizeTag>.self))
-                .onPreferenceChange(FloatingSizeKey<ClusterSizeTag>.self) { if $0.width > 0 { clusterSize = $0 } }
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    if newSize.width > 0 && clusterSize != newSize { clusterSize = newSize }
+                }
                 .offset(x: physicalOffsetX(liveCenter.x - effectiveCluster.width * 0.5, childWidth: effectiveCluster.width), y: liveCenter.y - effectiveCluster.height * 0.5)
         }
         .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
@@ -241,9 +237,5 @@ public struct FloatingToolBarView: View {
 
     private func physicalOffsetX(_ physicalMinX: CGFloat, childWidth: CGFloat) -> CGFloat {
         isRTL ? physicalMinX - (containerSize.width - childWidth) : physicalMinX
-    }
-
-    private func sizeMeasurer<K: PreferenceKey>(key: K.Type) -> some View where K.Value == CGSize {
-        GeometryReader { proxy in Color.clear.allowsHitTesting(false).preference(key: K.self, value: proxy.size) }
     }
 }
