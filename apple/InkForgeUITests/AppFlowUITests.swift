@@ -458,11 +458,11 @@ final class AppFlowUITests: XCTestCase {
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             app.buttons["penCase.slot.slot-fountain-black"].tap()
             let picker = app.buttons["toolPopup.color.picker"]
-            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            // Rotation rebuilds the accessibility tree. Check the destination orientation
+            // before dismissing instead of treating a transient missing button as dismissal.
             XCUIDevice.shared.orientation = orientation
-            if picker.exists {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.45)).tap()
-            }
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.45)).tap()
             XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
         }
     }
