@@ -4,6 +4,7 @@ public struct VaultSetupSheet: View {
     public enum Mode { case create, changePassphrase }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @Bindable private var controller: VaultController
     @State private var recorded = false
     private let mode: Mode
@@ -22,7 +23,9 @@ public struct VaultSetupSheet: View {
                     if let key = controller.recoveryDisplay {
                         Text("Write down your recovery key").font(.title2.bold())
                         Text("You’ll see this key only once. If you lose both the key and your passphrase, nobody can restore your notes.")
-                        Text(key).font(.body.monospaced()).privacySensitive()
+                        // The app switcher keeps a picture of the screen.
+                        Text(phase == .background || phase == .inactive ? "Hidden" : key)
+                            .font(.body.monospaced()).privacySensitive()
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background(InkTheme.accentTintFill(), in: RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard))
                             .accessibilityLabel("Recovery key").accessibilityValue(key)
@@ -97,8 +100,10 @@ struct VaultSheetLifecycle: ViewModifier {
         content
             .onChange(of: phase) { _, phase in
                 guard phase == .background else { return }
-                controller.close()
-                dismiss()
+                if !controller.mustStayOpen {
+                    controller.close()
+                    dismiss()
+                }
                 Task { await controller.background() }
             }
             .onDisappear { controller.close() }

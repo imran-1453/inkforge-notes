@@ -49,6 +49,8 @@ public final class VaultController {
     var useBiometrics = false
     var method: VaultUnlockMethod = .passphrase
     private var recovery = Data()
+    /// From the start of the creation until the recovery key is on screen.
+    private var isCreating = false
     private var revision = 0
     private let vault: any NoteVault
     private let biometrics: any VaultBiometricKeys
@@ -72,19 +74,32 @@ public final class VaultController {
         }
     }
 
+    /// The recovery key exists only once. While it is made or shown, a trip to another app must not
+    /// close the screen: people keep such keys in a password manager.
+    var mustStayOpen: Bool { isCreating || !recovery.isEmpty }
+
     func create() async {
+        guard !busy else { return }
+        isCreating = true
+        defer { isCreating = false }
         _ = await run { ticket in
             var password = try takeNewPassphrase()
             defer { password.erase() }
+            // A new device key would replace the one of an existing vault.
+            guard try await vault.status() == .notCreated else { throw VaultIssue.unavailable }
             var deviceKey = Data()
             defer { deviceKey.erase() }
-            if useBiometrics { deviceKey = try await biometrics.enroll() }
+            if useBiometrics {
+                do { deviceKey = try await biometrics.enroll() }
+                catch { useBiometrics = false; throw error }
+            }
             try check(ticket)
             var key = try await vault.create(passphrase: password, deviceKey: deviceKey.isEmpty ? nil : deviceKey)
             defer { key.erase() }
-            try await acceptUnlock(ticket)
             guard key.count == 24 else { throw VaultIssue.damaged }
             swap(&key, &recovery)
+            // The app may have gone to the background, which locks the vault.
+            status = try await vault.status()
         }
     }
 
@@ -121,7 +136,16 @@ public final class VaultController {
         }
     }
 
-    public func background() async { await lock() }
+    /// Locks the vault and forgets all secrets, except a recovery key that nobody has written down.
+    public func background() async {
+        guard mustStayOpen else {
+            await lock()
+            return
+        }
+        eraseInputs()
+        try? await vault.lock()
+        status = .locked
+    }
 
     public func close() {
         revision += 1

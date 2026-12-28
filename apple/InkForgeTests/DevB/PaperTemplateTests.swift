@@ -109,7 +109,10 @@ enum SheetScreenshot {
         let window = UIWindow(windowScene: scene)
         window.frame = frame
         window.overrideUserInterfaceStyle = mode.1 == .dark ? .dark : .light
-        let host = UIHostingController(rootView: view.environment(\.colorScheme, mode.1).environment(\.dynamicTypeSize, mode.2))
+        // Without an app scene the phase would be `background`.
+        let host = UIHostingController(rootView: view
+            .environment(\.colorScheme, mode.1).environment(\.dynamicTypeSize, mode.2)
+            .environment(\.scenePhase, .active))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }

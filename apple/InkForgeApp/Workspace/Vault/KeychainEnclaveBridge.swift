@@ -3,6 +3,7 @@ import LocalAuthentication
 import Security
 
 public protocol VaultBiometricKeys: Sendable {
+    /// A fresh key for a new vault. It replaces any older one, so never call it for an existing vault.
     func enroll() async throws -> Data
     func read() async throws -> Data
     func cancelPrompt() async
@@ -30,6 +31,10 @@ public actor KeychainEnclaveBridge: VaultBiometricKeys {
             bytes.erase()
             throw VaultIssue.biometricsUnavailable
         }
+        // The keychain outlives the app. A key of an earlier vault opens nothing any more, and
+        // after a change of the face or fingerprints it could be neither read nor replaced.
+        SecItemDelete(query() as CFDictionary)
+        SecItemDelete(query(marker: true) as CFDictionary)
         var item = query()
         item[kSecAttrAccessControl as String] = control
         item[kSecValueData as String] = bytes
@@ -37,7 +42,6 @@ public actor KeychainEnclaveBridge: VaultBiometricKeys {
         item.removeAll()
         if status != errSecSuccess {
             bytes.erase()
-            if status == errSecDuplicateItem { return try await read() }
             throw VaultIssue.biometricsUnavailable
         }
         // This marker contains no secret. It survives invalidation of the biometric item.
@@ -45,7 +49,7 @@ public actor KeychainEnclaveBridge: VaultBiometricKeys {
         marker[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         marker[kSecValueData as String] = Data([1])
         let marked = SecItemAdd(marker as CFDictionary, nil)
-        guard marked == errSecSuccess || marked == errSecDuplicateItem else {
+        guard marked == errSecSuccess else {
             SecItemDelete(query() as CFDictionary)
             bytes.erase()
             throw VaultIssue.biometricsUnavailable
