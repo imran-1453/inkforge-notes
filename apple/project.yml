@@ -79,6 +79,22 @@ targets:
         embed: false
         link: false
 
+  InkForgeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: InkForgeUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.inkforge.notes.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        TEST_TARGET_NAME: InkForgeApp
+    dependencies:
+      - target: InkForgeApp
+
   # ---------------------------------------------------------------------------
   # T-027 QuickLook ThumbnailExtension (Dev B — enabled in a small dual-approved
   # shared-infra `contract/T027-quicklook-target` PR once `apple/Extensions/ThumbnailExtension/`
@@ -108,6 +124,8 @@ schemes:
       targets:
         InkForgeApp: all
         InkForgeTests: [test]
+        InkForgeUITests: [test]
     test:
       targets:
         - InkForgeTests
+        - InkForgeUITests
