@@ -33,13 +33,15 @@ public struct FolderSidebarView: View {
                     viewModel.selectedSection = .favorites
                 }
 
-                sidebarRow(
-                    title: "Vault",
-                    systemImage: "lock.shield.fill",
-                    tint: viewModel.activeAccentTheme.override.primaryColor,
-                    isSelected: viewModel.selectedSection == .vault
-                ) {
-                    viewModel.selectedSection = .vault
+                if viewModel.canUseVault {
+                    sidebarRow(
+                        title: "Vault",
+                        systemImage: "lock.shield.fill",
+                        tint: viewModel.activeAccentTheme.override.primaryColor,
+                        isSelected: viewModel.selectedSection == .vault
+                    ) {
+                        viewModel.selectedSection = .vault
+                    }
                 }
 
                 sidebarRow(

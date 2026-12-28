@@ -12,7 +12,7 @@ public struct WorkspaceSettingsSplitView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(WorkspaceSettingsCategory.allCases, selection: selectionBinding) { category in
+            List(viewModel.availableSettingsCategories, selection: selectionBinding) { category in
                 NavigationLink(value: category) {
                     Label(category.title, systemImage: category.systemImage)
                         .font(.body)
@@ -134,93 +134,101 @@ public struct WorkspaceSettingsSplitView: View {
                 .padding(.vertical, 4)
             }
 
-            Section {
-                Toggle(
-                    "Smart Dark Paper",
-                    isOn: $viewModel.appearanceConfig.smart_dark_paper_enabled
-                )
+            if viewModel.canAdjustPaperTone {
+                paperToneSection
+            }
+
+            if viewModel.canChangeAppIcon {
+                Section("App Icon") {
+                    AlternateIconPickerView(viewModel: viewModel)
+                }
+            }
+        }
+    }
+
+    private var paperToneSection: some View {
+        Section {
+            Toggle(
+                "Smart Dark Paper",
+                isOn: $viewModel.appearanceConfig.smart_dark_paper_enabled
+            )
+            .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+            .onChange(of: viewModel.appearanceConfig.smart_dark_paper_enabled) {
+                viewModel.persistAppearanceConfig()
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Paper Warmth")
+                        .font(.body)
+                    Spacer()
+                    Text(paperWarmthDescription)
+                        .font(.caption)
+                        .foregroundStyle(InkTheme.textSecondary)
+                        .monospacedDigit()
+                }
+
+                Slider(
+                    value: $viewModel.appearanceConfig.paper_warmth,
+                    in: 0.0...1.0,
+                    step: 0.05
+                ) {
+                    Text("Paper Warmth")
+                } minimumValueLabel: {
+                    Circle()
+                        .fill(InkTheme.paperPureWhite.color)
+                        .overlay(Circle().strokeBorder(InkTheme.dividerStrong, lineWidth: 0.75))
+                        .frame(width: 18, height: 18)
+                } maximumValueLabel: {
+                    Circle()
+                        .fill(InkTheme.paperWarmCream.color)
+                        .overlay(Circle().strokeBorder(InkTheme.dividerStrong, lineWidth: 0.75))
+                        .frame(width: 18, height: 18)
+                }
                 .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-                .onChange(of: viewModel.appearanceConfig.smart_dark_paper_enabled) {
+                .onChange(of: viewModel.appearanceConfig.paper_warmth) {
                     viewModel.persistAppearanceConfig()
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Paper Warmth")
-                            .font(.body)
-                        Spacer()
-                        Text(paperWarmthDescription)
-                            .font(.caption)
-                            .foregroundStyle(InkTheme.textSecondary)
-                            .monospacedDigit()
-                    }
-
-                    Slider(
-                        value: $viewModel.appearanceConfig.paper_warmth,
-                        in: 0.0...1.0,
-                        step: 0.05
-                    ) {
-                        Text("Paper Warmth")
-                    } minimumValueLabel: {
-                        Circle()
-                            .fill(InkTheme.paperPureWhite.color)
-                            .overlay(Circle().strokeBorder(InkTheme.dividerStrong, lineWidth: 0.75))
-                            .frame(width: 18, height: 18)
-                    } maximumValueLabel: {
-                        Circle()
-                            .fill(InkTheme.paperWarmCream.color)
-                            .overlay(Circle().strokeBorder(InkTheme.dividerStrong, lineWidth: 0.75))
-                            .frame(width: 18, height: 18)
-                    }
-                    .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-                    .onChange(of: viewModel.appearanceConfig.paper_warmth) {
-                        viewModel.persistAppearanceConfig()
-                    }
-
-                    RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
-                        .fill(
-                            InkTheme.paperPreviewColor(
-                                warmth: viewModel.appearanceConfig.paper_warmth,
-                                smartDarkEnabled: viewModel.appearanceConfig.smart_dark_paper_enabled
-                            )
+                RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
+                    .fill(
+                        InkTheme.paperPreviewColor(
+                            warmth: viewModel.appearanceConfig.paper_warmth,
+                            smartDarkEnabled: viewModel.appearanceConfig.smart_dark_paper_enabled
                         )
-                        .overlay(
-                            HStack {
-                                Text("Live Paper Preview")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(
-                                        viewModel.appearanceConfig.smart_dark_paper_enabled
-                                            ? Color.white
-                                            : InkTheme.textPrimary
-                                    )
-                                Spacer()
-                            }
-                            .padding(.horizontal, 12)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
-                                .strokeBorder(InkTheme.dividerSubtle, lineWidth: 0.75)
-                        )
-                        .frame(height: 36)
-                }
-
-                Toggle(
-                    "Export with Original Light Paper",
-                    isOn: $viewModel.appearanceConfig.export_with_original_light_paper
-                )
-                .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-                .onChange(of: viewModel.appearanceConfig.export_with_original_light_paper) {
-                    viewModel.persistAppearanceConfig()
-                }
-            } header: {
-                Text("Eye Care & Paper Tone")
-            } footer: {
-                Text("Smart Dark Paper adapts page and ink tones in perceptual OKLab space while preserving original light paper for PDF and image exports.")
+                    )
+                    .overlay(
+                        HStack {
+                            Text("Live Paper Preview")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(
+                                    viewModel.appearanceConfig.smart_dark_paper_enabled
+                                        ? Color.white
+                                        : InkTheme.textPrimary
+                                )
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
+                            .strokeBorder(InkTheme.dividerSubtle, lineWidth: 0.75)
+                    )
+                    .frame(height: 36)
             }
 
-            Section("App Icon") {
-                AlternateIconPickerView(viewModel: viewModel)
+            Toggle(
+                "Export with Original Light Paper",
+                isOn: $viewModel.appearanceConfig.export_with_original_light_paper
+            )
+            .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+            .onChange(of: viewModel.appearanceConfig.export_with_original_light_paper) {
+                viewModel.persistAppearanceConfig()
             }
+        } header: {
+            Text("Eye Care & Paper Tone")
+        } footer: {
+            Text("Smart Dark Paper adapts page and ink tones in perceptual OKLab space while preserving original light paper for PDF and image exports.")
         }
     }
 
@@ -397,6 +405,7 @@ public struct WorkspaceSettingsSplitView: View {
                 Toggle("Horizontal Page Scrolling", isOn: $viewModel.defaultScrollDirectionHorizontal)
                     .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
+            .disabled(!viewModel.canChooseTemplate)
 
             Section("Export Defaults") {
                 Toggle(
@@ -436,6 +445,7 @@ public struct WorkspaceSettingsSplitView: View {
             } footer: {
                 Text("Documents stay local-first in atomic .lnote packages and synchronize deltas via CloudKit.")
             }
+            .disabled(!viewModel.canSync)
 
             Section("Additional Sync Providers") {
                 Label("WebDAV & Nextcloud", systemImage: "externaldrive.connected.to.line.below")
@@ -465,6 +475,7 @@ public struct WorkspaceSettingsSplitView: View {
             } footer: {
                 Text("Locked notes are encrypted locally and excluded from full-text search indexes unless explicitly enabled.")
             }
+            .disabled(!viewModel.canUseVault)
 
             Section("Network Privacy") {
                 Toggle("Local Wi-Fi Transfer", isOn: $viewModel.localWiFiTransferEnabled)
@@ -473,6 +484,7 @@ public struct WorkspaceSettingsSplitView: View {
                 Toggle("Offline-Only Mode", isOn: $viewModel.offlineOnlyModeEnabled)
                     .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
+            .disabled(!viewModel.canSync)
         }
     }
 
