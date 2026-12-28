@@ -244,6 +244,117 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(page1.session.store.strokes.map(\.brush.brush_kind), [5, 0])
     }
 
+    func testUndoAndRedoTapsReachTheEditedPageAndStopUnderCover() async throws {
+        let tools = EditorTools()
+        let filter = PalmRejectionEngine()
+        let document = StubDocument(pageCount: 1)
+        let pages = EditorPages(
+            document: document, resources: try makeCanvasResources(), contactFilter: filter, tools: tools
+        )
+        defer { pages.close() }
+        let surface = EditorInputSurface(pages: pages, tools: tools, palmRejection: filter)
+        let scrollView = surface.scrollView
+        let page = pages.show(document.pages[0])
+        let ready = await eventually {
+            if case .ready = page.session.loadState { true } else { false }
+        }
+        XCTAssertTrue(ready)
+        XCTAssertTrue(strokeSamples(y: 80).withUnsafeBufferPointer {
+            page.session.inkBegan($0, source: .pencil, erasing: false)
+        })
+        [RawTouchSample]().withUnsafeBufferPointer { page.session.inkEnded($0) }
+        XCTAssertTrue(pages.canUndo)
+        XCTAssertTrue(surface.undoGestures.twoFingerUndoRecognizer.view === scrollView)
+        XCTAssertTrue(surface.undoGestures.threeFingerRedoRecognizer.view === scrollView)
+
+        surface.setInputEnabled(false)
+        XCTAssertFalse(surface.undoGestures.isEnabled)
+        surface.undoGestures.onUndo?()
+        XCTAssertEqual(page.session.store.strokes.count, 1)
+        surface.setInputEnabled(true)
+        surface.undoGestures.onUndo?()
+        XCTAssertTrue(pages.canRedo)
+        XCTAssertTrue(page.session.store.strokes.isEmpty)
+        surface.setInputEnabled(false)
+        surface.undoGestures.onRedo?()
+        XCTAssertTrue(page.session.store.strokes.isEmpty)
+        surface.setInputEnabled(true)
+        surface.undoGestures.onRedo?()
+        XCTAssertEqual(page.session.store.strokes.count, 1)
+        XCTAssertTrue(surface.scrollView === scrollView)
+    }
+
+    func testPencilActionsAndArcUseTheEditorPenCase() throws {
+        let tools = EditorTools()
+        let filter = PalmRejectionEngine()
+        let pages = EditorPages(
+            document: StubDocument(pageCount: 1), resources: try makeCanvasResources(),
+            contactFilter: filter, tools: tools
+        )
+        let surface = EditorInputSurface(pages: pages, tools: tools, palmRejection: filter)
+        let original = tools.penCase.activeSlot.slot_id
+        surface.pencil.preferredTapActionProvider = { .switchEraser }
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchEraser)
+        XCTAssertTrue(tools.penCase.isEraserActive)
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchEraser)
+        XCTAssertEqual(tools.penCase.activeSlot.slot_id, original)
+
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
+        surface.pencil.doubleTapAction = .switchLastTool
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchLastTool)
+        XCTAssertEqual(tools.penCase.activeSlot.slot_id, original)
+        var pickerSlot: String?
+        surface.openColorPicker = { pickerSlot = $0 }
+        surface.pencil.doubleTapAction = .showColorPalette
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .showColorPalette)
+        XCTAssertEqual(pickerSlot, original)
+        surface.pencil.preferredTapActionProvider = { .ignore }
+        XCTAssertNil(surface.pencil.triggerDoubleTap())
+
+        let menu = tools.arcConfiguration(canUndo: false)
+        XCTAssertEqual(menu.slots.map(\.slotId), [original, "slot-ballpoint-blue", "slot-highlighter-yellow"])
+        XCTAssertEqual(menu.slots.filter(\.isSelected).map(\.slotId), [original])
+        XCTAssertEqual(menu.quickThicknesses, tools.penCase.activeSlot.quick_thickness_presets_pt.map { CGFloat($0) })
+        XCTAssertEqual(menu.quickColors, tools.penCase.activeQuickColors.prefix(5).map {
+            UIColor(InkPackedColor.color(from: $0))
+        })
+        XCTAssertFalse(menu.canUndo)
+    }
+
+    func testRulerLocksTheStartingEdgeInPageCoordinatesAtEveryZoom() throws {
+        let geometry = RulerGeometry(center: CGPoint(x: 260, y: 250), lengthPt: 260, thicknessPt: 60)
+        let zooms: [CGFloat] = [0.5, 1, 3]
+        for zoom in zooms {
+            let page = PagePlacement(origin: CGPoint(x: 20, y: 40), zoom: zoom)
+            let start = TouchReading(location: CGPoint(x: 200, y: 225))
+            let snap = try XCTUnwrap(RulerStrokeSnap(geometry: geometry, page: page, start: start))
+            for location in [start.location, CGPoint(x: 314, y: 258), CGPoint(x: 415, y: 297)] {
+                var sample = TouchReading(location: location).sample(on: page)
+                snap.apply(to: &sample)
+                XCTAssertEqual(sample.x, Float((location.x - 20) / zoom), accuracy: 0.001)
+                XCTAssertEqual(sample.y, Float(180 / zoom), accuracy: 0.001)
+            }
+            XCTAssertNil(RulerStrokeSnap(geometry: geometry, page: page, start: TouchReading(location: geometry.center)))
+        }
+    }
+
+    func testEyedropperCommitsThroughPaletteAndCancelLeavesItAlone() throws {
+        let tools = EditorTools()
+        let slot = tools.penCase.activeSlot
+        let image = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }.cgImage)
+        let eyedropper = EditorEyedropper(image: image, slotID: slot.slot_id, oldColor: slot.rgba_packed)
+        let initialLibrary = tools.palettes.library
+        eyedropper.finish(with: nil, tools: tools)
+        XCTAssertEqual(tools.palettes.library, initialLibrary)
+        XCTAssertEqual(tools.penCase.activeSlot, slot)
+
+        let color = InkPackedColor.packBytes(13, 66, 145)
+        eyedropper.finish(with: color, tools: tools)
+        XCTAssertEqual(tools.penCase.activeSlot.rgba_packed, color)
+        XCTAssertEqual(tools.palettes.library.recent_colors_rgba_packed.first, color)
+        XCTAssertTrue(tools.palettes.canUndoColor(for: .fountain, current: color))
+    }
+
     func testEditorScreenToolSwitchPersistsWithRealLibraryAndWindow() async throws {
         let folder = URL.temporaryDirectory.appending(
             path: "EditorScreenTools \(UUID().uuidString)", directoryHint: .isDirectory

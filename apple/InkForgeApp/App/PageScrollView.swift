@@ -4,20 +4,34 @@ import UIKit
 /// The pages of a note below each other. The pencil draws, two fingers scroll and zoom.
 struct PageScrollView: UIViewRepresentable {
     let pages: EditorPages
+    let tools: EditorTools
+    let palmRejection: PalmRejectionEngine
+    let inputReference: EditorInputReference
     let isEnabled: Bool
+    let showsRuler: Bool
+    let openColorPicker: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> PageStackScrollView {
-        let view = PageStackScrollView(pages: pages)
-        view.delegate = context.coordinator
+    func makeUIView(context: Context) -> EditorInputSurface {
+        let view = EditorInputSurface(pages: pages, tools: tools, palmRejection: palmRejection)
+        view.scrollView.delegate = context.coordinator
+        inputReference.surface = view
         return view
     }
 
-    func updateUIView(_ view: PageStackScrollView, context: Context) {
-        view.isUserInteractionEnabled = isEnabled
+    func updateUIView(_ view: EditorInputSurface, context: Context) {
+        view.openColorPicker = openColorPicker
+        view.setInputEnabled(isEnabled)
+        view.setRulerVisible(showsRuler)
+    }
+
+    static func dismantleUIView(_ view: EditorInputSurface, coordinator: Coordinator) {
+        view.openColorPicker = nil
+        view.undoGestures.detach()
+        view.pencil.detach()
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
@@ -44,6 +58,20 @@ final class PageStackScrollView: UIScrollView {
     private let pageFrames: [CGRect]
     private var shown: [String: EditorPage] = [:]
     private var hasFittedZoom = false
+    var onStrokeBegan: ((CGPoint, InkInputSource) -> Void)?
+    weak var ruler: PhysicalRulerView? {
+        didSet {
+            if oldValue !== ruler {
+                for page in shown.values { updateRuler(for: page.touchView) }
+            }
+        }
+    }
+
+    var hasDrawingStroke: Bool { shown.values.contains { $0.touchView.isDrawing } }
+
+    func containsPage(at point: CGPoint) -> Bool {
+        shown.values.contains { $0.touchView.frame.contains(point) }
+    }
 
     init(pages: EditorPages) {
         self.pages = pages
@@ -143,9 +171,25 @@ final class PageStackScrollView: UIScrollView {
         touchView.accessibilityLabel = "Page \(number)"
         touchView.accessibilityIdentifier = "editor.page.\(number)"
         addSubview(touchView)
+        touchView.onStrokeBegan = { [weak self, weak touchView] point, source in
+            guard let self, let touchView else { return }
+            self.onStrokeBegan?(touchView.convert(point, to: self), source)
+        }
+        updateRuler(for: touchView)
 
         shown[notePage.id] = page
         return page
+    }
+
+    private func updateRuler(for touchView: InkTouchView) {
+        guard let ruler else {
+            touchView.rulerGeometryAtStart = nil
+            return
+        }
+        touchView.rulerGeometryAtStart = { [weak ruler, weak touchView] in
+            guard let ruler, let touchView else { return nil }
+            return ruler.geometry(in: touchView)
+        }
     }
 
     private func hidePage(_ id: String) {
