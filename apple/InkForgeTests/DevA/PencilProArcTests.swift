@@ -12,11 +12,14 @@ final class PencilProArcTests: XCTestCase {
         XCTAssertNil(PencilGestureResolver.resolveSqueeze(configured: .arcMenu, systemPreferred: .ignore))
         XCTAssertNil(PencilGestureResolver.resolveDoubleTap(configured: .none, systemPreferred: .switchEraser))
         XCTAssertEqual(PencilGestureResolver.resolveDoubleTap(configured: .showColorPalette, systemPreferred: .switchEraser), .showColorPalette)
-        XCTAssertEqual(PencilGestureResolver.resolveSqueeze(configured: .arcMenu, systemPreferred: .showContextualPalette), .arcMenu)
+        XCTAssertEqual(PencilGestureResolver.resolveSqueeze(configured: .arcMenu, systemPreferred: .switchPrevious), .arcMenu)
+        if #available(iOS 17.5, *) {
+            XCTAssertEqual(PencilGestureResolver.resolveSqueeze(configured: .arcMenu, systemPreferred: .showContextualPalette), .arcMenu)
+        }
 
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
         var systemTap: UIPencilPreferredAction = .switchEraser
-        var systemSqueeze: UIPencilPreferredAction = .showContextualPalette
+        var systemSqueeze: UIPencilPreferredAction = .switchPrevious
         let coordinator = PencilProCoordinator(
             doubleTapAction: .switchLastTool, squeezeAction: .arcMenu,
             preferredTapActionProvider: { systemTap }, preferredSqueezeActionProvider: { systemSqueeze }
@@ -110,7 +113,7 @@ final class PencilProArcTests: XCTestCase {
         let insets = UIEdgeInsets(top: 32, left: 20, bottom: 28, right: 20)
         let safeRect = bounds.inset(by: insets)
 
-        for pt in [CGPoint.zero, CGPoint(x: bounds.width, y: 0), CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height), CGPoint(x: -40, y: .nan)] {
+        for pt in [CGPoint.zero, CGPoint(x: bounds.width, y: 0), CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height), CGPoint(x: CGFloat(-40), y: CGFloat.nan)] {
             let center = ArcMenuLayout.clampedCenter(requested: pt, containerBounds: bounds, safeAreaInsets: insets)
             XCTAssertTrue(safeRect.contains(ArcMenuLayout.wheelFrame(centeredAt: center)))
         }
