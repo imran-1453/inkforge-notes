@@ -206,7 +206,8 @@ public final class MainThreadWatchdog: @unchecked Sendable {
     private func runLoop(generation: UInt64) {
         onThreadStateChanged?(true)
         defer { onThreadStateChanged?(false) }
-        let idleInterval = min(thresholdSec * 0.25, 0.05)
+        // Every ping wakes the main thread. More often than this would only cost battery.
+        let idleInterval = thresholdSec
 
         while true {
             condition.lock()
