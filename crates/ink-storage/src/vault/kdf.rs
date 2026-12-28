@@ -11,9 +11,9 @@ const LANES: u32 = 4;
 
 pub(super) fn profile() -> [u8; 12] {
     let mut bytes = [0; 12];
-    for (dst, cost) in bytes.chunks_exact_mut(4).zip([MEMORY_KIB, PASSES, LANES]) {
-        dst.copy_from_slice(&cost.to_le_bytes());
-    }
+    bytes[..4].copy_from_slice(&MEMORY_KIB.to_le_bytes());
+    bytes[4..8].copy_from_slice(&PASSES.to_le_bytes());
+    bytes[8..].copy_from_slice(&LANES.to_le_bytes());
     bytes
 }
 

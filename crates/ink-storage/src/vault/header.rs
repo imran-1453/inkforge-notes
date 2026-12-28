@@ -1,6 +1,6 @@
 //! V1 integers are little endian. All wrapped keys are nonce || ciphertext || tag.
-use super::{Key, Result, VaultError};
 use super::{aead, kdf};
+use super::{Key, Result, VaultError};
 
 const VAULT: &[u8; 6] = b"INKV\x01\x00";
 const NOTE: &[u8; 8] = b"INKD\x01\x00\x00\x00";

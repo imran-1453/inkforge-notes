@@ -179,7 +179,7 @@ mod tests {
         let data = v.encrypt(&note, "a", CHUNK, b"secret").unwrap();
         let device = v.device_envelope(KEY).unwrap();
         corrupt(data.clone(), |bad| {
-            assert!(v.decrypt(&note, "a", CHUNK, bad).is_err())
+            assert!(v.decrypt(&note, "a", CHUNK, bad).is_err());
         });
         corrupt(note.to_bytes(), |bad| {
             if let Ok(h) = NoteDekHeader::from_bytes(bad) {
@@ -194,11 +194,9 @@ mod tests {
         });
         corrupt(v.header().unwrap().to_bytes(), |bad| {
             if let Ok(h) = VaultKeyHeader::from_bytes(bad) {
-                assert!(
-                    VaultSession::from_header(h)
-                        .unlock(Passphrase(PASS))
-                        .is_err()
-                );
+                assert!(VaultSession::from_header(h)
+                    .unlock(Passphrase(PASS))
+                    .is_err());
             }
         });
     }

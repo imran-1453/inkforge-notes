@@ -1,5 +1,5 @@
-use super::{DeviceEnvelope, Key, NoteDekHeader, Result, VaultError, VaultKeyHeader};
 use super::{aead, kdf};
+use super::{DeviceEnvelope, Key, NoteDekHeader, Result, VaultError, VaultKeyHeader};
 use aead::ContentKind;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ impl RecoveryKey {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Credential<'a> {
     Passphrase(&'a str),
     Recovery(&'a [u8]),
@@ -58,7 +59,7 @@ impl Default for VaultSession {
         Self {
             header: None,
             unlocked: None,
-            timeout: Duration::from_millis(300_000),
+            timeout: Duration::from_secs(300),
         }
     }
 }
