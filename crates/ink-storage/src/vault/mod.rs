@@ -71,6 +71,7 @@ mod tests {
         let (mut v, r) = created();
         let original = v.header().unwrap().to_bytes();
         let device = v.device_envelope(KEY).unwrap();
+        let device = DeviceEnvelope::from_bytes(&device.to_bytes()).unwrap();
         let note = v.wrap_new_note_dek("a").unwrap();
         let data = v.encrypt(&note, "a", CHUNK, b"old").unwrap();
         assert_eq!(v.create(PASS).unwrap_err(), InvalidArgument);
@@ -143,6 +144,8 @@ mod tests {
 
     #[test]
     fn vault_debug_excludes_secrets() {
+        fn assert_wiped<T: zeroize::ZeroizeOnDrop>() {}
+        assert_wiped::<Key>();
         let (mut v, r) = created();
         let device = v.device_envelope(KEY).unwrap();
         for credential in [

@@ -1,5 +1,6 @@
 use super::{Key, Result, VaultError};
-use chacha20poly1305::aead::{AeadInPlace, KeyInit, OsRng, rand_core::RngCore};
+use chacha20poly1305::aead::rand_core::RngCore;
+use chacha20poly1305::aead::{AeadInPlace, KeyInit, OsRng};
 use chacha20poly1305::{ChaCha20Poly1305, Tag};
 use zeroize::Zeroizing;
 
@@ -83,4 +84,17 @@ pub(super) fn decrypt(
     let mut plain = Zeroizing::new(body.to_vec());
     open(key, kind.aad(id).as_bytes(), nonce, &mut plain, tag)?;
     Ok(plain)
+}
+
+#[cfg(test)]
+#[test]
+fn vault_chunk_aad_matches_wire_contract() {
+    let key = random().unwrap();
+    let data = encrypt(&key, "a", ContentKind::Chunk, b"test").unwrap();
+    let (nonce, body) = data[6..].split_first_chunk().unwrap();
+    let (cipher, tag) = body.split_last_chunk().unwrap();
+    let mut plain = cipher.to_vec();
+    assert!(open(&key, b"inkforge:chunk:v1:b", nonce, &mut plain, tag).is_err());
+    open(&key, b"inkforge:chunk:v1:a", nonce, &mut plain, tag).unwrap();
+    assert_eq!(plain, b"test");
 }
