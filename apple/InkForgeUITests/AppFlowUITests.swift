@@ -202,9 +202,13 @@ final class AppFlowUITests: XCTestCase {
             "Undo did not restore the erased stroke"
         )
 
-        // (b) Change pen, width, and color, leave the note, restart with same storage folder.
-        ballpoint.tap()
-        XCTAssertTrue(ballpoint.isSelected)
+        // Exercise repeated changes to both the animated pen case and the contextual strip.
+        for tool in [ballpoint, fountain, highlighter, eraser, ballpoint] {
+            tool.tap()
+            XCTAssertTrue(tool.isSelected)
+        }
+
+        // Change width and color, leave the note, then restart with the same storage folder.
         let widePreset = app.buttons["quickStrip.thickness.2"]
         let redColor = app.buttons["quickStrip.color.2"]
         XCTAssertTrue(widePreset.waitForExistence(timeout: 5))

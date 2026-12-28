@@ -167,12 +167,13 @@ struct EditorScreen: View {
                     Color.clear
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
-                        .position(popupAnchor)
+                        // Anchor to the 1 pt source before position expands to the editor bounds.
                         .popover(item: $activePopup) { popup in
                             popupContent(for: popup)
                                 .tint(accentTheme.override.primaryColor)
                                 .preferredColorScheme(preferredColorScheme)
                         }
+                        .position(popupAnchor)
                 }
                 .overlay {
                     if let error = pages.loadError {

@@ -82,7 +82,7 @@ public struct FloatingToolBarView: View {
         let byID = Dictionary(availableItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let plan = ToolbarOverflowLayout.planSingleRow(itemIDs: resolved.leading.map(\.id) + resolved.trailing.map(\.id), hiddenIDs: resolved.hidden.map(\.id), availableWidth: max(0, maxWidth - 128))
         return HStack(spacing: 4) {
-            ForEach(plan.visibleLeadingIDs, id: \.self) { id in
+            preparedToolItems(plan.visibleLeadingIDs, id: \.self) { id in
                 if let item = byID[id] {
                     ToolbarActionButton(item: item, toolbarModel: toolbarModel, accentTheme: accentTheme, circularHighlight: true, onOpenCustomization: onOpenCustomization)
                 }

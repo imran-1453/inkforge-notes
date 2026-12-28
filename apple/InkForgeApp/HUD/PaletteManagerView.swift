@@ -37,7 +37,7 @@ public struct PaletteManagerView: View {
                         HStack { libraryActions }.fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 0) { libraryActions }
                     }
-                    ForEach(Array(model.library.palettes.enumerated()), id: \.element.id) { index, palette in
+                    preparedToolItems(Array(model.library.palettes.enumerated()), id: \.element.id) { index, palette in
                         row(palette, index: index)
                     }
                 }
