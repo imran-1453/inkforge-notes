@@ -380,11 +380,12 @@ final class AppFlowUITests: XCTestCase {
         _ = createNote(in: app)
         let fountain = app.buttons["penCase.slot.slot-fountain-black"]
         XCTAssertTrue(fountain.waitForExistence(timeout: 10))
-        fountain.tap()
-        let picker = app.buttons["toolPopup.color.picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10))
-        if !picker.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        picker.tap()
+        XCTAssertTrue(fountain.isSelected)
+        let addColor = app.buttons["quickStrip.color.add"]
+        let swatches = app.scrollViews.containing(.button, identifier: "quickStrip.color.0").firstMatch
+        for _ in 0..<3 where !addColor.isHittable && swatches.exists { swatches.swipeLeft() }
+        XCTAssertTrue(addColor.isHittable, "The quick strip did not reveal Add color")
+        addColor.tap()
         let eyedropper = app.buttons["Eyedropper"]
         XCTAssertTrue(eyedropper.waitForExistence(timeout: 10))
         eyedropper.tap()
