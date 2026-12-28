@@ -40,20 +40,20 @@ public struct ToolPaletteLibrary: Codable, Equatable, Sendable {
 
     public static let factory: Self = {
         let classic = NamedColorPalette(
-            palette_id: "builtin-classic-ink", name: "Klasik Mürekkep", is_builtin: true,
+            palette_id: "builtin-classic-ink", name: "Classic Ink", is_builtin: true,
             swatches_rgba_packed: [0xFF1F1612, 0xFFD84E1D, 0xFF2626DC, 0xFF4AA316, 0xFFED3A7C, 0xFF0C58EA]
         )
         // Rust stores these legacy swatches as straight RGBA bytes.
         let pastel = NamedColorPalette(
-            palette_id: "builtin-pastel-highlighter", name: "Pastel Fosforlu", is_builtin: true,
+            palette_id: "builtin-pastel-highlighter", name: "Pastel Highlighter", is_builtin: true,
             swatches_rgba_packed: [0x808AF0FE, 0x80D0F7BB, 0x80FEDBBF, 0x80E8CFFB, 0x80FED6DD, 0x80AAD7FE]
         )
         let tape = NamedColorPalette(
-            palette_id: "builtin-study-tape", name: "Çalışma Bandı", is_builtin: true,
+            palette_id: "builtin-study-tape", name: "Study Tape", is_builtin: true,
             swatches_rgba_packed: [0xFFF6823B, 0xFF81B910, 0xFF0B9EF5, 0xFF9948EC]
         )
         let laser = NamedColorPalette(
-            palette_id: "builtin-laser-glow", name: "Lazer İşaretçi", is_builtin: true,
+            palette_id: "builtin-laser-glow", name: "Laser Pointer", is_builtin: true,
             swatches_rgba_packed: [0xFF4444EF, 0xFFF6823B, 0xFF5EC522]
         )
         var active = Dictionary(uniqueKeysWithValues: [
