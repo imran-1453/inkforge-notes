@@ -96,6 +96,7 @@ struct EraserToolSettingsContent: View {
             Divider().overlay(InkTheme.dividerSubtle)
             ToolRemoveButton(model: model, slot: slot, onSlotRemoved: onSlotRemoved)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolPopup.eraser")
     }
 

@@ -26,7 +26,7 @@ struct EditorScreen: View {
     @State private var eyedropper: EditorEyedropper?
     @State private var showsCaptureFailure = false
     @State private var hostGlobalFrame: CGRect = .zero
-    @State private var toolbarFrames: [String: CGRect] = [:]
+    @State private var toolbarFrames = ToolbarFrameStore()
     @State private var popupAnchor = CGPoint(x: 200, y: 120)
 
     init(
@@ -159,10 +159,7 @@ struct EditorScreen: View {
                     }
                 }
                 .onPreferenceChange(ToolbarBarFramesKey.self) { frames in
-                    toolbarFrames = frames
-                    if activePopup == nil {
-                        popupAnchor = anchorPoint(for: .penCase, in: frames)
-                    }
+                    toolbarFrames.frames = frames
                 }
                 .overlay(alignment: .topLeading) {
                     Color.clear
@@ -325,7 +322,7 @@ struct EditorScreen: View {
 
     private func openPopup(_ popup: ActiveToolPopup, anchor: PopupAnchorKind) {
         guard isInputAvailable else { return }
-        popupAnchor = anchorPoint(for: anchor, in: toolbarFrames)
+        popupAnchor = anchorPoint(for: anchor, in: toolbarFrames.frames)
         activePopup = popup
     }
 
@@ -440,6 +437,11 @@ struct EditorScreen: View {
 
 private enum PopupAnchorKind { case penCase, quickStrip }
 
+@MainActor
+private final class ToolbarFrameStore {
+    var frames: [String: CGRect] = [:]
+}
+
 private enum ActiveToolPopup: Identifiable, Equatable {
     case toolPanel(slotID: String, initial: ToolPanelDestination)
     case addTool
@@ -515,6 +517,7 @@ private struct ToolPanelPopoverView: View {
                 )
             }
             .frame(width: 300, height: min(520, maxHeight))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("colorPicker.container")
 
         case .paletteManager(let fromSettings):
@@ -525,6 +528,7 @@ private struct ToolPanelPopoverView: View {
                 PaletteManagerView(model: tools.palettes, tool: slotKind)
             }
             .frame(width: 320, height: min(480, maxHeight))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("paletteManager.container")
         }
     }
@@ -599,6 +603,7 @@ private struct ThicknessPopoverView: View {
             )
         }
         .padding(16).frame(width: 280).fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thicknessPopover.container")
     }
 }
