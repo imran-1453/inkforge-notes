@@ -139,28 +139,7 @@ final class AppFlowUITests: XCTestCase {
 
     func testVaultHidesItsNoteWhenItIsLocked() throws {
         let app = launchApp()
-        let newNote = app.buttons["Create new note"].firstMatch
-        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
-        showSidebar(in: app, with: app.buttons["Vault"].firstMatch)
-        app.buttons["Vault"].firstMatch.tap()
-        closeSidebar(in: app)
-        XCTAssertTrue(app.buttons["Set Up Vault"].firstMatch.waitForExistence(timeout: 10))
-        app.buttons["Set Up Vault"].firstMatch.tap()
-        for name in ["New passphrase", "Confirm passphrase"] {
-            let field = app.secureTextFields[name]
-            XCTAssertTrue(field.waitForExistence(timeout: 10))
-            field.tap()
-            field.typeText("Sample1234")
-        }
-        app.buttons["Create Vault"].firstMatch.tap()
-        let recorded = app.switches.firstMatch
-        XCTAssertTrue(app.staticTexts["Write down your recovery key"].waitForExistence(timeout: 30))
-        attach(XCUIScreen.main.screenshot(), named: "13-recovery-key")
-        // The switch itself is at the end of the row.
-        recorded.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        app.buttons["Done"].firstMatch.tap()
-
-        XCTAssertTrue(app.buttons["Lock Vault"].firstMatch.waitForExistence(timeout: 10))
+        createVault(in: app)
         let page = createNote(in: app)
         drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
         settle()
@@ -396,6 +375,117 @@ final class AppFlowUITests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(useColor.waitForNonExistence(timeout: 5))
         XCTAssertTrue(fountain.isSelected)
+    }
+
+    // MARK: - Temporary crash diagnostics. Each scenario gets its own process and store.
+
+    private func launchEditor() -> XCUIApplication {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        _ = createNote(in: app)
+        XCTAssertTrue(app.buttons["penCase.slot.slot-fountain-black"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    func testStressSlots() {
+        let app = launchEditor()
+        let slots = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "penCase.slot."))
+            .allElementsBoundByIndex
+        XCTAssertGreaterThanOrEqual(slots.count, 4)
+        // Cache absolute positions to avoid resolving the accessibility tree between taps.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let points = slots.map { slot in
+            let frame = slot.frame
+            return origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        }
+        for _ in 0..<3 {
+            for point in points.dropFirst() { point.tap() }
+            points[0].tap()
+        }
+        XCTAssertTrue(app.buttons["penCase.slot.slot-fountain-black"].isSelected)
+    }
+
+    func testStressQuickStrip() {
+        let app = launchEditor()
+        for i in [2, 1, 0, 2] {
+            let size = app.buttons["quickStrip.thickness.\(i)"]
+            let color = app.buttons["quickStrip.color.\(i)"]
+            size.tap()
+            color.tap()
+            XCTAssertTrue(size.isSelected && color.isSelected)
+        }
+    }
+
+    func testStressCollapse() {
+        let app = launchEditor()
+        for _ in 0..<3 {
+            app.buttons["penCase.collapse"].tap()
+            app.buttons["penCase.collapsedBubble"].tap()
+        }
+        XCTAssertTrue(app.buttons["penCase.collapse"].exists)
+    }
+
+    func testStressDockAndSwitch() {
+        let app = launchEditor()
+        for edge in ["Bottom", "Left", "Top", "Right"] {
+            app.buttons["toolbar.overflowMenu"].tap()
+            app.buttons["Dock to \(edge)"].tap()
+            let axis = edge == "Bottom" || edge == "Top" ? "horizontal" : "vertical"
+            XCTAssertTrue(app.descendants(matching: .any)["penCase.container.\(axis)"].firstMatch.waitForExistence(timeout: 5))
+            attach(XCUIScreen.main.screenshot(), named: "dock-\(edge)")
+            app.buttons["toolbar.styleToggle"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["toolbar.sticky.topBar"].firstMatch.waitForExistence(timeout: 5))
+            app.buttons["toolbar.styleToggle"].tap()
+        }
+    }
+
+    func testStressRotatePopover() {
+        let app = launchEditor()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            app.buttons["penCase.slot.slot-fountain-black"].tap()
+            let picker = app.buttons["toolPopup.color.picker"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCUIDevice.shared.orientation = orientation
+            if picker.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.45)).tap()
+            }
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testStressLockVault() {
+        let app = launchApp()
+        createVault(in: app)
+        _ = createNote(in: app)
+        app.buttons["editor.back"].tap()
+        app.buttons["Lock Vault"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Unlock Vault"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    private func createVault(in app: XCUIApplication) {
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        showSidebar(in: app, with: app.buttons["Vault"].firstMatch)
+        app.buttons["Vault"].firstMatch.tap()
+        closeSidebar(in: app)
+        XCTAssertTrue(app.buttons["Set Up Vault"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Set Up Vault"].firstMatch.tap()
+        for name in ["New passphrase", "Confirm passphrase"] {
+            let field = app.secureTextFields[name]
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Sample1234")
+        }
+        app.buttons["Create Vault"].firstMatch.tap()
+        let recorded = app.switches.firstMatch
+        XCTAssertTrue(app.staticTexts["Write down your recovery key"].waitForExistence(timeout: 30))
+        attach(XCUIScreen.main.screenshot(), named: "13-recovery-key")
+        // The switch itself is at the end of the row.
+        recorded.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        app.buttons["Done"].firstMatch.tap()
+
+        XCTAssertTrue(app.buttons["Lock Vault"].firstMatch.waitForExistence(timeout: 10))
     }
 
     private func toggleRuler(in app: XCUIApplication) {
