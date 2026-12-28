@@ -170,9 +170,15 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(fountain.waitForExistence(timeout: 10))
         XCTAssertTrue(fountain.isSelected)
 
+        // Element screenshots include the floating strip over the page. Keep the controls
+        // outside all three full-page pixel comparisons, including eraser and undo.
+        let strip = app.buttons["toolbar.floating.quickExtensionToggle"]
+        strip.tap()
+
         // (a) Draw with default pen, switch to highlighter, draw again and verify visible change + undo.
         drag(on: page, from: CGVector(dx: 0.2, dy: 0.18), to: CGVector(dx: 0.72, dy: 0.22))
         settle()
+        XCTAssertFalse(app.buttons["quickStrip.thickness.0"].exists)
         let afterFountain = try pixels(of: page)
 
         highlighter.tap()
@@ -188,8 +194,10 @@ final class AppFlowUITests: XCTestCase {
         // (c) Choose eraser, erase the highlighter stroke, then undo.
         eraser.tap()
         XCTAssertTrue(eraser.isSelected)
+        strip.tap()
         XCTAssertTrue(app.buttons["quickStrip.eraserMode.stroke"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["quickStrip.eraserMode.lasso"].exists)
+        strip.tap()
         drag(on: page, from: CGVector(dx: 0.45, dy: 0.28), to: CGVector(dx: 0.45, dy: 0.44))
         try assertPage(
             page, looksLike: afterFountain, within: max(highlightPixels / 8, 120),
@@ -202,6 +210,7 @@ final class AppFlowUITests: XCTestCase {
             "Undo did not restore the erased stroke"
         )
 
+        strip.tap()
         // Exercise repeated changes to both the animated pen case and the contextual strip.
         for tool in [ballpoint, fountain, highlighter, eraser, ballpoint] {
             tool.tap()
