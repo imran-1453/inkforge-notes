@@ -298,7 +298,7 @@ final class PalmRulerTests: XCTestCase {
         ruler.center = CGPoint(x: bounds.midX, y: bounds.midY)
         ruler.angleRadians = angleDeg * .pi / 180
         host.addSubview(ruler)
-        ruler.unitToggleButton.updateConfigurationIfNeeded()
+        ruler.unitToggleButton.updateConfiguration()
         ruler.layoutIfNeeded()
         host.addSubview(RulerStrokeOverlayView(frame: bounds, geometry: ruler.geometry(in: host)))
         host.layoutIfNeeded()
