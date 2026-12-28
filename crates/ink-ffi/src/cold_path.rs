@@ -587,6 +587,14 @@ impl DocumentSession {
         Ok(())
     }
 
+    /// Forgets the page strokes that were written but not saved. The next read comes from the disk,
+    /// which stays untouched.
+    pub fn discard_pending_changes(&self, doc_id: String) -> Result<(), ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        lock_or_err(&doc_lock)?.pending_strokes = HashMap::new();
+        Ok(())
+    }
+
     pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
         let _gate = document_gate(&doc_id);
         let doc_lock = self.get_open_doc_lock(&doc_id)?;
@@ -2560,6 +2568,60 @@ mod tests {
         s.save_document_atomic(id.clone()).unwrap();
         assert_eq!(s.pending_page_count(&id), 0);
         assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn guard_discarded_ink_does_not_come_back() {
+        let dir = TestDir::new("discard");
+        let (s, id, pid, saved) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        s.discard_pending_changes(id.clone()).unwrap();
+
+        let rejected = PageStrokeRecord {
+            stroke_id_lo: 99,
+            ..saved.clone()
+        };
+        s.write_page_strokes(
+            id.clone(),
+            pid.clone(),
+            vec![saved.clone(), rejected.clone()],
+        )
+        .unwrap();
+        let chunks = dir.0.join(format!("{id}.lnote")).join("chunks");
+        let aside = chunks.with_extension("aside");
+        fs::rename(&chunks, &aside).unwrap();
+        fs::write(&chunks, b"not a folder").unwrap();
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        fs::remove_file(&chunks).unwrap();
+        fs::rename(&aside, &chunks).unwrap();
+
+        let generation = |s: &DocumentSession| {
+            let pkg = dir.0.join(format!("{id}.lnote"));
+            assert_eq!(s.pending_page_count(&id), 0);
+            LnotePackager::open_manifest(&pkg)
+                .unwrap()
+                .active_generation
+        };
+        s.discard_pending_changes(id.clone()).unwrap();
+        let before = generation(&s);
+        s.open_document(id.clone()).unwrap();
+        let ids = |strokes: Vec<PageStrokeRecord>| -> Vec<u64> {
+            strokes.iter().map(|r| r.stroke_id_lo).collect()
+        };
+        let read = s.read_page_strokes(id.clone(), pid.clone()).unwrap();
+        assert_eq!(ids(read), vec![saved.stroke_id_lo]);
+        assert_eq!(generation(&s), before);
+
+        s.write_page_strokes(id.clone(), pid.clone(), vec![rejected])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        let read = s.read_page_strokes(id.clone(), pid).unwrap();
+        assert_eq!(ids(read), vec![99]);
+
+        assert!(matches!(
+            s.discard_pending_changes("not-open".into()),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
     }
 
     #[test]
