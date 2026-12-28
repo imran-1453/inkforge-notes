@@ -28,6 +28,14 @@ actor RustNoteLibrary: NoteLibrary {
         self.forPictures = forPictures
         workspace = try mappingErrors { try WorkspaceStore.open(workspaceDir: path) }
         documents = try mappingErrors { try DocumentSession.open(workspaceDir: path) }
+        // Once per app start, not each time a note is read for its picture.
+        guard !forPictures else { return }
+        do {
+            try workspace.purgeExpiredTrash()
+        } catch {
+            Logger(subsystem: "com.inkforge.notes", category: "Trash")
+                .error("Could not clean up expired notes: \(String(describing: error), privacy: .private)")
+        }
     }
 
     // MARK: - Workspace
@@ -72,6 +80,10 @@ actor RustNoteLibrary: NoteLibrary {
     func trashNote(id: String) async throws {
         try mappingErrors { try workspace.softDeleteDocument(docId: id) }
         await refreshPictureEligibility()
+    }
+
+    func deletePermanently(ids: [String]) throws {
+        try mappingErrors { try workspace.deleteTrashedDocuments(docIds: ids) }
     }
 
     func restoreNote(id: String) async throws {

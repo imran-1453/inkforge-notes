@@ -1,6 +1,10 @@
 //! Trash Bin repository: soft-delete, restore, locked-folder guard on soft-delete,
 //! and 30-day automatic expiration purge (`TRASH_RETENTION_MS = 30 * 86_400_000`).
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ink_doc::{path_guard::metadata_without_links, LnotePackager};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +16,9 @@ use crate::folder_repo::count_locked_notes_in_folder_tree;
 pub const TRASH_RETENTION_MS: i64 = 30 * 86_400_000;
 
 /// Summary of permanently purged rows from [`purge_expired_trash`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TrashPurgeReport {
+    pub deleted_ids: Vec<String>,
     pub purged_documents: usize,
     pub purged_folders: usize,
 }
@@ -208,19 +213,83 @@ pub fn purge_expired_trash(
     conn: &mut Connection,
     now_ms: i64,
 ) -> Result<TrashPurgeReport, StorageError> {
-    let cutoff_ms = now_ms.saturating_sub(TRASH_RETENTION_MS);
+    remove(
+        conn,
+        &[],
+        &[],
+        Some(now_ms.saturating_sub(TRASH_RETENTION_MS)),
+    )
+}
+
+/// Only explicitly selected folders are eligible. Parents must be empty after removing children.
+pub fn delete_trashed_items(
+    conn: &mut Connection,
+    documents: &[String],
+    folders: &[String],
+) -> Result<TrashPurgeReport, StorageError> {
+    remove(conn, documents, folders, None)
+}
+
+fn remove(
+    conn: &mut Connection,
+    documents: &[String],
+    folders: &[String],
+    cutoff: Option<i64>,
+) -> Result<TrashPurgeReport, StorageError> {
+    // A WAL commit must reach disk before a package can disappear, even on power loss.
+    let previous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    let result = commit_removals(conn, documents, folders, cutoff);
+    if conn.pragma_update(None, "synchronous", previous).is_err() {
+        eprintln!("Could not restore the database sync setting.");
+    }
+    let report = result?;
+    // After commit we cannot report a rollback to the UI. Keep failed jobs for the next run.
+    if let Err(error) = finish_cleanup(conn) {
+        eprintln!("Trash cleanup deferred: {error}");
+    }
+    Ok(report)
+}
+
+fn commit_removals(
+    conn: &mut Connection,
+    documents: &[String],
+    folders: &[String],
+    cutoff: Option<i64>,
+) -> Result<TrashPurgeReport, StorageError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-    let expired_doc_ids: Vec<String> = {
+    // Private cleanup journal, also created for existing workspaces on the first purge.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_package_deletes (
+        id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT (hex(randomblob(16))))",
+    )?;
+    let candidates = if let Some(ms) = cutoff {
         let mut stmt = tx.prepare(
-            "SELECT id FROM documents
-             WHERE trashed_at_ms IS NOT NULL AND trashed_at_ms < ?1",
+            "SELECT id FROM documents WHERE trashed_at_ms < ?1
+            AND is_locked = 0 AND vault_key_id IS NULL",
         )?;
-        let rows = stmt.query_map(params![cutoff_ms], |row| row.get(0))?;
+        let rows = stmt.query_map([ms], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<String>>>()?
+    } else {
+        documents.to_vec()
     };
-
-    for doc_id in &expired_doc_ids {
+    let mut deleted_ids = Vec::with_capacity(candidates.len());
+    for doc_id in &candidates {
+        let exists = match eligible_package(&tx, doc_id) {
+            Ok(exists) => exists,
+            Err(StorageError::InvalidArgument(_)) if cutoff.is_some() => {
+                eprintln!("Skipped an expired note with an unsafe or mismatched package.");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        deleted_ids.push(doc_id.clone());
+        if exists {
+            tx.execute(
+                "INSERT INTO pending_package_deletes(id) VALUES (?1)",
+                [doc_id],
+            )?;
+        }
         tx.execute(
             "DELETE FROM ocr_fts5 WHERE document_id = ?1",
             params![doc_id],
@@ -235,52 +304,143 @@ pub fn purge_expired_trash(
              )",
             params![doc_id],
         )?;
+        tx.execute("DELETE FROM documents WHERE id = ?1", [doc_id])?;
     }
 
-    let purged_documents = tx.execute(
-        "DELETE FROM documents WHERE trashed_at_ms IS NOT NULL AND trashed_at_ms < ?1",
-        params![cutoff_ms],
-    )?;
-
-    // Delete expired folders deepest-first to satisfy `parent_id ON DELETE RESTRICT`.
-    let expired_folder_ids: Vec<String> = {
+    let mut purged_folders = 0;
+    if cutoff.is_some() || !folders.is_empty() {
         let mut stmt = tx.prepare(
-            "WITH RECURSIVE folder_depth(id, depth) AS (
+            "WITH RECURSIVE tree(id, depth) AS (
                  SELECT id, 0 FROM folders WHERE parent_id IS NULL
                  UNION ALL
-                 SELECT f.id, fd.depth + 1 FROM folders f
-                 INNER JOIN folder_depth fd ON f.parent_id = fd.id
+                 SELECT f.id, t.depth + 1 FROM folders f JOIN tree t ON f.parent_id = t.id
              )
-             SELECT f.id
-             FROM folders f
-             INNER JOIN folder_depth fd ON fd.id = f.id
-             WHERE f.trashed_at_ms IS NOT NULL AND f.trashed_at_ms < ?1
-             ORDER BY fd.depth DESC",
+             SELECT f.id FROM folders f JOIN tree t ON t.id = f.id
+             WHERE f.trashed_at_ms IS NOT NULL AND (?1 IS NULL OR f.trashed_at_ms < ?1)
+             ORDER BY t.depth DESC",
         )?;
-        let rows = stmt.query_map(params![cutoff_ms], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<Vec<String>>>()?
-    };
-
-    let mut purged_folders = 0_usize;
-    for folder_id in &expired_folder_ids {
-        let has_children: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM folders WHERE parent_id = ?1",
-            params![folder_id],
-            |row| row.get(0),
-        )?;
-        if has_children > 0 {
-            continue;
+        let rows = stmt.query_map([cutoff], |r| r.get(0))?;
+        for id in rows.collect::<rusqlite::Result<Vec<String>>>()? {
+            if cutoff.is_some() || folders.contains(&id) {
+                purged_folders += tx.execute(
+                    "DELETE FROM folders WHERE id = ?1
+                     AND NOT EXISTS (SELECT 1 FROM folders WHERE parent_id = ?1)
+                     AND NOT EXISTS (SELECT 1 FROM documents WHERE folder_id = ?1)",
+                    [&id],
+                )?;
+            }
         }
-        let locked_count = count_locked_notes_in_folder_tree(&tx, folder_id)?;
-        if locked_count > 0 {
-            continue;
+        if cutoff.is_none() && purged_folders != folders.len() {
+            return Err(StorageError::InvalidArgument(
+                "Not an empty trashed folder".into(),
+            ));
         }
-        purged_folders += tx.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
     }
-
     tx.commit()?;
     Ok(TrashPurgeReport {
-        purged_documents,
+        purged_documents: deleted_ids.len(),
+        deleted_ids,
         purged_folders,
     })
+}
+
+fn eligible_package(conn: &Connection, id: &str) -> Result<bool, StorageError> {
+    let eligible: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1 AND trashed_at_ms IS NOT NULL
+         AND is_locked = 0 AND vault_key_id IS NULL AND package_rel_path = ?2)",
+        params![id, format!("{id}.lnote")],
+        |r| r.get(0),
+    )?;
+    if !eligible {
+        return Err(StorageError::InvalidArgument(
+            "Not a deletable trashed note".into(),
+        ));
+    }
+    Ok(package(conn, id)?.is_some())
+}
+
+fn unsafe_package() -> StorageError {
+    StorageError::InvalidArgument("Unsafe or mismatched note package".into())
+}
+
+// Neither a caller nor a stored relative path gets to choose a filesystem location.
+fn package(conn: &Connection, id: &str) -> Result<Option<PathBuf>, StorageError> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(unsafe_package());
+    }
+    let Some(root) = conn.path().and_then(|db| Path::new(db).parent()) else {
+        return Ok(None); // In-memory database.
+    };
+    metadata_without_links(root).map_err(|_| unsafe_package())?;
+    let path = root.join(format!("{id}.lnote"));
+    if metadata_without_links(&path)
+        .map_err(|_| unsafe_package())?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let manifest = LnotePackager::open_manifest(&path).map_err(|_| unsafe_package())?;
+    if manifest.document_id != id || manifest.encrypted_vault {
+        return Err(unsafe_package());
+    }
+    Ok(Some(path))
+}
+
+fn finish_cleanup(conn: &mut Connection) -> Result<(), StorageError> {
+    // Keep other writers out between the ownership check and the rename.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let jobs = {
+        let mut stmt = tx.prepare("SELECT id, token FROM pending_package_deletes")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, token) in jobs {
+        match remove_package(&tx, &id, &token) {
+            Ok(()) => {
+                tx.execute("DELETE FROM pending_package_deletes WHERE id = ?1", [&id])?;
+            }
+            Err(error) => eprintln!("Trash package cleanup deferred: {error}"),
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn remove_package(conn: &Connection, id: &str, token: &str) -> Result<(), StorageError> {
+    let root = conn
+        .path()
+        .and_then(|db| Path::new(db).parent())
+        .ok_or_else(unsafe_package)?;
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(unsafe_package());
+    }
+    metadata_without_links(root).map_err(|_| unsafe_package())?;
+    // A crash halfway through recursive removal can leave a package without its manifest.
+    // Only the private name from the committed job may be retried without that proof.
+    let staged = root.join(format!(".trash-{token}"));
+    if metadata_without_links(&staged)
+        .map_err(|_| unsafe_package())?
+        .is_none()
+    {
+        let claimed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1
+             OR package_rel_path = ?2 COLLATE NOCASE)",
+            params![id, format!("{id}.lnote")],
+            |r| r.get(0),
+        )?;
+        if claimed {
+            return Ok(());
+        }
+        let Some(path) = package(conn, id)? else {
+            return Ok(());
+        };
+        fs::rename(path, &staged)?;
+    }
+    // remove_dir_all does not follow symlinks inside the directory.
+    fs::remove_dir_all(staged)?;
+    Ok(())
 }

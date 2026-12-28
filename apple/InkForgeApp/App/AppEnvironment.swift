@@ -88,6 +88,10 @@ final class AppEnvironment {
         return true
     }
 
+    func isNoteOpen(_ id: String) -> Bool {
+        editors.object(forKey: id as NSString) != nil
+    }
+
     func releaseNote(_ id: String) {
         editors.removeObject(forKey: id as NSString)
     }
