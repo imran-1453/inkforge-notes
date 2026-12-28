@@ -113,39 +113,31 @@ public struct CustomPenCaseView: View {
         }
     }
 
+    // Kept in small typed pieces: Swift 6.4 (Xcode 27) gives up on one large expression.
     private func slotButton(slot: PenSlotPayload, visibleIndex: Int, visibleSlots: [PenSlotPayload]) -> some View {
         let selected = slot.slot_id == model.activeSlot.slot_id
-        let targeted = dropTargetSlotID == slot.slot_id
-        let accent = accentTheme.override.primaryColor
-        let lift: CGFloat = selected ? -6 : 0
-        let spec = PenBarrelSpec(
-            slot: slot, isSelected: selected, orientation: orientation,
-            eraserMode: slot.tool_kind == PenSlotKind.eraser.rawValue ? model.activeEraserMode : nil,
-            isDark: colorScheme == .dark
-        )
 
-        return Button {
+        return slotDragTarget(slot: slot, selected: selected)
+            .contextMenu { slotMenu(slot: slot, visibleIndex: visibleIndex, visibleSlots: visibleSlots) }
+            .accessibilityLabel(slotLabel(slot: slot, isSelected: selected))
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityHint(selected ? "Double tap to open tool settings" : "Double tap to select tool")
+            .accessibilityAction(named: "Move Earlier") {
+                if let index = earlierSlotIndex(visibleIndex, in: visibleSlots) { _ = model.moveSlot(id: slot.slot_id, to: index) }
+            }
+            .accessibilityAction(named: "Move Later") {
+                if let index = laterSlotIndex(visibleIndex, in: visibleSlots) { _ = model.moveSlot(id: slot.slot_id, to: index) }
+            }
+            .accessibilityAction(named: "Duplicate") { _ = model.duplicateSlot(id: slot.slot_id) }
+            .accessibilityAction(named: "Remove") { _ = model.removeSlot(id: slot.slot_id) }
+            .accessibilityIdentifier("penCase.slot.\(slot.slot_id)")
+    }
+
+    private func slotDragTarget(slot: PenSlotPayload, selected: Bool) -> some View {
+        Button {
             if selected { onOpenSlotSettings?(slot) } else { model.selectSlot(id: slot.slot_id) }
         } label: {
-            ZStack(alignment: orientation == .horizontal ? .bottom : .trailing) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? accentTheme.override.tintFillColor : Color.clear)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(
-                        targeted || selected ? accent : Color.clear,
-                        style: StrokeStyle(lineWidth: targeted ? 2 : (selected ? 1.8 : 0), dash: targeted ? [4, 3] : [])
-                    ))
-                PenBarrelView(spec: spec).equatable()
-                    .frame(width: orientation == .horizontal ? 32 : 48, height: orientation == .horizontal ? 48 : 32)
-                    .offset(x: orientation == .vertical ? lift : 0, y: orientation == .horizontal ? lift : 0)
-                    .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: selected)
-                if selected {
-                    Capsule().fill(InkTheme.textPrimary)
-                        .frame(width: orientation == .horizontal ? 14 : 3, height: orientation == .horizontal ? 3 : 14)
-                        .padding(orientation == .horizontal ? .bottom : .trailing, 3)
-                }
-            }
-            .frame(width: orientation == .horizontal ? 48 : 56, height: orientation == .horizontal ? 56 : 48)
-            .contentShape(Rectangle())
+            slotFace(slot: slot, selected: selected)
         }
         .buttonStyle(.plain)
         .draggable(slot.slot_id)
@@ -155,34 +147,73 @@ public struct CustomPenCaseView: View {
                   let targetIndex = model.slots.firstIndex(where: { $0.slot_id == slot.slot_id }) else { return false }
             return model.moveSlot(id: dragged, to: targetIndex)
         } isTargeted: { hit in
-            dropTargetSlotID = hit ? slot.slot_id : (dropTargetSlotID == slot.slot_id ? nil : dropTargetSlotID)
+            if hit { dropTargetSlotID = slot.slot_id }
+            else if dropTargetSlotID == slot.slot_id { dropTargetSlotID = nil }
         }
-        .contextMenu {
-            Button { _ = model.duplicateSlot(id: slot.slot_id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }.disabled(!model.canAddSlot)
-            if visibleIndex > 0, let prevIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex - 1].slot_id }) {
-                Button { _ = model.moveSlot(id: slot.slot_id, to: prevIndex) } label: { Label("Move Earlier", systemImage: orientation == .horizontal ? "arrow.left" : "arrow.up") }
+    }
+
+    private func slotFace(slot: PenSlotPayload, selected: Bool) -> some View {
+        let horizontal = orientation == .horizontal
+        let lift: CGFloat = selected ? -6 : 0
+        let barrel = CGSize(width: horizontal ? 32 : 48, height: horizontal ? 48 : 32)
+        let marker = CGSize(width: horizontal ? 14 : 3, height: horizontal ? 3 : 14)
+        let markerEdge: Edge.Set = horizontal ? .bottom : .trailing
+        let alignment: Alignment = horizontal ? .bottom : .trailing
+        let spec = PenBarrelSpec(
+            slot: slot, isSelected: selected, orientation: orientation,
+            eraserMode: slot.tool_kind == PenSlotKind.eraser.rawValue ? model.activeEraserMode : nil,
+            isDark: colorScheme == .dark
+        )
+
+        return ZStack(alignment: alignment) {
+            slotBackground(selected: selected, targeted: dropTargetSlotID == slot.slot_id)
+            PenBarrelView(spec: spec).equatable()
+                .frame(width: barrel.width, height: barrel.height)
+                .offset(x: horizontal ? 0 : lift, y: horizontal ? lift : 0)
+                .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: selected)
+            if selected {
+                Capsule().fill(InkTheme.textPrimary)
+                    .frame(width: marker.width, height: marker.height)
+                    .padding(markerEdge, 3)
             }
-            if visibleIndex < visibleSlots.count - 1, let nextIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex + 1].slot_id }) {
-                Button { _ = model.moveSlot(id: slot.slot_id, to: nextIndex) } label: { Label("Move Later", systemImage: orientation == .horizontal ? "arrow.right" : "arrow.down") }
-            }
-            Button(role: .destructive) { _ = model.removeSlot(id: slot.slot_id) } label: { Label("Remove", systemImage: "trash") }
         }
-        .accessibilityLabel(slotLabel(slot: slot, isSelected: selected))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityHint(selected ? "Double tap to open tool settings" : "Double tap to select tool")
-        .accessibilityAction(named: "Move Earlier") {
-            if visibleIndex > 0, let prevIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex - 1].slot_id }) {
-                _ = model.moveSlot(id: slot.slot_id, to: prevIndex)
-            }
+        .frame(width: horizontal ? 48 : 56, height: horizontal ? 56 : 48)
+        .contentShape(Rectangle())
+    }
+
+    private func slotBackground(selected: Bool, targeted: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let fill: Color = selected ? accentTheme.override.tintFillColor : .clear
+        let border: Color = targeted || selected ? accentTheme.override.primaryColor : .clear
+        let lineWidth: CGFloat = targeted ? 2 : (selected ? 1.8 : 0)
+        let dash: [CGFloat] = targeted ? [4, 3] : []
+        return shape.fill(fill)
+            .overlay(shape.strokeBorder(border, style: StrokeStyle(lineWidth: lineWidth, dash: dash)))
+    }
+
+    @ViewBuilder
+    private func slotMenu(slot: PenSlotPayload, visibleIndex: Int, visibleSlots: [PenSlotPayload]) -> some View {
+        let horizontal = orientation == .horizontal
+        Button { _ = model.duplicateSlot(id: slot.slot_id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }.disabled(!model.canAddSlot)
+        if let index = earlierSlotIndex(visibleIndex, in: visibleSlots) {
+            Button { _ = model.moveSlot(id: slot.slot_id, to: index) } label: { Label("Move Earlier", systemImage: horizontal ? "arrow.left" : "arrow.up") }
         }
-        .accessibilityAction(named: "Move Later") {
-            if visibleIndex < visibleSlots.count - 1, let nextIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex + 1].slot_id }) {
-                _ = model.moveSlot(id: slot.slot_id, to: nextIndex)
-            }
+        if let index = laterSlotIndex(visibleIndex, in: visibleSlots) {
+            Button { _ = model.moveSlot(id: slot.slot_id, to: index) } label: { Label("Move Later", systemImage: horizontal ? "arrow.right" : "arrow.down") }
         }
-        .accessibilityAction(named: "Duplicate") { _ = model.duplicateSlot(id: slot.slot_id) }
-        .accessibilityAction(named: "Remove") { _ = model.removeSlot(id: slot.slot_id) }
-        .accessibilityIdentifier("penCase.slot.\(slot.slot_id)")
+        Button(role: .destructive) { _ = model.removeSlot(id: slot.slot_id) } label: { Label("Remove", systemImage: "trash") }
+    }
+
+    private func earlierSlotIndex(_ visibleIndex: Int, in visibleSlots: [PenSlotPayload]) -> Int? {
+        guard visibleIndex > 0 else { return nil }
+        let neighborID = visibleSlots[visibleIndex - 1].slot_id
+        return model.slots.firstIndex { $0.slot_id == neighborID }
+    }
+
+    private func laterSlotIndex(_ visibleIndex: Int, in visibleSlots: [PenSlotPayload]) -> Int? {
+        guard visibleIndex < visibleSlots.count - 1 else { return nil }
+        let neighborID = visibleSlots[visibleIndex + 1].slot_id
+        return model.slots.firstIndex { $0.slot_id == neighborID }
     }
 
     private var collapseButton: some View {
