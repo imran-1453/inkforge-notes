@@ -126,15 +126,17 @@ struct EditorScreen: View {
             }
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
                 .background { keyboardShortcuts }
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { hostGlobalFrame = proxy.frame(in: .global) }
-                            .onChange(of: proxy.frame(in: .global)) { _, frame in hostGlobalFrame = frame }
+                .environment(\.toolbarFrameReporter) { [toolbarFrames] id, frame in
+                    if frame.isEmpty {
+                        toolbarFrames.frames.removeValue(forKey: id)
+                    } else {
+                        toolbarFrames.frames[id] = frame
                     }
                 }
-                .onPreferenceChange(ToolbarBarFramesKey.self) { frames in
-                    toolbarFrames.frames = frames
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { frame in
+                    if hostGlobalFrame != frame { hostGlobalFrame = frame }
                 }
                 .overlay(alignment: .topLeading) {
                     Color.clear
