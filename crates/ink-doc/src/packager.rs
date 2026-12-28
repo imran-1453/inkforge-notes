@@ -53,10 +53,19 @@ pub(crate) fn require_plain_base(base: &BaseNoteMeta) -> Result<(), DocError> {
     Ok(())
 }
 
+pub(crate) fn reject_vault_header(root: &Path) -> Result<(), DocError> {
+    if path_guard::metadata_without_links(&root.join(HEADER))?.is_some() {
+        return Err(DocError::CryptoAuthFailed);
+    }
+    Ok(())
+}
+
 pub(crate) fn require_plain(root: &Path) -> Result<(), DocError> {
     match LnotePackager::open_manifest(root) {
         Ok(m) if m.encrypted_vault => Err(DocError::CryptoAuthFailed),
         Ok(_) | Err(DocError::MissingManifest) => Ok(()),
+        // Recovery can use the page generations even when the manifest is unreadable.
+        Err(DocError::MalformedManifest(_)) => reject_vault_header(root),
         Err(e) => Err(e),
     }
 }

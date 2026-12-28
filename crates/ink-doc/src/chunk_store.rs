@@ -99,21 +99,29 @@ pub fn put_chunk_checked(
         });
     }
 
-    crate::packager::require_plain(package_dir)?;
+    path_guard::check_package_dir(package_dir, "chunks")?;
+    crate::packager::reject_vault_header(package_dir)?;
     let target = chunk_path(package_dir, expected_hash)?;
-    if target.exists() && read_chunk(package_dir, expected_hash).is_ok() {
+    if path_guard::metadata_without_links(&target)?.is_some()
+        && read_chunk_file(package_dir, expected_hash).is_ok()
+    {
         return Ok(());
     }
 
     let compressed = compress_zstd(raw_payload)?;
     atomic_io::write_atomic(&target, &compressed)?;
-    read_chunk(package_dir, expected_hash).map(drop)
+    read_chunk_file(package_dir, expected_hash).map(drop)
 }
 
 /// Reads and decompresses `chunks/<hash>.zst`, enforcing the size caps and verifying
 /// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
 pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
-    crate::packager::require_plain(package_dir)?;
+    path_guard::check_package_dir(package_dir, "chunks")?;
+    crate::packager::reject_vault_header(package_dir)?;
+    read_chunk_file(package_dir, hash)
+}
+
+fn read_chunk_file(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
     let path = chunk_path(package_dir, hash)?;
     let damaged = || DocError::ChunkChecksumMismatch {
         hash: hash.to_owned(),
@@ -142,9 +150,10 @@ pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
 /// (preserving existing mtime and adding 0 bytes of disk growth).
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
-    crate::packager::require_plain(package_dir)?;
+    path_guard::check_package_dir(package_dir, "pdfs")?;
+    crate::packager::reject_vault_header(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
-    if target.exists() {
+    if path_guard::metadata_without_links(&target)?.is_some() {
         return Ok(hash);
     }
 
