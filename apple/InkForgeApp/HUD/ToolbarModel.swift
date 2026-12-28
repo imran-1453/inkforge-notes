@@ -167,7 +167,7 @@ public enum ToolbarDockingGeometry: Sendable {
 @Observable
 @MainActor
 public final class ToolbarModel {
-    public static let pinnedBackItemID = "back"
+    public nonisolated static let pinnedBackItemID = "back"
     public static let sidebarWidthRange: ClosedRange<Float> = 240.0...440.0
     private static let validSidebarEdges = Set(["leading", "trailing"])
     private static let validSidebarPresentations = Set(["sidebar", "sheet"])
