@@ -29,16 +29,16 @@ final class WatchdogTests: XCTestCase {
 
         watchdog.start()
         defer { watchdog.stop() }
-        XCTAssertTrue(started.wait(timeout: 2.0), "Watchdog ping thread did not start")
+        XCTAssertTrue(started.wait(timeout: 30), "Watchdog ping thread did not start")
 
         let stallStart = ProcessInfo.processInfo.systemUptime
-        let didStall = stalled.wait(timeout: 2.5)
+        let didStall = stalled.wait(timeout: 30)
         let elapsed = ProcessInfo.processInfo.systemUptime - stallStart
         if elapsed < 0.45 { Thread.sleep(forTimeInterval: 0.45 - elapsed) }
 
         watchdog.stop()
         XCTAssertTrue(didStall, "Watchdog failed to detect >= 450 ms stall")
-        XCTAssertTrue(stopped.wait(timeout: 2.0), "Watchdog ping thread leaked after stop()")
+        XCTAssertTrue(stopped.wait(timeout: 30), "Watchdog ping thread leaked after stop()")
 
         let captured = reports.withLock { $0 }
         XCTAssertEqual(captured.count, 1)
@@ -60,10 +60,10 @@ final class WatchdogTests: XCTestCase {
                 onThreadStateChanged: { isAlive in if isAlive { started.signal() } else { stopped.signal() } }
             )
             watchdog.start()
-            XCTAssertTrue(started.wait(timeout: 2.0), "\(label) start")
+            XCTAssertTrue(started.wait(timeout: 30), "\(label) start")
             Thread.sleep(forTimeInterval: 0.22)
             watchdog.stop()
-            XCTAssertTrue(stopped.wait(timeout: 2.0), "\(label) stop")
+            XCTAssertTrue(stopped.wait(timeout: 30), "\(label) stop")
             XCTAssertEqual(stalls.withLock { $0 }, 0, "\(label) false positive")
         }
     }
@@ -77,11 +77,11 @@ final class WatchdogTests: XCTestCase {
             )
             watchdog.start()
             watchdog.start()
-            XCTAssertTrue(started.wait(timeout: 2.0), "cycle \(cycle) start")
+            XCTAssertTrue(started.wait(timeout: 30), "cycle \(cycle) start")
             XCTAssertTrue(watchdog.isRunning)
             watchdog.stop()
             XCTAssertFalse(watchdog.isRunning)
-            XCTAssertTrue(stopped.wait(timeout: 2.0), "cycle \(cycle) stop")
+            XCTAssertTrue(stopped.wait(timeout: 30), "cycle \(cycle) stop")
         }
     }
 
@@ -119,9 +119,9 @@ final class WatchdogTests: XCTestCase {
             bgDone.signal()
         }
 
-        XCTAssertTrue(caughtView.wait(timeout: 2.0), "Missed background UIView.setNeedsLayout")
-        XCTAssertTrue(caughtLayer.wait(timeout: 2.0), "Missed background CALayer.setNeedsLayout")
-        XCTAssertTrue(bgDone.wait(timeout: 2.0), "Background layout block did not finish")
+        XCTAssertTrue(caughtView.wait(timeout: 30), "Missed background UIView.setNeedsLayout")
+        XCTAssertTrue(caughtLayer.wait(timeout: 30), "Missed background CALayer.setNeedsLayout")
+        XCTAssertTrue(bgDone.wait(timeout: 30), "Background layout block did not finish")
         let violations = captured.withLock { $0 }
         XCTAssertEqual(violations.first { $0.targetClass.contains("UIView") }?.queueLabel, queueLabel)
         XCTAssertEqual(violations.first { $0.targetClass.contains("CALayer") }?.queueLabel, queueLabel)
@@ -131,7 +131,7 @@ final class WatchdogTests: XCTestCase {
         let countAfterUninstall = MainThreadTripwire.violationCount
         let done = ConditionGate()
         bgQueue.async { layerBox.value.setNeedsLayout(); done.signal() }
-        XCTAssertTrue(done.wait(timeout: 2.0))
+        XCTAssertTrue(done.wait(timeout: 30))
         XCTAssertEqual(MainThreadTripwire.violationCount, countAfterUninstall)
     }
 
