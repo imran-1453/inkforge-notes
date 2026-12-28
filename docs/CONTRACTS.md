@@ -706,7 +706,19 @@ fn unlock_vault(&self, credential: VaultCredential) -> Result<(), InkCoreError>;
 fn lock_vault(&self) -> Result<(), InkCoreError>;
 fn change_vault_passphrase(&self, credential: VaultCredential, new_passphrase_utf8: Vec<u8>) -> Result<(), InkCoreError>;
 fn vault_status(&self) -> Result<VaultStatus, InkCoreError>;
+
+// Nesnesiz, saf işlevler:
+enum TemplateShape {
+    FillRect { x: f32, y: f32, w: f32, h: f32, rgba: u32 },
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width_pt: f32, rgba: u32 },
+    Dot { cx: f32, cy: f32, radius_pt: f32, rgba: u32 },
+    StrokeRect { x: f32, y: f32, w: f32, h: f32, width_pt: f32, rgba: u32 },
+}
+fn template_presets() -> Vec<String>;
+fn template_shapes(template_spec_json: String) -> Result<Vec<TemplateShape>, InkCoreError>;
 ```
+
+`template_presets` hazır şablonları görüntüleme sırasıyla `template_spec_json` biçiminde verir. `template_shapes`, T-028a motorunun çizim listesini sayfa puntosunda (sol üst köşe, Y aşağı) ve çizim sırasıyla döndürür. İlk öğe her zaman bütün sayfayı kaplayan zemindir. Canlı önizleme, editördeki kâğıt ve PDF dışa aktarımı (T-032) yalnız bu listeyi çizer; Swift kendi çizgi hesabını yapmaz. Liste en çok 131 072 öğedir. Geçersiz şablon `InvalidArgument` verir. Çağrılar dosyaya dokunmaz ve kasa durumundan bağımsızdır.
 
 **Şablon.** `template_spec_json`, T-028a `PaperTemplateSpec` nesnesinin UTF-8 JSON karşılığıdır. Tüm alanlar zorunludur.
 
