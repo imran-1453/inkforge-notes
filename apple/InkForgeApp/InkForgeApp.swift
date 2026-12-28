@@ -1,31 +1,69 @@
-import InkColdBridge
-import InkCoreFFI
 import SwiftUI
 
 @main
 struct InkForgeApp: App {
+    @State private var environment = AppEnvironment()
+
     var body: some Scene {
         WindowGroup {
-            BootstrapDiagnosticsView()
+            LaunchView(environment: environment)
         }
     }
 }
 
-private struct BootstrapDiagnosticsView: View {
-    private let hotAbiVersion = ink_core_abi_version()
-    private let coldAbiVersion = coldPathAbiVersion()
-    private let containerFormatVersion = coldPathFormatVersion()
+private struct LaunchView: View {
+    let environment: AppEnvironment
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text("InkForge Notes")
-                .font(.largeTitle.bold())
-            Text("Hot C-ABI v\(hotAbiVersion) • Cold UniFFI v\(coldAbiVersion)")
-                .font(.footnote.monospaced())
-            Text(".lnote Container Format v\(containerFormatVersion)")
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
+        Group {
+            switch environment.phase {
+            case .starting:
+                ProgressView("Starting…")
+            case .ready(let services):
+                WindowRootView(environment: environment, services: services)
+            case .failed(let message):
+                ContentUnavailableView {
+                    Label("InkForge Notes Could Not Start", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button {
+                        Task { await environment.start() }
+                    } label: {
+                        Text("Try Again").inkMinimumTapTarget()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
         }
-        .padding()
+        .task { await environment.start() }
+    }
+}
+
+private struct WindowRootView: View {
+    let environment: AppEnvironment
+    let services: AppServices
+
+    @State private var router: AppDocumentRouter?
+
+    var body: some View {
+        Group {
+            if let router {
+                if let note = router.openedNote {
+                    EditorScreen(note: note, services: services) { router.close() }
+                        .tint(router.workspace.activeAccentTheme.override.primaryColor)
+                        .preferredColorScheme(router.workspace.preferredColorScheme)
+                } else {
+                    WorkspaceRootView(viewModel: router.workspace)
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            if router == nil {
+                router = AppDocumentRouter(environment: environment, services: services)
+            }
+        }
     }
 }

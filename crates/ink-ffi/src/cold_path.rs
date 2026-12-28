@@ -800,6 +800,19 @@ impl DocumentSession {
         self.step_template_history(&doc_id, &actor_id, true)
     }
 
+    /// Forgets the page strokes and paper templates that were changed but not saved. The next read
+    /// comes from the disk, which stays untouched. The template undo steps go too: they lead to and
+    /// from values that no longer exist.
+    pub fn discard_pending_changes(&self, doc_id: String) -> Result<(), ColdCoreError> {
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let mut state = lock_or_err(&doc_lock)?;
+        state.pending_strokes = HashMap::new();
+        state.pending_templates = HashMap::new();
+        state.pending_default = None;
+        state.template_history = HashMap::new();
+        Ok(())
+    }
+
     pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
         let _gate = document_gate(&doc_id);
         let doc_lock = self.get_open_doc_lock(&doc_id)?;
@@ -2610,6 +2623,41 @@ mod tests {
     }
 
     #[test]
+    fn template_discard_returns_to_the_saved_paper() {
+        use TemplateApplyScope::{AllPages, CurrentPage};
+        let dir = TestDir::new("paper_discard");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "two");
+        s.open_document(id.clone()).unwrap();
+        change(&s, &id, &pid, CurrentPage, "grid").unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        let saved = styles(&s, &id);
+        assert_eq!(saved[0], "grid");
+
+        for scope in [CurrentPage, AllPages] {
+            change(&s, &id, &pid, scope, "ruled").unwrap();
+            assert_ne!(styles(&s, &id), saved);
+            s.discard_pending_changes(id.clone()).unwrap();
+            assert_eq!(styles(&s, &id), saved);
+            // Neither undo nor a later save may bring the discarded paper back.
+            let undo = s.undo_scoped(id.clone(), "writer".into()).unwrap();
+            assert!(!undo.can_undo && !undo.can_redo);
+            s.save_document_atomic(id.clone()).unwrap();
+            assert_eq!(styles(&s, &id), saved);
+        }
+        let reopened = DocumentSession::open(dir.path_str()).unwrap();
+        reopened.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&reopened, &id), saved);
+
+        // A new edit after a discard still works and can be undone.
+        let again = change(&s, &id, &pid, CurrentPage, "ruled").unwrap();
+        assert_eq!(again.undo_depth, 1);
+        s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert_eq!(styles(&s, &id), saved);
+    }
+
+    #[test]
     fn template_retry_before_manifest_swap_keeps_history_and_override() {
         let dir = TestDir::new("paper_before_swap");
         let (s, id, pid, _) = pending_note(&dir);
@@ -3226,6 +3274,60 @@ mod tests {
         s.save_document_atomic(id.clone()).unwrap();
         assert_eq!(s.pending_page_count(&id), 0);
         assert_eq!(s.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn guard_discarded_ink_does_not_come_back() {
+        let dir = TestDir::new("discard");
+        let (s, id, pid, saved) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        s.discard_pending_changes(id.clone()).unwrap();
+
+        let rejected = PageStrokeRecord {
+            stroke_id_lo: 99,
+            ..saved.clone()
+        };
+        s.write_page_strokes(
+            id.clone(),
+            pid.clone(),
+            vec![saved.clone(), rejected.clone()],
+        )
+        .unwrap();
+        let chunks = dir.0.join(format!("{id}.lnote")).join("chunks");
+        let aside = chunks.with_extension("aside");
+        fs::rename(&chunks, &aside).unwrap();
+        fs::write(&chunks, b"not a folder").unwrap();
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        fs::remove_file(&chunks).unwrap();
+        fs::rename(&aside, &chunks).unwrap();
+
+        let generation = |s: &DocumentSession| {
+            let pkg = dir.0.join(format!("{id}.lnote"));
+            assert_eq!(s.pending_page_count(&id), 0);
+            LnotePackager::open_manifest(&pkg)
+                .unwrap()
+                .active_generation
+        };
+        s.discard_pending_changes(id.clone()).unwrap();
+        let before = generation(&s);
+        s.open_document(id.clone()).unwrap();
+        let ids = |strokes: Vec<PageStrokeRecord>| -> Vec<u64> {
+            strokes.iter().map(|r| r.stroke_id_lo).collect()
+        };
+        let read = s.read_page_strokes(id.clone(), pid.clone()).unwrap();
+        assert_eq!(ids(read), vec![saved.stroke_id_lo]);
+        assert_eq!(generation(&s), before);
+
+        s.write_page_strokes(id.clone(), pid.clone(), vec![rejected])
+            .unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        let read = s.read_page_strokes(id.clone(), pid).unwrap();
+        assert_eq!(ids(read), vec![99]);
+
+        assert!(matches!(
+            s.discard_pending_changes("not-open".into()),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
     }
 
     #[test]

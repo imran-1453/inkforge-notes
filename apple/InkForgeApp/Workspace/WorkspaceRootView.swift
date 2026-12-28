@@ -23,6 +23,8 @@ public struct WorkspaceRootView: View {
         }
         .tint(viewModel.activeAccentTheme.override.primaryColor)
         .preferredColorScheme(viewModel.preferredColorScheme)
+        // Also runs when the user comes back to a workspace that was taken off screen.
+        .onAppear { viewModel.reload() }
         .sheet(isPresented: $viewModel.isSettingsPresented) {
             WorkspaceSettingsSplitView(viewModel: viewModel)
         }
@@ -35,7 +37,8 @@ public struct WorkspaceRootView: View {
         .alert(
             "Workspace Notice",
             isPresented: Binding(
-                get: { viewModel.alertMessage != nil },
+                // The quick create sheet shows its own alert.
+                get: { viewModel.alertMessage != nil && !viewModel.isQuickCreatePresented },
                 set: { isPresented in
                     if !isPresented {
                         viewModel.alertMessage = nil
@@ -152,10 +155,12 @@ public struct WorkspaceRootView: View {
                 Label("Favorites", systemImage: "star")
             }
 
-            Button {
-                viewModel.selectedSection = .vault
-            } label: {
-                Label("Vault", systemImage: "lock.shield")
+            if viewModel.canUseVault {
+                Button {
+                    viewModel.selectedSection = .vault
+                } label: {
+                    Label("Vault", systemImage: "lock.shield")
+                }
             }
 
             Button {
