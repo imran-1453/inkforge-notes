@@ -240,6 +240,40 @@ jobs:
             -resultBundlePath build/InkForgeTests.xcresult \
             CODE_SIGNING_ALLOWED=NO
 
+      # The tests above only compile simulator code. This compiles the code of a real iPad and keeps
+      # the app, unsigned: whoever installs it signs it with their own Apple account.
+      # Not on pull requests, because macOS minutes are expensive. Start it by hand on a branch.
+      - name: Build the app for a real iPad (unsigned)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project apple/InkForgeApp.xcodeproj \
+            -scheme InkForgeApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DeviceData \
+            CODE_SIGNING_ALLOWED=NO
+          mkdir -p build/device/Payload
+          cp -R build/DeviceData/Build/Products/Release-iphoneos/InkForgeApp.app build/device/Payload/
+          (cd build/device && zip -qry InkForgeApp-unsigned.ipa Payload)
+          lipo -info build/device/Payload/InkForgeApp.app/InkForgeApp
+          APP_KB=$(du -sk build/device/Payload/InkForgeApp.app | cut -f1)
+          echo "App on the device: ${APP_KB} KB"
+          if [ "$APP_KB" -gt 46080 ]; then
+            echo "::error::The app exceeded the 45 MB limit!"
+            exit 1
+          fi
+
+      - name: Upload the unsigned iPad app
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkForgeApp-unsigned-ipa
+          path: build/device/InkForgeApp-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
       # Neither developer has a Mac at hand: these pictures are how they see the iPad app.
       - name: Open the app & take a screenshot
         run: |
