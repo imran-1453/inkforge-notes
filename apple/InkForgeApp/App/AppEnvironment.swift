@@ -148,7 +148,7 @@ final class AppEnvironment {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let pictureDirectory = URL.cachesDirectory.appending(path: "Note Pictures", directoryHint: .isDirectory)
             .appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
-        let pictureRenderer = NotePictureRenderer(device: context.device, renderer: renderer, budget: resources.budget)
+        let pictureRenderer = NotePictureRenderer(context: context, renderer: renderer, budget: resources.budget)
         let pictures = NotePictures(
             directory: pictureDirectory, budget: resources.budget,
             render: { try await pictureRenderer.render($0) }, picturesRemoved: picturesRemoved

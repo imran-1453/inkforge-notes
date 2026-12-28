@@ -15,7 +15,7 @@ final class NotePicturesTests: XCTestCase {
         )
         let tips = try BrushTipAtlas(device: device)
         let renderer = try StrokeRenderer(context: context, tips: tips)
-        let draw = NotePictureRenderer(device: device, renderer: renderer, budget: SystemBitmapBudget())
+        let draw = NotePictureRenderer(context: context, renderer: renderer, budget: SystemBitmapBudget())
         var paper = PaperTemplate.blank
         paper.style = .ruled
         paper.backgroundRgba = 0xF0D090FF
