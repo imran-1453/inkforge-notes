@@ -134,7 +134,7 @@ public struct CustomPenCaseView: View {
                         .padding(orientation == .horizontal ? .bottom : .trailing, 3)
                 }
             }
-            .frame(minWidth: orientation == .horizontal ? InkTheme.HIG.minimumTapTarget : 56, minHeight: orientation == .horizontal ? 56 : InkTheme.HIG.minimumTapTarget)
+            .frame(width: orientation == .horizontal ? 48 : 56, height: orientation == .horizontal ? 56 : 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

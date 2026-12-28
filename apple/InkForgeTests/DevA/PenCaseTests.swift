@@ -183,7 +183,7 @@ final class PenCaseTests: XCTestCase {
         for k in [PenSlotKind.pencil, .technical, .calligraphy, .watercolor, .dashed, .laser, .maskingTape, .ruler, .fountain, .ballpoint, .highlighter] { _ = fullModel.addSlot(kind: k) }
         try capture(CustomPenCaseView(model: fullModel, orientation: .horizontal, isCollapsed: .constant(false)).padding(20), size: CGSize(width: 720, height: 140), style: .light, name: "pencase-16-slots-light")
 
-        try capture(AddToolSheet(model: horizModel, onDismiss: {}).environment(\.dynamicTypeSize, .accessibility2).padding(16), size: CGSize(width: 420, height: 760), style: .light, name: "pencase-add-sheet-accessibility-xl")
+        try capture(AddToolSheet(model: horizModel, onDismiss: {}).environment(\.dynamicTypeSize, .accessibility2).padding(16), size: CGSize(width: 420, height: 1120), style: .light, name: "pencase-add-sheet-accessibility-xl")
 
         let hlModel = PenCaseModel(); hlModel.selectSlot(id: "slot-highlighter-yellow")
         try capture(
