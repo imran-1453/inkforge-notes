@@ -169,6 +169,14 @@ final class PencilProArcTests: XCTestCase {
         XCTAssertTrue(menu.isPresented)
         menu.toggle(at: CGPoint(x: 400, y: 300), in: host, configuration: config, animated: false)
         XCTAssertFalse(menu.isPresented); XCTAssertNil(menu.superview); XCTAssertTrue(host.subviews.isEmpty)
+
+        // The iPad is turned while the menu is open near the right edge.
+        menu.present(at: CGPoint(x: 790, y: 300), in: host, configuration: config, animated: false)
+        host.frame = CGRect(x: 0, y: 0, width: 600, height: 820)
+        host.layoutIfNeeded()
+        menu.layoutIfNeeded()
+        XCTAssertTrue(host.bounds.inset(by: insets).contains(menu.wheelFrame))
+        menu.dismiss(animated: false)
     }
 
     func testArcMenuAndHoverVisualSnapshots() throws {

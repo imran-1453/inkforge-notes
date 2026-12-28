@@ -202,6 +202,18 @@ public final class ArcMenuView: UIView {
         }
     }
 
+    /// Turning the iPad or resizing the window must not leave the open menu off the screen.
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        guard isPresented, let container = superview else { return }
+        let center = ArcMenuLayout.clampedCenter(
+            requested: presentedCenter, containerBounds: bounds, safeAreaInsets: container.safeAreaInsets
+        )
+        guard center != presentedCenter else { return }
+        presentedCenter = center
+        wheelView.center = center
+    }
+
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isPresented, !isHidden, isUserInteractionEnabled else { return nil }
         return super.hitTest(point, with: event)
