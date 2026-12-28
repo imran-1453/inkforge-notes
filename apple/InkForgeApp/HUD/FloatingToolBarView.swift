@@ -1,15 +1,5 @@
 import SwiftUI
 
-private enum CapsuleSizeTag {}
-private enum ClusterSizeTag {}
-private struct FloatingSizeKey<Tag>: PreferenceKey {
-    static var defaultValue: CGSize { .zero }
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let next = nextValue()
-        if next.width > 0 || next.height > 0 { value = next }
-    }
-}
-
 /// Floating toolbar mode: a Liquid Glass function capsule plus a draggable pen case
 /// that snaps to any of the 4 edges within 72pt and stays inside the safe area.
 public struct FloatingToolBarView: View {
@@ -20,6 +10,8 @@ public struct FloatingToolBarView: View {
     public var safeAreaInsets: EdgeInsets
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
+    public var allowedToolKinds: Set<PenSlotKind>
+    public var allowedEraserModes: [EraserMode]
     public var onOpenCustomization: (() -> Void)?
 
     @Environment(\.layoutDirection) private var layoutDirection
@@ -30,7 +22,7 @@ public struct FloatingToolBarView: View {
     @State private var dragTranslation: CGSize = .zero
     @State private var isDragging = false
 
-    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], containerSize: CGSize, safeAreaInsets: EdgeInsets, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), onOpenCustomization: (() -> Void)? = nil) {
+    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], containerSize: CGSize, safeAreaInsets: EdgeInsets, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenCustomization: (() -> Void)? = nil) {
         self.toolbarModel = toolbarModel
         self.penCaseModel = penCaseModel
         self.availableItems = availableItems
@@ -38,6 +30,8 @@ public struct FloatingToolBarView: View {
         self.safeAreaInsets = safeAreaInsets
         self.accentTheme = accentTheme
         self.callbacks = callbacks
+        self.allowedToolKinds = allowedToolKinds
+        self.allowedEraserModes = allowedEraserModes
         self.onOpenCustomization = onOpenCustomization
     }
 
@@ -62,12 +56,18 @@ public struct FloatingToolBarView: View {
         ZStack(alignment: .topLeading) {
             if let snapPreview { edgeLandingIndicator(for: snapPreview, in: rect).allowsHitTesting(false).transition(.opacity) }
             functionCapsule(maxWidth: max(120, rect.width - 24))
-                .background(sizeMeasurer(key: FloatingSizeKey<CapsuleSizeTag>.self))
-                .onPreferenceChange(FloatingSizeKey<CapsuleSizeTag>.self) { if $0.width > 0 { capsuleSize = $0 } }
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    if newSize.width > 0 && capsuleSize != newSize { capsuleSize = newSize }
+                }
                 .offset(x: physicalOffsetX(rect.midX - capsuleSize.width * 0.5, childWidth: capsuleSize.width), y: rect.minY + ToolbarDockingGeometry.edgeInset)
             penCaseCluster(in: rect, topClearance: topClearance, baseCenter: baseCenter)
-                .background(sizeMeasurer(key: FloatingSizeKey<ClusterSizeTag>.self))
-                .onPreferenceChange(FloatingSizeKey<ClusterSizeTag>.self) { if $0.width > 0 { clusterSize = $0 } }
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    if newSize.width > 0 && clusterSize != newSize { clusterSize = newSize }
+                }
                 .offset(x: physicalOffsetX(liveCenter.x - effectiveCluster.width * 0.5, childWidth: effectiveCluster.width), y: liveCenter.y - effectiveCluster.height * 0.5)
         }
         .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
@@ -82,7 +82,7 @@ public struct FloatingToolBarView: View {
         let byID = Dictionary(availableItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let plan = ToolbarOverflowLayout.planSingleRow(itemIDs: resolved.leading.map(\.id) + resolved.trailing.map(\.id), hiddenIDs: resolved.hidden.map(\.id), availableWidth: max(0, maxWidth - 128))
         return HStack(spacing: 4) {
-            ForEach(plan.visibleLeadingIDs, id: \.self) { id in
+            preparedToolItems(plan.visibleLeadingIDs, id: \.self) { id in
                 if let item = byID[id] {
                     ToolbarActionButton(item: item, toolbarModel: toolbarModel, accentTheme: accentTheme, circularHighlight: true, onOpenCustomization: onOpenCustomization)
                 }
@@ -93,7 +93,9 @@ public struct FloatingToolBarView: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background { Capsule().fill(Color.clear).contentShape(Capsule()).onTapGesture {} }
-        .inkGlassCapsuleSurface().reportToolbarFrame("floating.functionBar").accessibilityIdentifier("toolbar.floating.functionBar")
+        .inkGlassCapsuleSurface().reportToolbarFrame("floating.functionBar")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("toolbar.floating.functionBar")
     }
 
     private func penCaseCluster(in rect: CGRect, topClearance: CGFloat, baseCenter: CGPoint) -> some View {
@@ -104,7 +106,7 @@ public struct FloatingToolBarView: View {
         let drag = penCaseDragGesture(baseCenter: baseCenter, in: rect, topClearance: topClearance)
 
         let penCaseCore = MaxSizeLayout(maxWidth: orientation == .horizontal ? max(140, usableW - 100) : nil, maxHeight: orientation == .vertical ? max(140, usableH - 100) : nil) {
-            CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
+            CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, allowedKinds: allowedToolKinds, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
         }
         .background {
             if !toolbarModel.isPenCaseCollapsed { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
@@ -112,7 +114,7 @@ public struct FloatingToolBarView: View {
         .reportToolbarFrame("floating.penCase")
 
         let quickStrip = MaxSizeLayout(maxWidth: orientation == .vertical ? min(320, max(140, usableW - 82)) : usableW) {
-            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
+            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, allowedEraserModes: allowedEraserModes, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
         }
         .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
         .reportToolbarFrame("floating.quickStrip")
@@ -224,7 +226,8 @@ public struct FloatingToolBarView: View {
         if toolbarModel.isPenCaseCollapsed { return CGSize(width: 54, height: 54) }
         let usableW = max(120, rect.width - 24)
         let usableH = max(120, rect.height - topClearance - 24)
-        let span = CGFloat(124 + penCaseModel.slots.count * 50)
+        let visibleSlots = penCaseModel.slots.filter { PenSlotKind(rawValue: $0.tool_kind).map(allowedToolKinds.contains) ?? false }.count
+        let span = CGFloat(124 + visibleSlots * 50)
         if toolbarModel.dockEdge.orientation == .horizontal {
             return CGSize(width: min(span + 100, usableW), height: toolbarModel.isQuickExtensionExpanded ? 132 : 68)
         }
@@ -234,9 +237,5 @@ public struct FloatingToolBarView: View {
 
     private func physicalOffsetX(_ physicalMinX: CGFloat, childWidth: CGFloat) -> CGFloat {
         isRTL ? physicalMinX - (containerSize.width - childWidth) : physicalMinX
-    }
-
-    private func sizeMeasurer<K: PreferenceKey>(key: K.Type) -> some View where K.Value == CGSize {
-        GeometryReader { proxy in Color.clear.allowsHitTesting(false).preference(key: K.self, value: proxy.size) }
     }
 }

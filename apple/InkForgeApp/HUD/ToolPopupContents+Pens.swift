@@ -50,6 +50,7 @@ struct PenToolSettingsContent: View {
             Divider().overlay(InkTheme.dividerSubtle)
             ToolRemoveButton(model: model, slot: slot, onSlotRemoved: onSlotRemoved)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolPopup.pen.\(kind.rawValue)")
     }
 
@@ -101,7 +102,7 @@ struct PenToolSettingsContent: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.subheadline.weight(.medium)).foregroundStyle(InkTheme.textPrimary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 6)], spacing: 6) {
-                ForEach(options) { option in
+                preparedToolItems(options, id: \.id) { option in
                     let selected = slot.line_pattern == option.rawValue
                     Button { _ = model.setLinePattern(option.rawValue, forSlot: slot.slot_id) } label: {
                         Text(option.title).font(.caption.weight(selected ? .bold : .medium))
@@ -133,7 +134,7 @@ struct PenToolSettingsContent: View {
                 }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: InkTheme.HIG.minimumTapTarget), spacing: 2)], spacing: 4) {
-                ForEach(Array(swatches.prefix(12).enumerated()), id: \.offset) { idx, packed in
+                preparedToolItems(Array(swatches.prefix(12).enumerated()), id: \.offset) { idx, packed in
                     let selected = packed == slot.rgba_packed
                     Button { _ = model.setColor(rgbaPacked: packed, forSlot: slot.slot_id) } label: {
                         ZStack {

@@ -173,6 +173,166 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "14-vault-locked")
     }
 
+    func testEditorToolsDrawEraseAndPersistAcrossRestart() throws {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        settle()
+
+        // Tools not yet wired to the canvas are hidden in the pen case.
+        XCTAssertFalse(app.buttons["penCase.slot.slot-lasso"].exists)
+
+        let fountain = app.buttons["penCase.slot.slot-fountain-black"]
+        let highlighter = app.buttons["penCase.slot.slot-highlighter-yellow"]
+        let ballpoint = app.buttons["penCase.slot.slot-ballpoint-blue"]
+        let eraser = app.buttons["penCase.slot.slot-eraser"]
+        let undo = app.buttons["editor.undo"]
+        XCTAssertTrue(fountain.waitForExistence(timeout: 10))
+        XCTAssertTrue(fountain.isSelected)
+
+        // Element screenshots include the floating strip over the page. Keep the controls
+        // outside all three full-page pixel comparisons, including eraser and undo.
+        let strip = app.buttons["toolbar.floating.quickExtensionToggle"]
+        strip.tap()
+
+        // (a) Draw with default pen, switch to highlighter, draw again and verify visible change + undo.
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.18), to: CGVector(dx: 0.72, dy: 0.22))
+        settle()
+        XCTAssertFalse(app.buttons["quickStrip.thickness.0"].exists)
+        let afterFountain = try pixels(of: page)
+
+        highlighter.tap()
+        XCTAssertTrue(highlighter.isSelected)
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.34), to: CGVector(dx: 0.72, dy: 0.38))
+        settle()
+        let afterHighlighter = try pixels(of: page)
+        XCTAssertTrue(undo.isEnabled, "Undo must become available after drawing")
+        let highlightPixels = try XCTUnwrap(afterHighlighter.differingPixels(from: afterFountain, by: 30))
+        XCTAssertGreaterThan(highlightPixels, 400, "Second pen stroke must change the page")
+        attach(XCUIScreen.main.screenshot(), named: "15-tool-highlighter")
+
+        // (c) Choose eraser, erase the highlighter stroke, then undo.
+        eraser.tap()
+        XCTAssertTrue(eraser.isSelected)
+        strip.tap()
+        XCTAssertTrue(app.buttons["quickStrip.eraserMode.stroke"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["quickStrip.eraserMode.lasso"].exists)
+        strip.tap()
+        drag(on: page, from: CGVector(dx: 0.45, dy: 0.28), to: CGVector(dx: 0.45, dy: 0.44))
+        try assertPage(
+            page, looksLike: afterFountain, within: max(highlightPixels / 8, 120),
+            "Eraser did not remove the highlighter stroke"
+        )
+        attach(XCUIScreen.main.screenshot(), named: "16-tool-erased")
+        undo.tap()
+        try assertPage(
+            page, looksLike: afterHighlighter, within: max(highlightPixels / 8, 120),
+            "Undo did not restore the erased stroke"
+        )
+
+        strip.tap()
+        // Exercise repeated changes to both the animated pen case and the contextual strip.
+        for tool in [ballpoint, fountain, highlighter, eraser, ballpoint] {
+            tool.tap()
+            XCTAssertTrue(tool.isSelected)
+        }
+
+        // Change width and color, leave the note, then restart with the same storage folder.
+        let widePreset = app.buttons["quickStrip.thickness.2"]
+        let redColor = app.buttons["quickStrip.color.2"]
+        XCTAssertTrue(widePreset.waitForExistence(timeout: 5))
+        XCTAssertTrue(redColor.waitForExistence(timeout: 5))
+        widePreset.tap()
+        redColor.tap()
+        XCTAssertTrue(widePreset.isSelected)
+        XCTAssertTrue(redColor.isSelected)
+
+        app.buttons["editor.back"].tap()
+        XCTAssertTrue(newNote.waitForExistence(timeout: 20))
+        app.terminate()
+        app.launch()
+
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 30))
+        note.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        XCTAssertTrue(ballpoint.waitForExistence(timeout: 10))
+        XCTAssertTrue(ballpoint.isSelected, "Selected pen did not survive restart")
+        XCTAssertTrue(widePreset.isSelected, "Selected thickness did not survive restart")
+        XCTAssertTrue(redColor.isSelected, "Selected color did not survive restart")
+    }
+
+    func testToolSettingsPopoverAndColorPickerInDarkAndLandscape() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+
+        // Switch to dark mode so the first pair of popover screenshots is captured in dark mode.
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        if !dark.waitForExistence(timeout: 5) {
+            app.staticTexts["Appearance & Icons"].firstMatch.tap()
+            XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        }
+        dark.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(dark.waitForNonExistence(timeout: 10))
+        if !newNote.isHittable { closeSidebar(in: app) }
+
+        _ = createNote(in: app)
+        settle()
+
+        let ballpoint = app.buttons["penCase.slot.slot-ballpoint-blue"]
+        XCTAssertTrue(ballpoint.waitForExistence(timeout: 10))
+        ballpoint.tap()
+        XCTAssertTrue(ballpoint.isSelected)
+
+        // Tap active tool again -> ToolSettingsPopoverView (dark mode).
+        ballpoint.tap()
+        let customColorButton = app.buttons["toolPopup.color.picker"]
+        XCTAssertTrue(customColorButton.waitForExistence(timeout: 10), "Tool settings popover did not open")
+        attach(XCUIScreen.main.screenshot(), named: "17-tool-settings-dark")
+
+        // Color request -> ColorPickerSheet (dark mode, no eyedropper in step 1).
+        if !customColorButton.isHittable { app.otherElements["toolPopover.shell"].scrollViews.firstMatch.swipeUp() }
+        customColorButton.tap()
+        let addToPalette = app.buttons["Add to Palette"]
+        XCTAssertTrue(addToPalette.waitForExistence(timeout: 10), "Color picker did not open")
+        XCTAssertFalse(app.buttons["Eyedropper"].exists, "Eyedropper must not be offered in step 1")
+        attach(XCUIScreen.main.screenshot(), named: "18-color-picker-dark")
+        app.buttons["colorPicker.done"].tap()
+        XCTAssertTrue(addToPalette.waitForNonExistence(timeout: 5))
+
+        // Rotate to landscape and open settings + color picker again.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 1)
+
+        ballpoint.tap()
+        XCTAssertTrue(customColorButton.waitForExistence(timeout: 10), "Settings popover did not open in landscape")
+        attach(XCUIScreen.main.screenshot(), named: "19-tool-settings-landscape")
+
+        if !customColorButton.isHittable { app.otherElements["toolPopover.shell"].scrollViews.firstMatch.swipeUp() }
+        customColorButton.tap()
+        XCTAssertTrue(addToPalette.waitForExistence(timeout: 10), "Color picker did not open in landscape")
+        app.buttons["Custom"].firstMatch.tap()
+        attach(XCUIScreen.main.screenshot(), named: "20-color-picker-landscape")
+        app.buttons["colorPicker.done"].tap()
+        XCTAssertTrue(addToPalette.waitForNonExistence(timeout: 5))
+
+        // Add-tool sheet hides unsupported tools.
+        app.buttons["penCase.add"].tap()
+        XCTAssertTrue(app.buttons["addToolSheet.item.pencil"].waitForExistence(timeout: 10))
+        for hidden in ["laser", "maskingTape", "lasso", "ruler"] {
+            XCTAssertFalse(app.buttons["addToolSheet.item.\(hidden)"].exists, "\(hidden) must be hidden")
+        }
+        app.buttons["addToolSheet.close"].tap()
+    }
+
     // MARK: - Helpers
 
     private func choose(_ value: String, for title: String, in app: XCUIApplication) {

@@ -96,6 +96,7 @@ struct EraserToolSettingsContent: View {
             Divider().overlay(InkTheme.dividerSubtle)
             ToolRemoveButton(model: model, slot: slot, onSlotRemoved: onSlotRemoved)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolPopup.eraser")
     }
 
@@ -103,7 +104,7 @@ struct EraserToolSettingsContent: View {
         let active = model.activeEraserMode
         let accent = accentTheme.override.primaryColor
         return HStack(spacing: 8) {
-            ForEach(Self.supportedModes) { mode in
+            preparedToolItems(Self.supportedModes, id: \.id) { mode in
                 let selected = mode == active
                 Button { _ = model.setEraserMode(mode) } label: {
                     VStack(spacing: 4) {

@@ -43,10 +43,18 @@ public final class AppearanceSettings {
     }
 }
 
-/// The `appearance_eye_care` row of `ui_preferences` in `meta.sqlite`.
+/// Raw JSON access to the shared `ui_preferences` store, always off the main thread.
+protocol PreferencesStore: Sendable {
+    func preferenceJSON(forKey key: String) async throws -> String?
+    func setPreference<T: Encodable & Sendable>(
+        _ value: T, schemaVersion: UInt16, forKey key: String
+    ) async throws
+}
+
+/// The `ui_preferences` table in `meta.sqlite`, shared by appearance and editor tools.
 ///
 /// SQLite blocks, so the actor has a queue of its own instead of a thread of the shared pool.
-actor AppearanceStorage {
+actor AppearanceStorage: PreferencesStore {
     private let queue = DispatchSerialQueue(label: "com.inkforge.notes.appearance", qos: .userInitiated)
     private let store: UiPreferencesStore
 
@@ -58,6 +66,17 @@ actor AppearanceStorage {
     init(folder: URL) throws {
         let database = folder.appending(path: "meta.sqlite", directoryHint: .notDirectory)
         store = try UiPreferencesStore.open(dbPath: database.path(percentEncoded: false))
+    }
+
+    func preferenceJSON(forKey key: String) throws -> String? {
+        try store.getUiPreferenceJson(key: key)
+    }
+
+    func setPreference<T: Encodable & Sendable>(
+        _ value: T, schemaVersion: UInt16, forKey key: String
+    ) throws {
+        let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        try store.setUiPreferenceJson(key: key, schemaVersion: schemaVersion, payloadJson: json)
     }
 
     /// Settings that cannot be read must not keep the notes closed, so they become the defaults.

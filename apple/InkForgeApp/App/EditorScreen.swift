@@ -7,6 +7,8 @@ struct EditorScreen: View {
     private let title: String
     private let telemetry: TelemetryHUDModel
     private let vault: VaultController
+    private let appearance: AppearanceSettings
+    private let tools: EditorTools
     private let isInVault: Bool
     private let onClose: () -> Void
 
@@ -17,6 +19,10 @@ struct EditorScreen: View {
     @State private var isAskingToDiscard = false
     @State private var isChoosingPaper = false
     @State private var isUnlocking = false
+    @State private var activePopup: ActiveToolPopup?
+    @State private var hostGlobalFrame: CGRect = .zero
+    @State private var toolbarFrames = ToolbarFrameStore()
+    @State private var popupAnchor = CGPoint(x: 200, y: 120)
 
     init(
         note: AppDocumentRouter.OpenedNote,
@@ -26,12 +32,15 @@ struct EditorScreen: View {
         title = note.title
         telemetry = services.telemetry
         vault = services.vault
+        appearance = services.appearance
+        tools = services.tools
         isInVault = note.isInVault
         self.onClose = onClose
         _pages = StateObject(wrappedValue: {
             let pages = EditorPages(
                 document: note.document, resources: services.resources,
-                contactFilter: services.contactFilter, telemetry: services.telemetry
+                contactFilter: services.contactFilter, tools: services.tools,
+                telemetry: services.telemetry
             )
             services.openEditors.add(pages)
             return pages
@@ -40,10 +49,107 @@ struct EditorScreen: View {
 
     private var isLockedAway: Bool { isInVault && vault.status != .unlocked }
 
+    private var accentTheme: InkAccentTheme {
+        InkAccentTheme(rawValue: appearance.config.accent_theme_id) ?? InkTheme.defaultAccent
+    }
+
+    private var preferredColorScheme: ColorScheme? {
+        switch appearance.config.color_scheme {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
+
+    private var popupMaxHeight: CGFloat {
+        let available = hostGlobalFrame.height > 0 ? hostGlobalFrame.height - 96 : 560
+        return min(560, max(280, available))
+    }
+
+    private var toolbarItems: [ToolbarItemSpec] {
+        var items: [ToolbarItemSpec] = [
+            ToolbarItemSpec(
+                id: "undo", title: "Undo", systemImage: "arrow.uturn.backward",
+                isEnabled: !isLeaving && pages.canUndo, accessibilityIdentifier: "editor.undo"
+            ) {
+                pages.undo()
+            },
+            ToolbarItemSpec(
+                id: "redo", title: "Redo", systemImage: "arrow.uturn.forward",
+                isEnabled: !isLeaving && pages.canRedo, accessibilityIdentifier: "editor.redo"
+            ) {
+                pages.redo()
+            },
+        ]
+        if pages.canChangePaper {
+            items.append(ToolbarItemSpec(
+                id: "paper", title: "Change Paper", systemImage: "doc.text",
+                isEnabled: !isLeaving, accessibilityIdentifier: "editor.paper"
+            ) {
+                activePopup = nil
+                isChoosingPaper = true
+            })
+        }
+        return items
+    }
+
     var body: some View {
         NavigationStack {
-            PageScrollView(pages: pages, isEnabled: !isLeaving && !isLockedAway)
+            EditorToolbarHostView(
+                toolbarModel: tools.toolbar,
+                penCaseModel: tools.penCase,
+                availableItems: toolbarItems,
+                accentTheme: accentTheme,
+                showsToolbar: !isLockedAway,
+                allowedToolKinds: EditorTools.supportedToolKinds,
+                allowedEraserModes: EditorTools.supportedEraserModes,
+                onOpenSlotSettings: { slot in
+                    openPopup(.toolPanel(slotID: slot.slot_id, initial: .settings), anchor: .penCase)
+                },
+                onRequestAddTool: {
+                    openPopup(.addTool, anchor: .penCase)
+                },
+                onRequestThicknessPopover: { index, _ in
+                    openPopup(
+                        .thickness(slotID: tools.penCase.activeSlot.slot_id, presetIndex: index),
+                        anchor: .quickStrip
+                    )
+                },
+                onRequestAddColor: {
+                    openPopup(
+                        .toolPanel(slotID: tools.penCase.activeSlot.slot_id, initial: .colorPicker(fromSettings: false)),
+                        anchor: .quickStrip
+                    )
+                }
+            ) {
+                PageScrollView(pages: pages, isEnabled: !isLeaving && !isLockedAway)
+            }
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
+                .background { keyboardShortcuts }
+                .environment(\.toolbarFrameReporter) { [toolbarFrames] id, frame in
+                    if frame.isEmpty {
+                        toolbarFrames.frames.removeValue(forKey: id)
+                    } else {
+                        toolbarFrames.frames[id] = frame
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { frame in
+                    if hostGlobalFrame != frame { hostGlobalFrame = frame }
+                }
+                .overlay(alignment: .topLeading) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        // Anchor to the 1 pt source before position expands to the editor bounds.
+                        .popover(item: $activePopup) { popup in
+                            popupContent(for: popup)
+                                .tint(accentTheme.override.primaryColor)
+                                .preferredColorScheme(preferredColorScheme)
+                        }
+                        .position(popupAnchor)
+                }
                 .overlay {
                     if let error = pages.loadError {
                         loadFailure(error)
@@ -79,36 +185,6 @@ struct EditorScreen: View {
                                 .foregroundStyle(InkTheme.statusWarning)
                         }
                     }
-                    if pages.canChangePaper {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                isChoosingPaper = true
-                            } label: {
-                                Label("Change Paper", systemImage: "doc.text").inkMinimumTapTarget()
-                            }
-                            .disabled(isLeaving)
-                            .accessibilityIdentifier("editor.paper")
-                        }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button {
-                            pages.undo()
-                        } label: {
-                            Label("Undo", systemImage: "arrow.uturn.backward").inkMinimumTapTarget()
-                        }
-                        .disabled(isLeaving || !pages.canUndo)
-                        .keyboardShortcut("z", modifiers: .command)
-                        .accessibilityIdentifier("editor.undo")
-
-                        Button {
-                            pages.redo()
-                        } label: {
-                            Label("Redo", systemImage: "arrow.uturn.forward").inkMinimumTapTarget()
-                        }
-                        .disabled(isLeaving || !pages.canRedo)
-                        .keyboardShortcut("z", modifiers: [.command, .shift])
-                        .accessibilityIdentifier("editor.redo")
-                    }
                 }
                 .alert("The Latest Changes Are Not Saved", isPresented: $isAskingToDiscard) {
                     Button("Keep Editing", role: .cancel) { isLeaving = false }
@@ -133,6 +209,9 @@ struct EditorScreen: View {
         }
         .onChange(of: isLockedAway) { _, isLocked in
             if isLocked { closeLockedNote() }
+        }
+        .onChange(of: tools.toolbar.payload.reading_focus_mode) { _, isReading in
+            if isReading { activePopup = nil }
         }
         .task {
             // Rust locks the vault by itself after some time and cannot tell the screen.
@@ -190,9 +269,79 @@ struct EditorScreen: View {
     /// The note goes away with the key, unless its newest ink could not be saved in time. That ink
     /// waits behind the cover until the vault is open again.
     private func closeLockedNote() {
+        activePopup = nil
         isChoosingPaper = false
         Task {
+            await tools.flush()
             if await pages.flush(), isLockedAway { close() }
+        }
+    }
+
+    private var keyboardShortcuts: some View {
+        HStack(spacing: 0) {
+            Button("") { pages.undo() }
+                .disabled(isLeaving || isLockedAway || !pages.canUndo)
+                .keyboardShortcut("z", modifiers: .command)
+            Button("") { pages.redo() }
+                .disabled(isLeaving || isLockedAway || !pages.canRedo)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func openPopup(_ popup: ActiveToolPopup, anchor: PopupAnchorKind) {
+        guard !isLockedAway else { return }
+        popupAnchor = anchorPoint(for: anchor, in: toolbarFrames.frames)
+        activePopup = popup
+    }
+
+    private func anchorPoint(for kind: PopupAnchorKind, in frames: [String: CGRect]) -> CGPoint {
+        let keys = kind == .penCase
+            ? ["floating.penCase", "sticky.topBar", "floating.quickStrip", "sticky.quickStrip"]
+            : ["floating.quickStrip", "sticky.quickStrip", "floating.penCase", "sticky.topBar"]
+        let width = max(hostGlobalFrame.width, 1)
+        let height = max(hostGlobalFrame.height, 1)
+        guard let global = keys.compactMap({ frames[$0] }).first, hostGlobalFrame.width > 0 else {
+            return CGPoint(x: width / 2, y: min(72, height / 2))
+        }
+        let localX = min(max(global.midX - hostGlobalFrame.minX, 24), max(24, width - 24))
+        let localY = min(max(global.midY - hostGlobalFrame.minY, 24), max(24, height - 24))
+        return CGPoint(x: localX, y: localY)
+    }
+
+    @ViewBuilder
+    private func popupContent(for popup: ActiveToolPopup) -> some View {
+        switch popup {
+        case .toolPanel(let slotID, let initial):
+            ToolPanelPopoverView(
+                tools: tools,
+                slotID: slotID,
+                initial: initial,
+                accentTheme: accentTheme,
+                maxHeight: popupMaxHeight,
+                onDismiss: { activePopup = nil }
+            )
+
+        case .addTool:
+            AddToolSheet(
+                model: tools.penCase,
+                accentTheme: accentTheme,
+                allowedKinds: EditorTools.supportedToolKinds,
+                onDismiss: { activePopup = nil }
+            )
+            .frame(width: 280, height: min(520, popupMaxHeight))
+
+        case .thickness(let slotID, let presetIndex):
+            ThicknessPopoverView(
+                model: tools.penCase,
+                slotID: slotID,
+                presetIndex: presetIndex,
+                accentTheme: accentTheme,
+                onDismiss: { activePopup = nil }
+            )
         }
     }
 
@@ -215,8 +364,10 @@ struct EditorScreen: View {
     }
 
     private func leave() {
+        activePopup = nil
         isLeaving = true
         Task {
+            await tools.flush()
             if await pages.flush() {
                 close()
             } else {
@@ -226,6 +377,7 @@ struct EditorScreen: View {
     }
 
     private func close() {
+        activePopup = nil
         pages.close()
         onClose()
     }
@@ -233,9 +385,180 @@ struct EditorScreen: View {
     private func saveBeforeSuspension() {
         let time = ExtraRunningTime(name: "Save open pages")
         Task {
+            await tools.flush()
             await pages.flush()
             time.end()
         }
+    }
+}
+
+private enum PopupAnchorKind { case penCase, quickStrip }
+
+@MainActor
+private final class ToolbarFrameStore {
+    var frames: [String: CGRect] = [:]
+}
+
+private enum ActiveToolPopup: Identifiable, Equatable {
+    case toolPanel(slotID: String, initial: ToolPanelDestination)
+    case addTool
+    case thickness(slotID: String, presetIndex: Int)
+
+    enum ToolPanelDestination: Equatable {
+        case settings
+        case colorPicker(fromSettings: Bool)
+        case paletteManager(fromSettings: Bool)
+    }
+
+    var id: String {
+        switch self {
+        case .toolPanel(let slotID, let initial): "toolPanel.\(slotID).\(initial)"
+        case .addTool: "addTool"
+        case .thickness(let slotID, let presetIndex): "thickness.\(slotID).\(presetIndex)"
+        }
+    }
+}
+
+/// Switches in place between tool settings, color picker, and palette manager inside one popover.
+private struct ToolPanelPopoverView: View {
+    let tools: EditorTools
+    let slotID: String
+    let accentTheme: InkAccentTheme
+    let maxHeight: CGFloat
+    let onDismiss: () -> Void
+    @State private var destination: ActiveToolPopup.ToolPanelDestination
+
+    init(
+        tools: EditorTools, slotID: String, initial: ActiveToolPopup.ToolPanelDestination,
+        accentTheme: InkAccentTheme, maxHeight: CGFloat, onDismiss: @escaping () -> Void
+    ) {
+        self.tools = tools; self.slotID = slotID; self.accentTheme = accentTheme
+        self.maxHeight = maxHeight; self.onDismiss = onDismiss
+        _destination = State(initialValue: initial)
+    }
+
+    private var slotKind: PenSlotKind {
+        let slot = tools.penCase.slots.first { $0.slot_id == slotID } ?? tools.penCase.activeSlot
+        return PenSlotKind(rawValue: slot.tool_kind) ?? .fountain
+    }
+
+    private var colorBinding: Binding<UInt32> {
+        Binding(
+            get: { tools.penCase.slots.first { $0.slot_id == slotID }?.rgba_packed ?? tools.penCase.activeSlot.rgba_packed },
+            set: { _ = tools.penCase.setColor(rgbaPacked: $0, forSlot: slotID) }
+        )
+    }
+
+    var body: some View {
+        switch destination {
+        case .settings:
+            ToolSettingsPopoverView(
+                model: tools.penCase, slotID: slotID, accentTheme: accentTheme,
+                onRequestColorPicker: { destination = .colorPicker(fromSettings: true) },
+                onClearLayer: nil, onSlotRemoved: onDismiss
+            )
+            .frame(width: 300, height: maxHeight)
+
+        case .colorPicker(let fromSettings):
+            VStack(spacing: 0) {
+                header(title: "Color", backTitle: fromSettings ? "Back" : nil,
+                       onBack: fromSettings ? { destination = .settings } : nil, doneID: "colorPicker.done")
+                Divider().overlay(InkTheme.dividerSubtle)
+                ColorPickerSheet(
+                    model: tools.palettes, tool: slotKind, color: colorBinding,
+                    onManagePalettes: { destination = .paletteManager(fromSettings: fromSettings) },
+                    onRequestEyedropper: nil
+                )
+            }
+            .frame(width: 300, height: min(520, maxHeight))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("colorPicker.container")
+
+        case .paletteManager(let fromSettings):
+            VStack(spacing: 0) {
+                header(title: "Palettes", backTitle: "Color",
+                       onBack: { destination = .colorPicker(fromSettings: fromSettings) }, doneID: "paletteManager.done")
+                Divider().overlay(InkTheme.dividerSubtle)
+                PaletteManagerView(model: tools.palettes, tool: slotKind)
+            }
+            .frame(width: 320, height: min(480, maxHeight))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("paletteManager.container")
+        }
+    }
+
+    private func header(title: String, backTitle: String?, onBack: (() -> Void)?, doneID: String) -> some View {
+        HStack(spacing: 4) {
+            if let backTitle, let onBack {
+                Button(action: onBack) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.backward").font(.subheadline.weight(.semibold))
+                        Text(backTitle).font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(accentTheme.override.primaryColor).padding(.horizontal, 6)
+                    .inkMinimumTapTarget(alignment: .leading)
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("toolPopup.panelBack")
+            } else {
+                Color.clear.frame(width: InkTheme.HIG.minimumTapTarget, height: InkTheme.HIG.minimumTapTarget)
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(.headline).foregroundStyle(InkTheme.textPrimary)
+                .frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
+            Button(action: onDismiss) {
+                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(accentTheme.override.primaryColor)
+                    .padding(.horizontal, 6).inkMinimumTapTarget(alignment: .trailing)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier(doneID)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+    }
+}
+
+/// Compact popover for editing one of the 3 quick thickness presets on the active tool.
+private struct ThicknessPopoverView: View {
+    let model: PenCaseModel
+    let slotID: String
+    let presetIndex: Int
+    let accentTheme: InkAccentTheme
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let slot = model.slots.first { $0.slot_id == slotID } ?? model.activeSlot
+        let kind = PenSlotKind(rawValue: slot.tool_kind) ?? .fountain
+        let isEraser = kind == .eraser
+        let range: ClosedRange<Double> = isEraser
+            ? Double(PenCaseModel.eraserRadiusRange.lowerBound)...Double(PenCaseModel.eraserRadiusRange.upperBound)
+            : Double(PenCaseModel.widthRange.lowerBound)...Double(PenCaseModel.widthRange.upperBound)
+        let step: Double = isEraser ? 1.0 : ((kind == .highlighter || kind == .watercolor) ? 0.5 : 0.1)
+        let current = isEraser ? model.eraserPreferences.radius_pt : slot.base_width_pt
+        let formatted = isEraser ? "\(Int(current.rounded())) pt" : String(format: "%.1f pt", current)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(isEraser ? "Eraser Size" : "Thickness").font(.headline).foregroundStyle(InkTheme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Button(action: onDismiss) {
+                    Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(accentTheme.override.primaryColor)
+                        .inkMinimumTapTarget(alignment: .trailing)
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("thicknessPopover.done")
+            }
+            Divider().overlay(InkTheme.dividerSubtle)
+            ToolPrecisionSlider(
+                title: isEraser ? "Size" : "Width",
+                value: Binding(
+                    get: { Double(current) },
+                    set: { _ = model.setThickness(Float($0), forSlot: slot.slot_id, presetIndex: presetIndex) }
+                ),
+                in: range, step: step, formattedValue: formatted,
+                accessibilityIdentifierPrefix: "thicknessPopover.width", accentTheme: accentTheme
+            )
+        }
+        .padding(16).frame(width: 280).fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("thicknessPopover.container")
     }
 }
 
@@ -269,27 +592,34 @@ final class EditorPages: ObservableObject {
     private let resources: CanvasResources
     private let paperSource: any PaperTemplateSource
     private let contactFilter: any ContactFilter
+    private let tools: EditorTools
     private let telemetry: TelemetryHUDModel?
     private let memory: MemoryBudgetGuard
     private var memoryRelief: MemoryRelief?
+    private var toolUpdates: AnyCancellable?
     private var hasShownLowMemoryNotice = false
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
 
     init(
         document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter,
-        telemetry: TelemetryHUDModel? = nil, memory: MemoryBudgetGuard = .shared,
+        tools: EditorTools = EditorTools(), telemetry: TelemetryHUDModel? = nil,
+        memory: MemoryBudgetGuard = .shared,
         paperSource: any PaperTemplateSource = RustPaperTemplateSource()
     ) {
         self.document = document
         self.paperSource = paperSource
         self.resources = resources
         self.contactFilter = contactFilter
+        self.tools = tools
         self.telemetry = telemetry
         self.memory = memory
         notePages = document.pages
         memoryRelief = MemoryRelief(memory: memory, label: "Pages off screen") { [weak self] in
             await self?.relieveMemory(openWindowCount: UIApplication.shared.connectedScenes.count)
+        }
+        toolUpdates = tools.toolPublisher.dropFirst().sink { [weak self] state in
+            self?.applyTool(state)
         }
     }
 
@@ -354,8 +684,10 @@ final class EditorPages: ObservableObject {
         let page = EditorPage(session: session, canvas: canvas)
         page.touchView.handler = session
         page.touchView.contactFilter = contactFilter
-        // A resting hand would erase ink. T-020 can tell it from a pen and turns this on again.
-        page.touchView.options.isHoldToEraseEnabled = false
+        applyTool(tools.activeTool, to: page)
+        page.touchView.onOneShotEraserUsed = { [weak tools] in
+            tools?.handleOneShotEraserUsed()
+        }
         session.onEdit = { [weak self] in self?.didEdit(notePage.id) }
         if let telemetry {
             session.onFrame = { time, workMicros in
@@ -423,6 +755,18 @@ final class EditorPages: ObservableObject {
             page.session.close()
         }
         alive = [:]
+    }
+
+    private func applyTool(_ state: ActiveToolState) {
+        for page in alive.values {
+            applyTool(state, to: page)
+        }
+    }
+
+    private func applyTool(_ state: ActiveToolState, to page: EditorPage) {
+        page.session.brush = state.brush
+        page.session.eraser = state.eraser
+        page.touchView.options = state.touchOptions
     }
 }
 

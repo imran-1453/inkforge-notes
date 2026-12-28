@@ -33,13 +33,15 @@ public enum ToolbarBlock: String, CaseIterable, Hashable, Sendable { case leadin
 public struct ToolbarItemSpec: Identifiable, Sendable {
     public let id, title, systemImage: String
     public let isEnabled, isSelected: Bool
+    public let accessibilityIdentifier: String?
     public let action: @MainActor () -> Void
-    public init(id: String, title: String, systemImage: String, isEnabled: Bool = true, isSelected: Bool = false, action: @escaping @MainActor () -> Void) {
+    public init(id: String, title: String, systemImage: String, isEnabled: Bool = true, isSelected: Bool = false, accessibilityIdentifier: String? = nil, action: @escaping @MainActor () -> Void) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
         self.isEnabled = isEnabled
         self.isSelected = isSelected
+        self.accessibilityIdentifier = accessibilityIdentifier
         self.action = action
     }
 }

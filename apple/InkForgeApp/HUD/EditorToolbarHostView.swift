@@ -33,9 +33,38 @@ struct MaxSizeLayout: Layout {
     }
 }
 
+private struct ToolbarFrameReporterKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String, CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var toolbarFrameReporter: (@MainActor @Sendable (String, CGRect) -> Void)? {
+        get { self[ToolbarFrameReporterKey.self] }
+        set { self[ToolbarFrameReporterKey.self] = newValue }
+    }
+}
+
+private struct ReportToolbarFrameModifier: ViewModifier {
+    let id: String
+    @State private var globalFrame: CGRect = .zero
+    @Environment(\.toolbarFrameReporter) private var reporter
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                if globalFrame != frame { globalFrame = frame }
+                reporter?(id, frame)
+            }
+            .onDisappear { reporter?(id, .zero) }
+            .preference(key: ToolbarBarFramesKey.self, value: globalFrame.isEmpty ? [:] : [id: globalFrame])
+    }
+}
+
 extension View {
     func reportToolbarFrame(_ id: String) -> some View {
-        background(GeometryReader { proxy in Color.clear.allowsHitTesting(false).preference(key: ToolbarBarFramesKey.self, value: [id: proxy.frame(in: .global)]) })
+        modifier(ReportToolbarFrameModifier(id: id))
     }
 }
 
@@ -47,15 +76,22 @@ public struct EditorToolbarHostView<Content: View>: View {
     public let availableItems: [ToolbarItemSpec]
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
+    public var showsToolbar: Bool
+    public var allowedToolKinds: Set<PenSlotKind>
+    public var allowedEraserModes: [EraserMode]
     private let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingCustomizationSheet = false
+    @State private var hostSize: CGSize = .zero
 
-    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], accentTheme: InkAccentTheme = InkTheme.defaultAccent, onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil, onRequestAddColor: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], accentTheme: InkAccentTheme = InkTheme.defaultAccent, showsToolbar: Bool = true, allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil, onRequestAddColor: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.toolbarModel = toolbarModel
         self.penCaseModel = penCaseModel
         self.availableItems = availableItems
         self.accentTheme = accentTheme
+        self.showsToolbar = showsToolbar
+        self.allowedToolKinds = allowedToolKinds
+        self.allowedEraserModes = allowedEraserModes
         self.callbacks = ToolbarPenCaseCallbacks(onOpenSlotSettings: onOpenSlotSettings, onRequestAddTool: onRequestAddTool, onRequestThicknessPopover: onRequestThicknessPopover, onRequestAddColor: onRequestAddColor)
         self.content = content()
     }
@@ -63,11 +99,21 @@ public struct EditorToolbarHostView<Content: View>: View {
     public var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                if hostSize != newSize { hostSize = newSize }
+            }
             .overlay {
-                GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: EdgeInsets()) }
+                if showsToolbar, hostSize.width > 0, hostSize.height > 0 {
+                    hudOverlay(size: hostSize, safeAreaInsets: EdgeInsets())
+                }
             }
             .sheet(isPresented: $showingCustomizationSheet) {
                 ToolbarCustomizationSheet(model: toolbarModel, availableItems: availableItems, accentTheme: accentTheme, onDismiss: { showingCustomizationSheet = false })
+            }
+            .onChange(of: showsToolbar) { _, shown in
+                if !shown { showingCustomizationSheet = false }
             }
             .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.style)
             .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.payload.reading_focus_mode)
@@ -82,10 +128,10 @@ public struct EditorToolbarHostView<Content: View>: View {
             }
             .frame(width: size.width, height: size.height, alignment: .top)
         } else if toolbarModel.style == .floating {
-            FloatingToolBarView(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
+            FloatingToolBarView(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme, callbacks: callbacks, allowedToolKinds: allowedToolKinds, allowedEraserModes: allowedEraserModes, onOpenCustomization: { showingCustomizationSheet = true })
         } else {
             VStack(spacing: 0) {
-                StickyTopFunctionBar(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
+                StickyTopFunctionBar(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks, allowedToolKinds: allowedToolKinds, allowedEraserModes: allowedEraserModes, onOpenCustomization: { showingCustomizationSheet = true })
                     .padding(.top, safeAreaInsets.top)
                 Spacer(minLength: 0)
             }

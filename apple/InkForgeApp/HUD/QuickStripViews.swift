@@ -5,15 +5,18 @@ public struct QuickStripView: View {
     public let model: PenCaseModel
     public var accentTheme: InkAccentTheme
     public var showsGlassBackground: Bool
+    public var allowedEraserModes: [EraserMode]
     public var onRequestThicknessPopover: ((Int, Float) -> Void)?
     public var onRequestAddColor: (() -> Void)?
 
     public init(
         model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent,
-        showsGlassBackground: Bool = true, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil,
+        showsGlassBackground: Bool = true, allowedEraserModes: [EraserMode] = EraserMode.allCases,
+        onRequestThicknessPopover: ((Int, Float) -> Void)? = nil,
         onRequestAddColor: (() -> Void)? = nil
     ) {
         self.model = model; self.accentTheme = accentTheme; self.showsGlassBackground = showsGlassBackground
+        self.allowedEraserModes = allowedEraserModes
         self.onRequestThicknessPopover = onRequestThicknessPopover; self.onRequestAddColor = onRequestAddColor
     }
 
@@ -22,7 +25,7 @@ public struct QuickStripView: View {
             if model.isEraserActive {
                 QuickThicknessStripView(model: model, accentTheme: accentTheme, onRequestThicknessPopover: onRequestThicknessPopover)
                 Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 26)
-                QuickEraserModeStripView(model: model, accentTheme: accentTheme)
+                QuickEraserModeStripView(model: model, accentTheme: accentTheme, allowedModes: allowedEraserModes)
             } else if model.activeKind.supportsColorStrip {
                 QuickThicknessStripView(model: model, accentTheme: accentTheme, onRequestThicknessPopover: onRequestThicknessPopover)
                 Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 26)
@@ -57,7 +60,7 @@ public struct QuickThicknessStripView: View {
         let dotSizes: [CGFloat] = [6, 10, 15], accent = accentTheme.override.primaryColor
 
         HStack(spacing: 2) {
-            ForEach(Array(presets.enumerated()), id: \.offset) { idx, widthPt in
+            preparedToolItems(Array(presets.enumerated()), id: \.offset) { idx, widthPt in
                 let selected = abs(current - widthPt) < 0.05
                 let dot = idx < dotSizes.count ? dotSizes[idx] : 10
                 Button {
@@ -109,7 +112,7 @@ public struct QuickColorStripView: View {
     private var swatchRow: some View {
         let activePacked = model.activeSlot.rgba_packed, accent = accentTheme.override.primaryColor
         return HStack(spacing: 2) {
-            ForEach(Array(model.activeQuickColors.enumerated()), id: \.offset) { idx, packed in
+            preparedToolItems(Array(model.activeQuickColors.enumerated()), id: \.offset) { idx, packed in
                 let selected = packed == activePacked
                 Button { model.setColor(rgbaPacked: packed) } label: {
                     ZStack {
@@ -141,23 +144,31 @@ public struct QuickColorStripView: View {
     }
 
     private var checkerboardDisc: some View {
-        Canvas { ctx, _ in
-            for r in 0..<6 { for c in 0..<6 where (r + c).isMultiple(of: 2) {
-                ctx.fill(Path(CGRect(x: CGFloat(c) * 5.2, y: CGFloat(r) * 5.2, width: 5.2, height: 5.2)), with: .color(Color.gray.opacity(0.28)))
-            } }
+        Canvas(renderer: Self.drawCheckerboard)
+            .background(InkTheme.surfaceElevated).clipShape(Circle())
+    }
+
+    private nonisolated static func drawCheckerboard(_ ctx: inout GraphicsContext, _ size: CGSize) {
+        for r in 0..<6 {
+            for c in 0..<6 where (r + c).isMultiple(of: 2) {
+                ctx.fill(
+                    Path(CGRect(x: CGFloat(c) * 5.2, y: CGFloat(r) * 5.2, width: 5.2, height: 5.2)),
+                    with: .color(Color.gray.opacity(0.28))
+                )
+            }
         }
-        .background(InkTheme.surfaceElevated).clipShape(Circle())
     }
 }
 
-/// 3 contract eraser modes (`Stroke`, `Precision`, `Lasso`) shown when eraser is active.
+/// Contract eraser modes shown when eraser is active.
 public struct QuickEraserModeStripView: View {
     public let model: PenCaseModel
     public var accentTheme: InkAccentTheme
+    public var allowedModes: [EraserMode]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent) {
-        self.model = model; self.accentTheme = accentTheme
+    public init(model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent, allowedModes: [EraserMode] = EraserMode.allCases) {
+        self.model = model; self.accentTheme = accentTheme; self.allowedModes = allowedModes
     }
 
     public var body: some View {
@@ -170,7 +181,7 @@ public struct QuickEraserModeStripView: View {
     private var modeRow: some View {
         let active = model.activeEraserMode, accent = accentTheme.override.primaryColor
         return HStack(spacing: 6) {
-            ForEach(EraserMode.allCases) { mode in
+            preparedToolItems(allowedModes, id: \.id) { mode in
                 let selected = mode == active
                 Button { model.setEraserMode(mode) } label: {
                     HStack(spacing: 5) {
