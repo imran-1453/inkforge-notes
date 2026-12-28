@@ -29,11 +29,13 @@ public struct StickyTopFunctionBar: View {
 
         VStack(spacing: 6) {
             topBarRow(plan: plan, byID: byID, penCaseWidth: penCaseWidth)
-            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
-                .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
-                .frame(maxWidth: max(160, availableWidth - 24))
-                .padding(.horizontal, 12)
-                .accessibilityIdentifier("toolbar.sticky.quickStrip")
+            MaxSizeLayout(maxWidth: max(160, availableWidth - 24)) {
+                QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
+            }
+            .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
+            .reportToolbarFrame("sticky.quickStrip")
+            .padding(.horizontal, 12)
+            .accessibilityIdentifier("toolbar.sticky.quickStrip")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolbar.sticky.container")
@@ -44,8 +46,9 @@ public struct StickyTopFunctionBar: View {
         return HStack(spacing: 6) {
             if !plan.visibleLeadingIDs.isEmpty { itemRow(plan.visibleLeadingIDs, byID: byID) }
             Spacer(minLength: 4)
-            CustomPenCaseView(model: penCaseModel, orientation: .horizontal, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
-                .frame(maxWidth: penCaseWidth)
+            MaxSizeLayout(maxWidth: penCaseWidth) {
+                CustomPenCaseView(model: penCaseModel, orientation: .horizontal, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
+            }
             Spacer(minLength: 4)
             HStack(spacing: 4) {
                 itemRow(plan.visibleTrailingIDs, byID: byID)
@@ -58,6 +61,7 @@ public struct StickyTopFunctionBar: View {
         .background { Rectangle().fill(InkTheme.glassPanelMaterial).contentShape(Rectangle()).onTapGesture {} }
         .overlay(alignment: .bottom) { Rectangle().fill(InkTheme.dividerSubtle).frame(height: 0.5) }
         .shadow(color: Color.black.opacity(0.06), radius: 8, x: 0, y: 2)
+        .reportToolbarFrame("sticky.topBar")
         .accessibilityIdentifier("toolbar.sticky.topBar")
     }
 
@@ -65,10 +69,7 @@ public struct StickyTopFunctionBar: View {
         HStack(spacing: 4) {
             ForEach(ids, id: \.self) { id in
                 if let item = byID[id] {
-                    ToolbarActionButton(
-                        item: item, toolbarModel: toolbarModel, accentTheme: accentTheme,
-                        circularHighlight: false, onOpenCustomization: onOpenCustomization
-                    )
+                    ToolbarActionButton(item: item, toolbarModel: toolbarModel, accentTheme: accentTheme, circularHighlight: false, onOpenCustomization: onOpenCustomization)
                 }
             }
         }
@@ -93,23 +94,16 @@ struct ToolbarActionButton: View {
                 .inkMinimumTapTarget()
                 .background {
                     if item.isSelected {
-                        if circularHighlight {
-                            Circle().fill(accentTheme.override.tintFillColor).padding(4)
-                        } else {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accentTheme.override.tintFillColor)
-                        }
+                        if circularHighlight { Circle().fill(accentTheme.override.tintFillColor).padding(4) }
+                        else { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accentTheme.override.tintFillColor) }
                     }
                 }
         }
         .buttonStyle(.plain)
         .disabled(!item.isEnabled)
         .contextMenu {
-            if toolbarModel.canHideItem(id: item.id) {
-                Button { _ = toolbarModel.hideItem(id: item.id) } label: { Label("Hide from Toolbar", systemImage: "eye.slash") }
-            }
-            if let onOpenCustomization {
-                Button(action: onOpenCustomization) { Label("Customize Toolbar…", systemImage: "slider.horizontal.3") }
-            }
+            if toolbarModel.canHideItem(id: item.id) { Button { _ = toolbarModel.hideItem(id: item.id) } label: { Label("Hide from Toolbar", systemImage: "eye.slash") } }
+            if let onOpenCustomization { Button(action: onOpenCustomization) { Label("Customize Toolbar…", systemImage: "slider.horizontal.3") } }
         }
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
@@ -125,9 +119,7 @@ struct ToolbarStyleToggleButton: View {
     @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 18
 
     var body: some View {
-        Button {
-            withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleStyle() }
-        } label: {
+        Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleStyle() } } label: {
             Image(systemName: toolbarModel.style.toggled.systemImage)
                 .font(.system(size: min(max(iconSize, 16), 24), weight: .medium))
                 .foregroundStyle(accentTheme.override.primaryColor)
@@ -167,26 +159,17 @@ struct ToolbarOverflowMenuButton: View {
                 Section("Pen Case Position") {
                     ForEach(DockEdge.allCases) { edge in
                         Button { onDockEdge(edge) } label: {
-                            Label(
-                                "Dock to \(edge.accessibleTitle(isRightToLeft: isRTL))",
-                                systemImage: toolbarModel.dockEdge == edge ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right"
-                            )
+                            Label("Dock to \(edge.accessibleTitle(isRightToLeft: isRTL))", systemImage: toolbarModel.dockEdge == edge ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right")
                         }
                     }
                 }
             }
             Section("Toolbar") {
-                Button {
-                    withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleStyle() }
-                } label: {
+                Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleStyle() } } label: {
                     Label("Switch to \(toolbarModel.style.toggled.title)", systemImage: toolbarModel.style.toggled.systemImage)
                 }
-                if let onOpenCustomization {
-                    Button(action: onOpenCustomization) { Label("Customize Toolbar…", systemImage: "slider.horizontal.3") }
-                }
-                Button { toolbarModel.swapLeadingAndTrailing(availableIDs: availableIDs) } label: {
-                    Label("Swap Left & Right Blocks", systemImage: "arrow.left.arrow.right")
-                }
+                if let onOpenCustomization { Button(action: onOpenCustomization) { Label("Customize Toolbar…", systemImage: "slider.horizontal.3") } }
+                Button { toolbarModel.swapLeadingAndTrailing(availableIDs: availableIDs) } label: { Label("Swap Left & Right Blocks", systemImage: "arrow.left.arrow.right") }
             }
         } label: {
             Image(systemName: "ellipsis")

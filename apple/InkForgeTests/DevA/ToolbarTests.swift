@@ -6,16 +6,17 @@ import XCTest
 @MainActor
 final class ToolbarTests: XCTestCase {
     private func editorItems(includeFuture: Bool = false) -> [ToolbarItemSpec] {
-        var specs: [(String, String, String, Bool)] = [
-            ("back", "Back", "chevron.backward", true),
-            ("paper", "Paper", "doc.plaintext", true),
-            ("undo", "Undo", "arrow.uturn.backward", true),
-            ("redo", "Redo", "arrow.uturn.forward", false),
-        ]
+        var specs: [(String, String, String, Bool)] = [("back", "Back", "chevron.backward", true), ("paper", "Paper", "doc.plaintext", true), ("undo", "Undo", "arrow.uturn.backward", true), ("redo", "Redo", "arrow.uturn.forward", false)]
         if includeFuture {
             specs += [("sidebar", "Sidebar", "sidebar.leading", true), ("search", "Search", "magnifyingglass", true), ("appearance", "Appearance", "sun.max", true), ("audio", "Audio", "waveform", true), ("share", "Share", "square.and.arrow.up", true), ("ruler", "Ruler", "ruler", true)]
         }
         return specs.map { ToolbarItemSpec(id: $0.0, title: $0.1, systemImage: $0.2, isEnabled: $0.3, action: {}) }
+    }
+
+    private func full16SlotPenCase() -> PenCaseModel {
+        let model = PenCaseModel()
+        for kind in [PenSlotKind.pencil, .technical, .calligraphy, .watercolor, .dashed, .laser, .maskingTape, .ruler, .fountain, .ballpoint, .highlighter] { _ = model.addSlot(kind: kind) }
+        return model
     }
 
     func testRustDefaultsAndCorruptedPayloadSanitization() {
@@ -30,12 +31,7 @@ final class ToolbarTests: XCTestCase {
         XCTAssertEqual(model.hiddenToolIDs, ["ruler", "laser"])
         XCTAssertEqual(model.payload.sidebar_width_pt, 300.0, accuracy: 1e-4)
 
-        let corrupted = ToolbarLayoutPayload(
-            schema_version: 0, style: "badStyle", pen_case_dock_edge: "diagonal",
-            leading_tool_ids: ["", "undo", "undo", "  "], trailing_tool_ids: ["undo", "share", "share"],
-            hidden_tool_ids: ["back", "share", "ruler", "ruler"],
-            sidebar_edge: "center", sidebar_width_pt: .nan, sidebar_presentation: "popup"
-        )
+        let corrupted = ToolbarLayoutPayload(schema_version: 0, style: "badStyle", pen_case_dock_edge: "diagonal", leading_tool_ids: ["", "undo", "undo", "  "], trailing_tool_ids: ["undo", "share", "share"], hidden_tool_ids: ["back", "share", "ruler", "ruler"], sidebar_edge: "center", sidebar_width_pt: .nan, sidebar_presentation: "popup")
         XCTAssertFalse(ToolbarModel.validate(corrupted).isEmpty)
         let repaired = ToolbarModel(payload: corrupted)
         XCTAssertTrue(ToolbarModel.validate(repaired.payload).isEmpty)
@@ -59,17 +55,14 @@ final class ToolbarTests: XCTestCase {
         XCTAssertFalse(model.canHideItem(id: "back"))
         XCTAssertFalse(model.hideItem(id: "back"))
         XCTAssertFalse(model.moveItem(id: "back", to: .hidden, availableIDs: ids))
-
         XCTAssertTrue(model.moveItemWithinBlock(id: "redo", block: .leading, offset: -1, availableIDs: ids))
         XCTAssertEqual(model.leadingToolIDs, ["back", "sidebar", "redo", "undo"])
         XCTAssertTrue(model.hideItem(id: "undo"))
         XCTAssertEqual(model.leadingToolIDs, ["back", "sidebar", "redo"])
         XCTAssertEqual(model.hiddenToolIDs, ["ruler", "laser", "undo"])
-
         XCTAssertTrue(model.moveItem(id: "paper", to: .leading, at: 1, availableIDs: ids))
         XCTAssertEqual(model.leadingToolIDs, ["back", "sidebar", "paper", "redo"])
         XCTAssertEqual(model.trailingToolIDs, ["appearance", "search", "audio", "share"])
-
         model.swapLeadingAndTrailing(availableIDs: ids)
         XCTAssertEqual(model.leadingToolIDs, ["appearance", "search", "audio", "share"])
         XCTAssertEqual(model.trailingToolIDs, ["back", "sidebar", "paper", "redo"])
@@ -90,7 +83,6 @@ final class ToolbarTests: XCTestCase {
         XCTAssertTrue(penCase.selectSlot(id: "slot-highlighter-yellow"))
         model.setStyle(.floating)
         XCTAssertEqual(emitted.count, 0)
-
         model.toggleStyle()
         XCTAssertEqual(model.style, .topSticky)
         XCTAssertEqual(penCase.activeSlot.slot_id, "slot-highlighter-yellow")
@@ -120,7 +112,6 @@ final class ToolbarTests: XCTestCase {
         let nanSafe = ToolbarDockingGeometry.clampedCenter(CGPoint(x: CGFloat.nan, y: CGFloat.infinity), itemSize: size, in: safe)
         XCTAssertEqual(nanSafe.x, safe.midX, accuracy: 0.01)
         XCTAssertEqual(nanSafe.y, safe.midY, accuracy: 0.01)
-
         for edge in DockEdge.allCases {
             let c = ToolbarDockingGeometry.dockedCenter(for: edge, itemSize: size, in: safe, topClearance: 72)
             XCTAssertGreaterThanOrEqual(c.x - size.width * 0.5, safe.minX + 12 - 0.01)
@@ -133,44 +124,94 @@ final class ToolbarTests: XCTestCase {
     func testOverflowLayoutNarrowDuplicatesAndPinnedBack() {
         let wide = ToolbarOverflowLayout.plan(leadingIDs: ["back", "undo", "redo"], trailingIDs: ["appearance", "search", "share"], hiddenIDs: ["ruler"], availableWidth: 600)
         XCTAssertEqual(wide, ToolbarBarLayoutPlan(visibleLeadingIDs: ["back", "undo", "redo"], visibleTrailingIDs: ["appearance", "search", "share"], overflowIDs: ["ruler"]))
-
         let tight = ToolbarOverflowLayout.plan(leadingIDs: ["back", "undo", "undo", "redo"], trailingIDs: ["undo", "appearance", "share"], hiddenIDs: ["back", "ruler"], availableWidth: 140)
         XCTAssertEqual(tight, ToolbarBarLayoutPlan(visibleLeadingIDs: ["back", "undo", "redo"], visibleTrailingIDs: [], overflowIDs: ["appearance", "share", "ruler"]))
-
         let ultraNarrow = ToolbarOverflowLayout.plan(leadingIDs: ["back", "undo", "redo"], trailingIDs: ["paper"], hiddenIDs: [], availableWidth: 20)
         XCTAssertEqual(ultraNarrow, ToolbarBarLayoutPlan(visibleLeadingIDs: ["back"], visibleTrailingIDs: [], overflowIDs: ["undo", "redo", "paper"]))
         XCTAssertEqual(ToolbarOverflowLayout.plan(leadingIDs: [], trailingIDs: [], hiddenIDs: [], availableWidth: 300), ToolbarBarLayoutPlan(visibleLeadingIDs: [], visibleTrailingIDs: [], overflowIDs: []))
     }
 
-    func testTouchesBesideToolbarsReachCanvasInBothStyles() throws {
+    func testTouchesAndCompactLayoutAcrossStylesEdgesAndNarrow16Slots() throws {
         let items = editorItems()
-        let penCase = PenCaseModel()
-        for style in ToolbarStyle.allCases {
-            let tm = ToolbarModel()
-            tm.setStyle(style)
-            let box = HitProbeBox()
-            let view = EditorToolbarHostView(toolbarModel: tm, penCaseModel: penCase, availableItems: items) {
-                CanvasHitProbeView(box: box)
-            }
-            let (window, host) = makeWindowHost(view: view, size: CGSize(width: 1024, height: 768), style: .light)
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-            let probe = try XCTUnwrap(box.view, "Canvas probe must mount for \(style.rawValue)")
-            for pt in [CGPoint(x: 260, y: 420), CGPoint(x: 90, y: 660), CGPoint(x: 120, y: 340)] {
+        for edge in DockEdge.allCases {
+            try assertFloatingEdge(edge: edge, penCase: PenCaseModel(), items: items, size: CGSize(width: 1024, height: 768), checkHitTest: true)
+            try assertFloatingEdge(edge: edge, penCase: full16SlotPenCase(), items: items, size: CGSize(width: 375, height: 768), checkHitTest: false)
+        }
+        try assertStickyTouchRouting(items: items)
+    }
+
+    private func assertFloatingEdge(edge: DockEdge, penCase: PenCaseModel, items: [ToolbarItemSpec], size: CGSize, checkHitTest: Bool) throws {
+        let tm = ToolbarModel()
+        tm.setStyle(.floating)
+        tm.setDockEdge(edge)
+        let probeBox = HitProbeBox()
+        let frameBox = BarFramesBox()
+        let view = EditorToolbarHostView(toolbarModel: tm, penCaseModel: penCase, availableItems: items) { CanvasHitProbeView(box: probeBox).ignoresSafeArea() }
+            .onPreferenceChange(ToolbarBarFramesKey.self) { frameBox.frames = $0 }
+        let (window, host) = makeWindowHost(view: view, size: size, style: .light)
+        defer { dismiss(window) }
+        let probe = try XCTUnwrap(probeBox.view)
+        let local = frameBox.frames.mapValues { host.view.convert($0, from: nil) }
+        let keys = ["floating.functionBar", "floating.penCase", "floating.quickStrip", "floating.dragHandle", "floating.quickToggle"]
+        let rects = try keys.map { try XCTUnwrap(local[$0], "Missing \($0) on \(edge.rawValue)") }
+        let safeBounds = host.view.bounds.inset(by: host.view.safeAreaInsets)
+        let insetBounds = safeBounds.insetBy(dx: 11, dy: 11)
+        for (k, r) in zip(keys, rects) { XCTAssertTrue(insetBounds.contains(r), "\(k) \(r) must stay 12pt inside safe area \(safeBounds) on \(edge.rawValue) at \(size)") }
+
+        let penCaseRect = rects[1], stripRect = rects[2], handleRect = rects[3], toggleRect = rects[4]
+        if edge.orientation == .horizontal {
+            XCTAssertLessThanOrEqual(abs(penCaseRect.minX - handleRect.maxX), 9.0, "Handle must hug pen case on \(edge.rawValue)")
+            XCTAssertLessThanOrEqual(abs(toggleRect.minX - penCaseRect.maxX), 9.0, "Toggle must hug pen case on \(edge.rawValue)")
+            let vGap = edge == .top ? stripRect.minY - penCaseRect.maxY : penCaseRect.minY - stripRect.maxY
+            XCTAssertLessThanOrEqual(abs(vGap), 11.0, "Quick strip must hug pen case on \(edge.rawValue)")
+        } else {
+            XCTAssertLessThanOrEqual(abs(penCaseRect.minY - handleRect.maxY), 9.0, "Handle must hug pen case on \(edge.rawValue)")
+            XCTAssertLessThanOrEqual(abs(toggleRect.minY - penCaseRect.maxY), 9.0, "Toggle must hug pen case on \(edge.rawValue)")
+            let hGap = edge == .leading ? stripRect.minX - penCaseRect.maxX : penCaseRect.minX - stripRect.maxX
+            XCTAssertLessThanOrEqual(abs(hGap), 11.0, "Quick strip must hug pen case on \(edge.rawValue)")
+            XCTAssertLessThanOrEqual(stripRect.width, 325.0, "Side quick strip must stay <= 320pt on \(edge.rawValue)")
+        }
+
+        guard checkHitTest else { return }
+        assertBarHitsAndPassThrough(bars: Array(zip(keys, rects)), hostView: host.view, probe: probe, context: "floating.\(edge.rawValue)")
+        if edge.orientation == .vertical {
+            for pt in [CGPoint(x: stripRect.midX, y: stripRect.minY - 10), CGPoint(x: stripRect.midX, y: stripRect.maxY + 10)] {
                 let hit = host.view.hitTest(pt, with: nil)
-                XCTAssertTrue(hit === probe || hit?.isDescendant(of: probe) == true, "Point \(pt) must hit canvas in \(style.rawValue)")
+                XCTAssertTrue(hit === probe || hit?.isDescendant(of: probe) == true, "Empty side area \(pt) must hit canvas on \(edge.rawValue)")
             }
-            if style == .floating {
-                let beside = host.view.hitTest(CGPoint(x: 40, y: 36), with: nil)
-                XCTAssertTrue(beside === probe || beside?.isDescendant(of: probe) == true, "Point beside capsule must hit canvas")
-                XCTAssertFalse(host.view.hitTest(CGPoint(x: 512, y: 36), with: nil) === probe, "Capsule must intercept touches")
-            } else {
-                let besideStrip = host.view.hitTest(CGPoint(x: 40, y: 100), with: nil)
-                XCTAssertTrue(besideStrip === probe || besideStrip?.isDescendant(of: probe) == true, "Point beside quick strip must hit canvas")
-                XCTAssertFalse(host.view.hitTest(CGPoint(x: 40, y: 28), with: nil) === probe, "Sticky bar must intercept touches")
+        }
+    }
+
+    private func assertStickyTouchRouting(items: [ToolbarItemSpec]) throws {
+        let tm = ToolbarModel()
+        tm.setStyle(.topSticky)
+        let probeBox = HitProbeBox()
+        let frameBox = BarFramesBox()
+        let view = EditorToolbarHostView(toolbarModel: tm, penCaseModel: PenCaseModel(), availableItems: items) { CanvasHitProbeView(box: probeBox).ignoresSafeArea() }
+            .onPreferenceChange(ToolbarBarFramesKey.self) { frameBox.frames = $0 }
+        let (window, host) = makeWindowHost(view: view, size: CGSize(width: 1024, height: 768), style: .light)
+        defer { dismiss(window) }
+        let probe = try XCTUnwrap(probeBox.view)
+        let local = frameBox.frames.mapValues { host.view.convert($0, from: nil) }
+        let topBar = try XCTUnwrap(local["sticky.topBar"])
+        let strip = try XCTUnwrap(local["sticky.quickStrip"])
+        assertBarHitsAndPassThrough(bars: [("sticky.topBar", topBar), ("sticky.quickStrip", strip)], hostView: host.view, probe: probe, context: "topSticky")
+    }
+
+    private func assertBarHitsAndPassThrough(bars: [(String, CGRect)], hostView: UIView, probe: UIView, context: String) {
+        let allRects = bars.map(\.1)
+        let validBounds = hostView.bounds.inset(by: hostView.safeAreaInsets).insetBy(dx: 2, dy: 2)
+        for (name, rect) in bars {
+            XCTAssertFalse(hostView.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil) === probe, "\(name) center in \(context) must intercept touches")
+            var probes = [CGPoint(x: rect.minX - 8, y: rect.midY), CGPoint(x: rect.maxX + 8, y: rect.midY), CGPoint(x: rect.midX, y: rect.minY - 8), CGPoint(x: rect.midX, y: rect.maxY + 8)]
+            if name == "sticky.topBar" { probes += [CGPoint(x: rect.minX + 40, y: rect.maxY + 8), CGPoint(x: rect.maxX - 40, y: rect.maxY + 8)] }
+            var testedOutside = 0
+            for pt in probes where validBounds.contains(pt) && allRects.allSatisfy({ !$0.insetBy(dx: -2, dy: -2).contains(pt) }) {
+                testedOutside += 1
+                let hit = hostView.hitTest(pt, with: nil)
+                XCTAssertTrue(hit === probe || hit?.isDescendant(of: probe) == true, "Point \(pt) beside \(name) in \(context) must reach canvas")
             }
+            XCTAssertGreaterThan(testedOutside, 0, "Expected at least one outside point beside \(name) in \(context)")
         }
     }
 
@@ -181,28 +222,30 @@ final class ToolbarTests: XCTestCase {
             let tm = ToolbarModel()
             tm.setDockEdge(edge)
             let dark = edge == .leading
-            try captureHost(tm, items: items, size: CGSize(width: 1024, height: 768), dark: dark, name: "toolbar-floating-\(edge.rawValue)-\(dark ? "dark" : "light")")
+            try captureHost(tm, items: items, dark: dark, name: "toolbar-floating-\(edge.rawValue)-\(dark ? "dark" : "light")")
         }
+        let bottomNarrow = ToolbarModel()
+        bottomNarrow.setDockEdge(.bottom)
+        try captureHost(bottomNarrow, penCase: full16SlotPenCase(), items: items, size: CGSize(width: 375, height: 768), name: "toolbar-floating-bottom-375-16slots-light")
         let collapsed = ToolbarModel()
         collapsed.setPenCaseCollapsed(true)
-        try captureHost(collapsed, items: items, size: CGSize(width: 1024, height: 768), dark: false, name: "toolbar-floating-collapsed-light")
+        try captureHost(collapsed, items: items, name: "toolbar-floating-collapsed-light")
         let sticky = ToolbarModel()
         sticky.setStyle(.topSticky)
-        try captureHost(sticky, items: full, size: CGSize(width: 1024, height: 768), dark: false, name: "toolbar-sticky-wide-light")
+        try captureHost(sticky, items: full, name: "toolbar-sticky-wide-light")
         try captureHost(sticky, items: full, size: CGSize(width: 375, height: 768), dark: true, name: "toolbar-sticky-narrow-375-dark")
         let sheetTM = ToolbarModel()
         _ = sheetTM.hideItem(id: "redo")
         try capture(ToolbarCustomizationSheet(model: sheetTM, availableItems: full, onDismiss: {}).environment(\.dynamicTypeSize, .accessibility2), size: CGSize(width: 460, height: 980), style: .light, name: "toolbar-customization-sheet-accessibility")
     }
 
-    private func captureHost(_ tm: ToolbarModel, items: [ToolbarItemSpec], size: CGSize, dark: Bool, name: String) throws {
-        let host = EditorToolbarHostView(toolbarModel: tm, penCaseModel: PenCaseModel(), availableItems: items) { FakePage(isDark: dark) }
-        try capture(host, size: size, style: dark ? .dark : .light, name: name)
+    private func captureHost(_ tm: ToolbarModel, penCase: PenCaseModel = PenCaseModel(), items: [ToolbarItemSpec], size: CGSize = CGSize(width: 1024, height: 768), dark: Bool = false, name: String) throws {
+        try capture(EditorToolbarHostView(toolbarModel: tm, penCaseModel: penCase, availableItems: items) { FakePage(isDark: dark) }, size: size, style: dark ? .dark : .light, name: name)
     }
 
     private func makeWindowHost<V: View>(view: V, size: CGSize, style: UIUserInterfaceStyle) -> (UIWindow, UIHostingController<AnyView>) {
         let bg = style == .dark ? InkTheme.paperSmartDark.uiColor : InkTheme.paperPureWhite.uiColor
-        let wrapped = AnyView(view.frame(width: size.width, height: size.height).background(Color(uiColor: bg)).environment(\.colorScheme, style == .dark ? .dark : .light))
+        let wrapped = AnyView(view.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(uiColor: bg).ignoresSafeArea()).environment(\.colorScheme, style == .dark ? .dark : .light))
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: size))
         window.frame = CGRect(origin: .zero, size: size)
@@ -213,9 +256,8 @@ final class ToolbarTests: XCTestCase {
         host.view.backgroundColor = bg
         window.rootViewController = host
         window.isHidden = false
-        host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
         host.view.layoutIfNeeded()
         return (window, host)
     }
@@ -225,13 +267,17 @@ final class ToolbarTests: XCTestCase {
         let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { ctx in
             if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) { host.view.layer.render(in: ctx.cgContext) }
         }
-        window.isHidden = true
-        window.rootViewController = nil
+        dismiss(window)
         XCTAssertTrue(try hasVisibleContent(image), "\(name) snapshot must not be blank")
         let att = XCTAttachment(image: image)
         att.name = name
         att.lifetime = .keepAlways
         XCTContext.runActivity(named: name) { $0.add(att) }
+    }
+
+    private func dismiss(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
     }
 
     private func hasVisibleContent(_ image: UIImage) throws -> Bool {
@@ -245,6 +291,7 @@ final class ToolbarTests: XCTestCase {
 }
 
 @MainActor private final class HitProbeBox { weak var view: UIView? }
+@MainActor private final class BarFramesBox { var frames: [String: CGRect] = [:] }
 
 private struct CanvasHitProbeView: UIViewRepresentable {
     let box: HitProbeBox

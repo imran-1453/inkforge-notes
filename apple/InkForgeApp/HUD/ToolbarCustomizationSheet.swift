@@ -53,11 +53,9 @@ public struct ToolbarCustomizationSheet: View {
             Spacer(minLength: 8)
             if let onDismiss {
                 Button(action: onDismiss) {
-                    Text("Done").font(.body.weight(.semibold)).foregroundStyle(accentTheme.override.primaryColor)
-                        .padding(.horizontal, 8).inkMinimumTapTarget()
+                    Text("Done").font(.body.weight(.semibold)).foregroundStyle(accentTheme.override.primaryColor).padding(.horizontal, 8).inkMinimumTapTarget()
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("toolbar.customization.done")
+                .buttonStyle(.plain).accessibilityIdentifier("toolbar.customization.done")
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10).background(InkTheme.surfaceElevated)
@@ -70,9 +68,7 @@ public struct ToolbarCustomizationSheet: View {
                 ForEach(ToolbarStyle.allCases) { option in
                     let selected = model.style == option
                     let accent = accentTheme.override.primaryColor
-                    Button {
-                        withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { model.setStyle(option) }
-                    } label: {
+                    Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { model.setStyle(option) } } label: {
                         HStack(spacing: 8) {
                             Image(systemName: option.systemImage).font(.body.weight(.semibold))
                             Text(option.title).font(.subheadline.weight(selected ? .semibold : .regular)).multilineTextAlignment(.leading)
@@ -106,8 +102,7 @@ public struct ToolbarCustomizationSheet: View {
         Button(action: action) {
             Label(title, systemImage: symbol).font(.subheadline.weight(.medium)).foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget).padding(.horizontal, 12)
-                .background(cardShape.fill(InkTheme.surfaceElevated))
-                .overlay(cardShape.strokeBorder(InkTheme.dividerSubtle, lineWidth: 0.75))
+                .background(cardShape.fill(InkTheme.surfaceElevated)).overlay(cardShape.strokeBorder(InkTheme.dividerSubtle, lineWidth: 0.75))
         }
         .buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier(id)
     }
@@ -119,26 +114,20 @@ public struct ToolbarCustomizationSheet: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(InkTheme.textSecondary).accessibilityAddTraits(.isHeader)
             VStack(spacing: 6) {
                 if items.isEmpty {
-                    Text(block == .hidden ? "No hidden tools." : "No tools in this block.")
-                        .font(.footnote).foregroundStyle(InkTheme.textTertiary)
+                    Text(block == .hidden ? "No hidden tools." : "No tools in this block.").font(.footnote).foregroundStyle(InkTheme.textTertiary)
                         .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget, alignment: .leading)
                         .padding(.horizontal, 12).background(cardShape.fill(InkTheme.surfaceElevated.opacity(0.65)))
                 } else {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        itemRow(item: item, index: index, count: items.count, block: block)
-                    }
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in itemRow(item: item, index: index, count: items.count, block: block) }
                 }
             }
-            .padding(6)
-            .background(sectionShape.fill(isTarget ? accentTheme.override.tintFillColor : Color.clear))
+            .padding(6).background(sectionShape.fill(isTarget ? accentTheme.override.tintFillColor : Color.clear))
             .overlay(sectionShape.strokeBorder(isTarget ? accentTheme.override.primaryColor : InkTheme.dividerSubtle, style: StrokeStyle(lineWidth: isTarget ? 1.5 : 0.75, dash: isTarget ? [5, 4] : [])))
             .dropDestination(for: String.self) { dropped, _ in
                 targetedBlock = nil
                 guard let id = dropped.first else { return false }
                 return model.moveItem(id: id, to: block, at: nil, availableIDs: availableIDs)
-            } isTargeted: { hit in
-                targetedBlock = hit ? block : (targetedBlock == block ? nil : targetedBlock)
-            }
+            } isTargeted: { hit in targetedBlock = hit ? block : (targetedBlock == block ? nil : targetedBlock) }
         }
         .accessibilityIdentifier("toolbar.customization.section.\(block.rawValue)")
     }
@@ -147,7 +136,6 @@ public struct ToolbarCustomizationSheet: View {
         let isPinned = !model.canHideItem(id: item.id)
         let isTargeted = targetedItemID == item.id
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-
         return layout {
             HStack(spacing: 10) {
                 Image(systemName: "line.3.horizontal").font(.caption.weight(.semibold)).foregroundStyle(InkTheme.textTertiary).accessibilityHidden(true)
@@ -168,9 +156,7 @@ public struct ToolbarCustomizationSheet: View {
             targetedItemID = nil
             guard let dragged = dropped.first, dragged != item.id else { return false }
             return model.moveItem(id: dragged, to: block, at: index, availableIDs: availableIDs)
-        } isTargeted: { hit in
-            targetedItemID = hit ? item.id : (targetedItemID == item.id ? nil : targetedItemID)
-        }
+        } isTargeted: { hit in targetedItemID = hit ? item.id : (targetedItemID == item.id ? nil : targetedItemID) }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Move Up") { _ = model.moveItemWithinBlock(id: item.id, block: block, offset: -1, availableIDs: availableIDs) }
         .accessibilityAction(named: "Move Down") { _ = model.moveItemWithinBlock(id: item.id, block: block, offset: 1, availableIDs: availableIDs) }
@@ -186,9 +172,7 @@ public struct ToolbarCustomizationSheet: View {
                 iconControl(block == .leading ? "arrow.right.to.line" : "arrow.left.to.line", enabled: true, tint: InkTheme.textSecondary, label: "Move \(item.title) to \(other == .leading ? "Leading" : "Trailing") block") {
                     _ = model.moveItem(id: item.id, to: other, availableIDs: availableIDs)
                 }
-                if !isPinned {
-                    iconControl("eye.slash", enabled: true, tint: InkTheme.statusDestructive, label: "Hide \(item.title)") { _ = model.hideItem(id: item.id) }
-                }
+                if !isPinned { iconControl("eye.slash", enabled: true, tint: InkTheme.statusDestructive, label: "Hide \(item.title)") { _ = model.hideItem(id: item.id) } }
             } else {
                 showControl("Leading", label: "Show \(item.title) in Leading block") { _ = model.showItem(id: item.id, in: .leading, availableIDs: availableIDs) }
                 showControl("Trailing", label: "Show \(item.title) in Trailing block") { _ = model.showItem(id: item.id, in: .trailing, availableIDs: availableIDs) }
@@ -197,18 +181,12 @@ public struct ToolbarCustomizationSheet: View {
     }
 
     private func iconControl(_ symbol: String, enabled: Bool, tint: Color = InkTheme.textPrimary, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.caption.weight(.semibold))
-                .foregroundStyle(enabled ? tint : InkTheme.textTertiary).inkMinimumTapTarget()
-        }
-        .buttonStyle(.plain).disabled(!enabled).accessibilityLabel(label)
+        Button(action: action) { Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(enabled ? tint : InkTheme.textTertiary).inkMinimumTapTarget() }
+            .buttonStyle(.plain).disabled(!enabled).accessibilityLabel(label)
     }
 
     private func showControl(_ title: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(accentTheme.override.primaryColor)
-                .padding(.horizontal, 8).inkMinimumTapTarget()
-        }
-        .buttonStyle(.plain).accessibilityLabel(label)
+        Button(action: action) { Text(title).font(.caption.weight(.medium)).foregroundStyle(accentTheme.override.primaryColor).padding(.horizontal, 8).inkMinimumTapTarget() }
+            .buttonStyle(.plain).accessibilityLabel(label)
     }
 }

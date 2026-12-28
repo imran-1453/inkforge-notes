@@ -1,5 +1,44 @@
 import SwiftUI
 
+/// Reports global frames of visible toolbar surfaces so tests verify layout and hit-testing without guessed coordinates.
+struct ToolbarBarFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] { [:] }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// Caps a view's maximum width/height while hugging its natural content size when smaller.
+struct MaxSizeLayout: Layout {
+    var maxWidth: CGFloat?
+    var maxHeight: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let size = child.sizeThatFits(ProposedViewSize(width: cap(proposal.width, maxWidth), height: cap(proposal.height, maxHeight)))
+        return CGSize(width: maxWidth.map { min(size.width, $0) } ?? size.width, height: maxHeight.map { min(size.height, $0) } ?? size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
+    }
+
+    private func cap(_ proposed: CGFloat?, _ limit: CGFloat?) -> CGFloat? {
+        switch (proposed, limit) {
+        case let (p?, l?): min(p, l)
+        case let (p?, nil): p
+        case let (nil, l?): l
+        case (nil, nil): nil
+        }
+    }
+}
+
+extension View {
+    func reportToolbarFrame(_ id: String) -> some View {
+        background(GeometryReader { proxy in Color.clear.allowsHitTesting(false).preference(key: ToolbarBarFramesKey.self, value: [id: proxy.frame(in: .global)]) })
+    }
+}
+
 /// Hosts both InkForge editor toolbars (`floating` and `topSticky`) above any canvas/content view.
 /// Only the visible bar surfaces intercept touches, so everything beside them passes through to `content`.
 public struct EditorToolbarHostView<Content: View>: View {
@@ -9,7 +48,6 @@ public struct EditorToolbarHostView<Content: View>: View {
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
     private let content: Content
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingCustomizationSheet = false
 
@@ -25,7 +63,10 @@ public struct EditorToolbarHostView<Content: View>: View {
     public var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay { GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets) } }
+            .overlay {
+                GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets) }
+                    .ignoresSafeArea()
+            }
             .sheet(isPresented: $showingCustomizationSheet) {
                 ToolbarCustomizationSheet(model: toolbarModel, availableItems: availableItems, accentTheme: accentTheme, onDismiss: { showingCustomizationSheet = false })
             }
@@ -42,19 +83,11 @@ public struct EditorToolbarHostView<Content: View>: View {
             }
             .frame(width: size.width, height: size.height, alignment: .top)
         } else if toolbarModel.style == .floating {
-            FloatingToolBarView(
-                toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems,
-                containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme,
-                callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true }
-            )
+            FloatingToolBarView(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
         } else {
             VStack(spacing: 0) {
-                StickyTopFunctionBar(
-                    toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems,
-                    availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks,
-                    onOpenCustomization: { showingCustomizationSheet = true }
-                )
-                .padding(.top, safeAreaInsets.top)
+                StickyTopFunctionBar(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
+                    .padding(.top, safeAreaInsets.top)
                 Spacer(minLength: 0)
             }
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -62,20 +95,11 @@ public struct EditorToolbarHostView<Content: View>: View {
     }
 
     private var exitReadingModePill: some View {
-        Button {
-            withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) {
-                toolbarModel.setReadingFocusMode(false)
-            }
-        } label: {
+        Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.setReadingFocusMode(false) } } label: {
             Label("Exit Reading Mode", systemImage: "book.closed")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(InkTheme.textPrimary)
-                .padding(.horizontal, 16)
-                .frame(minWidth: 156, minHeight: InkTheme.HIG.minimumTapTarget)
-                .inkGlassCapsuleSurface()
+                .font(.subheadline.weight(.semibold)).foregroundStyle(InkTheme.textPrimary)
+                .padding(.horizontal, 16).frame(minWidth: 156, minHeight: InkTheme.HIG.minimumTapTarget).inkGlassCapsuleSurface()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Exit Reading Mode")
-        .accessibilityIdentifier("toolbar.exitReadingMode")
+        .buttonStyle(.plain).accessibilityLabel("Exit Reading Mode").accessibilityIdentifier("toolbar.exitReadingMode")
     }
 }

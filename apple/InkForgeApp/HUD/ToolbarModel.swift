@@ -27,19 +27,13 @@ public enum DockEdge: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 }
 
 /// Logical container for a toolbar action item.
-public enum ToolbarBlock: String, CaseIterable, Hashable, Sendable {
-    case leading, trailing, hidden
-}
+public enum ToolbarBlock: String, CaseIterable, Hashable, Sendable { case leading, trailing, hidden }
 
 /// Host-supplied description of an available toolbar action button.
 public struct ToolbarItemSpec: Identifiable, Sendable {
-    public let id: String
-    public let title: String
-    public let systemImage: String
-    public let isEnabled: Bool
-    public let isSelected: Bool
+    public let id, title, systemImage: String
+    public let isEnabled, isSelected: Bool
     public let action: @MainActor () -> Void
-
     public init(id: String, title: String, systemImage: String, isEnabled: Bool = true, isSelected: Bool = false, action: @escaping @MainActor () -> Void) {
         self.id = id
         self.title = title
@@ -67,25 +61,17 @@ public struct ToolbarPenCaseCallbacks {
 
 /// Available items resolved into visible leading/trailing blocks and hidden items.
 public struct ResolvedToolbarBlocks: Sendable {
-    public let leading: [ToolbarItemSpec]
-    public let trailing: [ToolbarItemSpec]
-    public let hidden: [ToolbarItemSpec]
+    public let leading, trailing, hidden: [ToolbarItemSpec]
 }
 
 /// Pure result describing which item IDs fit directly on the bar and which move to `•••`.
 public struct ToolbarBarLayoutPlan: Equatable, Sendable {
-    public let visibleLeadingIDs: [String]
-    public let visibleTrailingIDs: [String]
-    public let overflowIDs: [String]
+    public let visibleLeadingIDs, visibleTrailingIDs, overflowIDs: [String]
 }
 
 /// Pure width-fitting and overflow calculation for sticky and floating function bars.
 public enum ToolbarOverflowLayout: Sendable {
-    public static func plan(
-        leadingIDs: [String], trailingIDs: [String], hiddenIDs: [String],
-        availableWidth: CGFloat, itemWidth: CGFloat = 44, itemSpacing: CGFloat = 4,
-        blockGap: CGFloat = 12, pinnedIDs: Set<String> = [ToolbarModel.pinnedBackItemID]
-    ) -> ToolbarBarLayoutPlan {
+    public static func plan(leadingIDs: [String], trailingIDs: [String], hiddenIDs: [String], availableWidth: CGFloat, itemWidth: CGFloat = 44, itemSpacing: CGFloat = 4, blockGap: CGFloat = 12, pinnedIDs: Set<String> = [ToolbarModel.pinnedBackItemID]) -> ToolbarBarLayoutPlan {
         let safeWidth = availableWidth.isFinite ? max(availableWidth, 0) : 0
         let step = itemWidth.isFinite ? max(itemWidth, 1) : 44
         let spacing = itemSpacing.isFinite ? max(itemSpacing, 0) : 0
@@ -96,21 +82,15 @@ public enum ToolbarOverflowLayout: Sendable {
         let cleanHidden = hiddenIDs.filter { !$0.isEmpty && !pinnedIDs.contains($0) && seen.insert($0).inserted }
         var spilledTrail: [String] = []
         var spilledLead: [String] = []
-
         func neededWidth() -> CGFloat {
             let leadW = visLead.isEmpty ? 0 : CGFloat(visLead.count) * step + CGFloat(visLead.count - 1) * spacing
             let trailW = visTrail.isEmpty ? 0 : CGFloat(visTrail.count) * step + CGFloat(visTrail.count - 1) * spacing
             return leadW + ((!visLead.isEmpty && !visTrail.isEmpty) ? gap : 0) + trailW
         }
-
         while neededWidth() > safeWidth {
-            if let idx = visTrail.lastIndex(where: { !pinnedIDs.contains($0) }) {
-                spilledTrail.append(visTrail.remove(at: idx))
-            } else if let idx = visLead.lastIndex(where: { !pinnedIDs.contains($0) }) {
-                spilledLead.append(visLead.remove(at: idx))
-            } else {
-                break
-            }
+            if let idx = visTrail.lastIndex(where: { !pinnedIDs.contains($0) }) { spilledTrail.append(visTrail.remove(at: idx)) }
+            else if let idx = visLead.lastIndex(where: { !pinnedIDs.contains($0) }) { spilledLead.append(visLead.remove(at: idx)) }
+            else { break }
         }
         return ToolbarBarLayoutPlan(visibleLeadingIDs: visLead, visibleTrailingIDs: visTrail, overflowIDs: Array(spilledLead.reversed() + spilledTrail.reversed() + cleanHidden))
     }
@@ -197,13 +177,8 @@ public final class ToolbarModel {
     public func setReadingFocusMode(_ enabled: Bool) { applyMutation { $0.reading_focus_mode = enabled } }
     public func canHideItem(id: String) -> Bool { id != Self.pinnedBackItemID }
 
-    @discardableResult
-    public func hideItem(id: String) -> Bool { moveItem(id: id, to: .hidden) }
-
-    @discardableResult
-    public func showItem(id: String, in block: ToolbarBlock = .trailing, availableIDs: [String] = []) -> Bool {
-        moveItem(id: id, to: block, at: nil, availableIDs: availableIDs)
-    }
+    @discardableResult public func hideItem(id: String) -> Bool { moveItem(id: id, to: .hidden) }
+    @discardableResult public func showItem(id: String, in block: ToolbarBlock = .trailing, availableIDs: [String] = []) -> Bool { moveItem(id: id, to: block, at: nil, availableIDs: availableIDs) }
 
     @discardableResult
     public func moveItem(id: String, to targetBlock: ToolbarBlock, at visibleIndex: Int? = nil, availableIDs: [String] = []) -> Bool {
@@ -220,9 +195,7 @@ public final class ToolbarModel {
                 var visible = cfg[keyPath: path].filter { known.contains($0) }
                 visible.insert(trimmed, at: min(max(visibleIndex, 0), visible.count))
                 cfg[keyPath: path] = Self.replacingVisibleOrder(in: cfg[keyPath: path], availableSet: known, newVisibleOrder: visible)
-            } else {
-                cfg[keyPath: path].append(trimmed)
-            }
+            } else { cfg[keyPath: path].append(trimmed) }
         }
         return true
     }
@@ -334,9 +307,7 @@ public final class ToolbarModel {
         onChange?(payload)
     }
 
-    private static func cleanSet(_ ids: [String]) -> Set<String> {
-        Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
-    }
+    private static func cleanSet(_ ids: [String]) -> Set<String> { Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }) }
 
     private static func cleanIDs(_ ids: [String], seen: inout Set<String>) -> [String] {
         ids.compactMap { raw in
@@ -361,9 +332,7 @@ public final class ToolbarModel {
                 guard idx < newVisibleOrder.count else { continue }
                 result.append(newVisibleOrder[idx])
                 idx += 1
-            } else {
-                result.append(id)
-            }
+            } else { result.append(id) }
         }
         result.append(contentsOf: newVisibleOrder.dropFirst(idx))
         return result

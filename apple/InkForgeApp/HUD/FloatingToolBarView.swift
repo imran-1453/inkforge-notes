@@ -52,7 +52,7 @@ public struct FloatingToolBarView: View {
     public var body: some View {
         let rect = safeRect
         let topClearance = capsuleSize.height + ToolbarDockingGeometry.edgeInset + 8
-        let effectiveCluster = resolvedClusterSize(in: rect)
+        let effectiveCluster = resolvedClusterSize(in: rect, topClearance: topClearance)
         let baseCenter = freeCenter.map { ToolbarDockingGeometry.clampedCenter($0, itemSize: effectiveCluster, in: rect) }
             ?? ToolbarDockingGeometry.dockedCenter(for: toolbarModel.dockEdge, itemSize: effectiveCluster, in: rect, topClearance: topClearance, isRightToLeft: isRTL)
         let rawCenter = CGPoint(x: baseCenter.x + dragTranslation.width, y: baseCenter.y + dragTranslation.height)
@@ -60,14 +60,12 @@ public struct FloatingToolBarView: View {
         let snapPreview = isDragging ? ToolbarDockingGeometry.nearestEdge(for: liveCenter, in: rect, isRightToLeft: isRTL) : nil
 
         ZStack(alignment: .topLeading) {
-            if let snapPreview {
-                edgeLandingIndicator(for: snapPreview, in: rect).allowsHitTesting(false).transition(.opacity)
-            }
+            if let snapPreview { edgeLandingIndicator(for: snapPreview, in: rect).allowsHitTesting(false).transition(.opacity) }
             functionCapsule(maxWidth: max(120, rect.width - 24))
                 .background(sizeMeasurer(key: FloatingSizeKey<CapsuleSizeTag>.self))
                 .onPreferenceChange(FloatingSizeKey<CapsuleSizeTag>.self) { if $0.width > 0 { capsuleSize = $0 } }
                 .offset(x: physicalOffsetX(rect.midX - capsuleSize.width * 0.5, childWidth: capsuleSize.width), y: rect.minY + ToolbarDockingGeometry.edgeInset)
-            penCaseCluster(in: rect, baseCenter: baseCenter)
+            penCaseCluster(in: rect, topClearance: topClearance, baseCenter: baseCenter)
                 .background(sizeMeasurer(key: FloatingSizeKey<ClusterSizeTag>.self))
                 .onPreferenceChange(FloatingSizeKey<ClusterSizeTag>.self) { if $0.width > 0 { clusterSize = $0 } }
                 .offset(x: physicalOffsetX(liveCenter.x - effectiveCluster.width * 0.5, childWidth: effectiveCluster.width), y: liveCenter.y - effectiveCluster.height * 0.5)
@@ -76,40 +74,48 @@ public struct FloatingToolBarView: View {
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.dockEdge)
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.isPenCaseCollapsed)
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.isQuickExtensionExpanded)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("toolbar.floating.container")
+        .accessibilityElement(children: .contain).accessibilityIdentifier("toolbar.floating.container")
     }
 
     private func functionCapsule(maxWidth: CGFloat) -> some View {
         let resolved = toolbarModel.resolvedBlocks(from: availableItems)
         let byID = Dictionary(availableItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let plan = ToolbarOverflowLayout.planSingleRow(itemIDs: resolved.leading.map(\.id) + resolved.trailing.map(\.id), hiddenIDs: resolved.hidden.map(\.id), availableWidth: max(0, maxWidth - 116))
+        let plan = ToolbarOverflowLayout.planSingleRow(itemIDs: resolved.leading.map(\.id) + resolved.trailing.map(\.id), hiddenIDs: resolved.hidden.map(\.id), availableWidth: max(0, maxWidth - 128))
         return HStack(spacing: 4) {
             ForEach(plan.visibleLeadingIDs, id: \.self) { id in
                 if let item = byID[id] {
                     ToolbarActionButton(item: item, toolbarModel: toolbarModel, accentTheme: accentTheme, circularHighlight: true, onOpenCustomization: onOpenCustomization)
                 }
             }
-            if !plan.visibleLeadingIDs.isEmpty {
-                Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 24).padding(.horizontal, 2)
-            }
+            if !plan.visibleLeadingIDs.isEmpty { Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 24).padding(.horizontal, 2) }
             ToolbarStyleToggleButton(toolbarModel: toolbarModel, accentTheme: accentTheme)
             ToolbarOverflowMenuButton(toolbarModel: toolbarModel, overflowIDs: plan.overflowIDs, byID: byID, availableIDs: availableItems.map(\.id), onDockEdge: { dock(to: $0) }, onOpenCustomization: onOpenCustomization)
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background { Capsule().fill(Color.clear).contentShape(Capsule()).onTapGesture {} }
-        .inkGlassCapsuleSurface()
-        .accessibilityIdentifier("toolbar.floating.functionBar")
+        .inkGlassCapsuleSurface().reportToolbarFrame("floating.functionBar").accessibilityIdentifier("toolbar.floating.functionBar")
     }
 
-    private func penCaseCluster(in rect: CGRect, baseCenter: CGPoint) -> some View {
+    private func penCaseCluster(in rect: CGRect, topClearance: CGFloat, baseCenter: CGPoint) -> some View {
         let orientation = toolbarModel.dockEdge.orientation
+        let usableW = max(120, rect.width - ToolbarDockingGeometry.edgeInset * 2)
+        let usableH = max(120, rect.height - topClearance - ToolbarDockingGeometry.edgeInset * 2)
         let collapsed = Binding(get: { toolbarModel.isPenCaseCollapsed }, set: { toolbarModel.setPenCaseCollapsed($0) })
-        let drag = penCaseDragGesture(baseCenter: baseCenter, in: rect)
-        let penCaseCore = CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
-            .frame(maxWidth: orientation == .horizontal ? max(160, rect.width - 76) : nil, maxHeight: orientation == .vertical ? max(180, rect.height - 140) : nil)
-        let quickStrip = QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
-            .frame(maxWidth: max(180, rect.width - (orientation == .vertical ? 132 : 36)))
+        let drag = penCaseDragGesture(baseCenter: baseCenter, in: rect, topClearance: topClearance)
+
+        let penCaseCore = MaxSizeLayout(maxWidth: orientation == .horizontal ? max(140, usableW - 100) : nil, maxHeight: orientation == .vertical ? max(140, usableH - 100) : nil) {
+            CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
+        }
+        .background {
+            if !toolbarModel.isPenCaseCollapsed { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
+        }
+        .reportToolbarFrame("floating.penCase")
+
+        let quickStrip = MaxSizeLayout(maxWidth: orientation == .vertical ? min(320, max(140, usableW - 82)) : usableW) {
+            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
+        }
+        .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
+        .reportToolbarFrame("floating.quickStrip")
 
         let content = Group {
             if toolbarModel.isPenCaseCollapsed {
@@ -142,9 +148,7 @@ public struct FloatingToolBarView: View {
             .accessibilityAction(named: "Move Pen Case to Bottom Edge") { dock(to: .bottom) }
             .accessibilityAction(named: "Move Pen Case to \(DockEdge.leading.accessibleTitle(isRightToLeft: isRTL)) Edge") { dock(to: .leading) }
             .accessibilityAction(named: "Move Pen Case to \(DockEdge.trailing.accessibleTitle(isRightToLeft: isRTL)) Edge") { dock(to: .trailing) }
-            .accessibilityAction(named: toolbarModel.isQuickExtensionExpanded ? "Hide Quick Strip" : "Show Quick Strip") {
-                toolbarModel.toggleQuickExtension()
-            }
+            .accessibilityAction(named: toolbarModel.isQuickExtensionExpanded ? "Hide Quick Strip" : "Show Quick Strip") { toolbarModel.toggleQuickExtension() }
             .accessibilityIdentifier("toolbar.floating.penCaseCluster")
     }
 
@@ -152,10 +156,9 @@ public struct FloatingToolBarView: View {
         Image(systemName: "line.3.horizontal")
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(InkTheme.textSecondary)
             .inkMinimumTapTarget().inkGlassCapsuleSurface()
+            .reportToolbarFrame("floating.dragHandle")
             .gesture(drag)
-            .onTapGesture(count: 2) {
-                withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.setPenCaseCollapsed(true) }
-            }
+            .onTapGesture(count: 2) { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.setPenCaseCollapsed(true) } }
             .accessibilityLabel("Move pen case")
             .accessibilityHint("Drag to move or double tap to collapse. Use actions to dock to another edge.")
             .accessibilityIdentifier("toolbar.floating.dragHandle")
@@ -163,15 +166,13 @@ public struct FloatingToolBarView: View {
 
     private var quickExtensionToggleButton: some View {
         let expanded = toolbarModel.isQuickExtensionExpanded
-        return Button {
-            withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleQuickExtension() }
-        } label: {
+        return Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { toolbarModel.toggleQuickExtension() } } label: {
             Image(systemName: expanded ? "slider.horizontal.below.rectangle" : "slider.horizontal.3")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(expanded ? accentTheme.override.primaryColor : InkTheme.textSecondary)
                 .inkMinimumTapTarget().inkGlassCapsuleSurface()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).reportToolbarFrame("floating.quickToggle")
         .accessibilityLabel(expanded ? "Hide quick thickness and color strip" : "Show quick thickness and color strip")
         .accessibilityIdentifier("toolbar.floating.quickExtensionToggle")
     }
@@ -188,13 +189,11 @@ public struct FloatingToolBarView: View {
         case .leading: CGPoint(x: isRTL ? rect.maxX - w - 4 : rect.minX + 4, y: rect.midY - h * 0.5)
         case .trailing: CGPoint(x: isRTL ? rect.minX + 4 : rect.maxX - w - 4, y: rect.midY - h * 0.5)
         }
-        return Capsule().fill(accent.opacity(0.85)).shadow(color: accent.opacity(0.45), radius: 8)
-            .frame(width: w, height: h)
-            .offset(x: physicalOffsetX(pos.x, childWidth: w), y: pos.y)
-            .accessibilityIdentifier("toolbar.floating.snapIndicator.\(edge.rawValue)")
+        return Capsule().fill(accent.opacity(0.85)).shadow(color: accent.opacity(0.45), radius: 8).frame(width: w, height: h)
+            .offset(x: physicalOffsetX(pos.x, childWidth: w), y: pos.y).accessibilityIdentifier("toolbar.floating.snapIndicator.\(edge.rawValue)")
     }
 
-    private func penCaseDragGesture(baseCenter: CGPoint, in rect: CGRect) -> some Gesture {
+    private func penCaseDragGesture(baseCenter: CGPoint, in rect: CGRect, topClearance: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
             .onChanged { value in
                 isDragging = true
@@ -202,15 +201,11 @@ public struct FloatingToolBarView: View {
             }
             .onEnded { value in
                 let raw = CGPoint(x: baseCenter.x + value.translation.width, y: baseCenter.y + value.translation.height)
-                let clamped = ToolbarDockingGeometry.clampedCenter(raw, itemSize: resolvedClusterSize(in: rect), in: rect)
+                let clamped = ToolbarDockingGeometry.clampedCenter(raw, itemSize: resolvedClusterSize(in: rect, topClearance: topClearance), in: rect)
                 let snapped = ToolbarDockingGeometry.nearestEdge(for: clamped, in: rect, isRightToLeft: isRTL)
                 withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) {
-                    if let snapped {
-                        freeCenter = nil
-                        toolbarModel.setDockEdge(snapped)
-                    } else {
-                        freeCenter = clamped
-                    }
+                    if let snapped { freeCenter = nil } else { freeCenter = clamped }
+                    if let snapped { toolbarModel.setDockEdge(snapped) }
                     dragTranslation = .zero
                     isDragging = false
                 }
@@ -224,14 +219,17 @@ public struct FloatingToolBarView: View {
         }
     }
 
-    private func resolvedClusterSize(in rect: CGRect) -> CGSize {
+    private func resolvedClusterSize(in rect: CGRect, topClearance: CGFloat) -> CGSize {
         if clusterSize.width > 0 && clusterSize.height > 0 { return clusterSize }
         if toolbarModel.isPenCaseCollapsed { return CGSize(width: 54, height: 54) }
+        let usableW = max(120, rect.width - 24)
+        let usableH = max(120, rect.height - topClearance - 24)
         let span = CGFloat(124 + penCaseModel.slots.count * 50)
         if toolbarModel.dockEdge.orientation == .horizontal {
-            return CGSize(width: min(span + 100, max(200, rect.width - 24)), height: toolbarModel.isQuickExtensionExpanded ? 132 : 68)
+            return CGSize(width: min(span + 100, usableW), height: toolbarModel.isQuickExtensionExpanded ? 132 : 68)
         }
-        return CGSize(width: toolbarModel.isQuickExtensionExpanded ? min(440, max(240, rect.width - 24)) : 74, height: min(span + 100, max(220, rect.height - 120)))
+        let sideW = toolbarModel.isQuickExtensionExpanded ? min(320, max(140, usableW - 82)) + 76 : 68
+        return CGSize(width: min(sideW, usableW), height: min(span + 100, usableH))
     }
 
     private func physicalOffsetX(_ physicalMinX: CGFloat, childWidth: CGFloat) -> CGFloat {
