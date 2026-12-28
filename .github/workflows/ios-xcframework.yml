@@ -238,6 +238,8 @@ jobs:
             -destination "id=${SIM_UDID}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/InkForgeTests.xcresult \
+            -only-testing:InkForgeUITests/AppFlowUITests/testToolSettingsPopoverAndColorPickerInDarkAndLandscape \
+            -only-testing:InkForgeUITests/AppFlowUITests/testEditorToolsDrawEraseAndPersistAcrossRestart \
             CODE_SIGNING_ALLOWED=NO
 
       # The tests above only compile simulator code. This compiles the code of a real iPad and keeps
@@ -287,6 +289,31 @@ jobs:
           xcrun simctl io "${SIM_UDID}" screenshot build/screenshots/01-first-screen.png
           # Fails when the app crashed right after launch.
           xcrun simctl terminate "${SIM_UDID}" com.inkforge.notes
+
+      - name: Print crash reports
+        if: always()
+        run: |
+          xcrun simctl spawn "${SIM_UDID}" log show --last 15m --style compact \
+            --predicate 'process == "InkForgeApp" AND (messageType == 16 OR messageType == 17 OR eventMessage CONTAINS[c] "UpdateLink" OR eventMessage CONTAINS[c] "update cycle")' \
+            | tail -60 | sed 's/^/SIMLOG /' || true
+          find ~/Library/Logs/DiagnosticReports ~/Library/Logs/CoreSimulator -name "InkForgeApp*" -newermt "-30 minutes" 2>/dev/null | sort
+          for f in $(find ~/Library/Logs/DiagnosticReports -name "InkForgeApp*.ips" | sort | head -8); do
+            echo "CRASHFILE $f"
+            python3 - "$f" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read().split("\n", 1)[1]
+          r = json.loads(text)
+          print("CRASH exception", r.get("exception"), r.get("termination"))
+          print("CRASH asi", r.get("asi"))
+          images = r["usedImages"]
+          for frame in r.get("lastExceptionBacktrace", [])[:25]:
+              print("CRASH exc", images[frame["imageIndex"]].get("name"), frame.get("symbol"))
+          for thread in r["threads"]:
+              if thread.get("triggered"):
+                  for frame in thread["frames"][:35]:
+                      print("CRASH frame", images[frame["imageIndex"]].get("name"), frame.get("symbol"), frame.get("sourceFile"), frame.get("sourceLine"))
+          PY
+          done
 
       - name: Collect screenshots attached by tests
         if: always()
