@@ -424,6 +424,7 @@ include = [
    - `InkEngine` ham C-ABI tutamacı **tekil sahiplik (unique ownership)** sözleşmesine tabidir: Swift tarafındaki `InkEngineHandle` sarmalayıcısı `OpaquePointer?` tutar, `deinit` veya `close()` içinde `ink_engine_destroy(ptr)` çağrısını **tam bir kez** yapıp tutamacı anında `nil` yapar (serbest bırakılmış bellek üzerinde *magic* okumak C/Rust'ta tanımsız davranış — UAF — olduğu için asla yapılmaz).
    - Her FFI girişinde `ptr.is_null()`, sentinel `(ptr as usize) == usize::MAX` (*Freenotes `ptr == 0 || ptr == -1` dersi*), `ptr.is_aligned()` ve `cap * size_of::<T>() <= isize::MAX` doğrulaması yapılır; `NULL` çağrıları paniksiz `InkFfiStatus::NullPointer (-1)` (hizasız/sentinel tutamaçlar `InkFfiStatus::InvalidHandle (-3)`) döner.
    - `ink_engine_destroy(NULL)` güvenli no-op'tur; Swift sarmalayıcısı `nil` sıfırlaması sonrası ikinci çağrıyı UAF üretmeden güvenle reddeder.
+   - **Motor belleği** istenen kapasiteye bağlıdır: `16.384 / 8.192` için yaklaşık `24 MiB`, `4.096 / 512` için `11,5 MiB`, `256 / 64` için `6 MiB` (`crates/ink-ffi/tests/engine_memory.rs`). Bütün çağrılar tek bir köşe tamponunu paylaşır. `ink_stroke_end`, `BufferTooSmall` sonrasında ağı saklamaz, yeni çağrıda aynı noktalardan yeniden çizer. En fazla `16.384` noktalı bir vuruş, sınıra yaklaştıkça daha uzun parçalarla çizilir.
 2. **Bit-Paketleme Sözleşmesi (`packing.rs`):**
    - `#[inline(always)] pub fn pack_delta(offset: u32, count: u32) -> u64 { ((offset as u64) << 32) | (count as u64) }`
    - Swift tarafında: `let offset = Int(packed >> 32)`, `let count = Int(packed & 0xFFFF_FFFF)`.
@@ -648,15 +649,16 @@ Swift, `ShaderTypes.h` dosyasını köprü başlığı (`apple/project.yml`) olm
   - `Erase`: `b*(1 - s.a)` (alfa dahil)
 - **Fosforlu kalemin `Automatic` modu** shader'da yoktur: çağıran açık kâğıtta `Multiply`, koyu kâğıtta `Screen` seçer.
 - **`activeOpacity`:** Bütün aktif vuruşa ek opaklıktır, normalde `1`. `BrushConfigC.opacity` buraya yazılmaz.
-- **Fırça opaklığı hangi yolda uygulanıyor?**
+- **Fırça opaklığı** her yolda köşe rengine veya `StampInstance.opacity` alanına işlenmiş gelir:
 
-  | C-ABI yolu | Desen/lazer fırçaları (teknik, kesikli, lazer) | Diğer fırçalar |
+  | C-ABI yolu | Şerit fırçaları (dolma, tükenmez, kaligrafi, fosforlu, desenli, bant, lazer) | Damga fırçaları (kurşun kalem, suluboya) |
   | :--- | :---: | :---: |
-  | `ink_tessellate_ribbon_into` | evet | evet; kurşun kalem ve suluboya hariç (damga yolunu kullan) |
-  | `ink_tessellate_stamps_into` | — | evet (`StampInstance.opacity`) |
-  | `ink_tessellate_into`, `ink_stroke_end` | evet | **hayır** |
+  | `ink_tessellate_ribbon_into`, `ink_tessellate_into`, `ink_stroke_end` | evet | köşe üretmez (`vertex_count = 0`) |
+  | `ink_tessellate_stamps_into` | damga üretmez (`stamp_count = 0`) | evet |
 
-  Son satır bilinen bir Rust hatasıdır: `%35` fosforlu kalem bu yoldan alfa `1.0` ile gelir ve vuruş bitince opaklaşır. Aynı yol şeridi de baştan sona farklı kalınlıkta üretir (`3 pt` tükenmez kalem yaklaşık `4.2 pt`). `T-017`'den önce Rust'ta düzeltilmelidir; shader'da telafi edilmez.
+  Üç şerit yolu aynı ağı üretir; `ink_stroke_end` yalnızca son noktaları sadeleştirilmiş hâliyle çizer. `ink_stroke_export_points` fırçanın gerçek kalınlıklarını taşır ve `BrushEngine::render_persisted_stroke` ile aynı çizgiyi verir. Damga fırçalarında `ink_stroke_end` yamasındaki `dirty_min` / `dirty_max`, bitmiş vuruşun damgalarını kapsar; damgalar dışa aktarılan noktalardan yeniden üretilir.
+
+  `BufferTooSmall` yalnızca çağıranın tamponu küçükse döner. Vuruş motorun sabit alanına sığmıyorsa sonuç `OutOfMemory` olur, tampon büyütmek işe yaramaz. `ink_stroke_end` bu durumda da vuruşu bitirir: köşe yazmaz, ama noktalar sayfaya işlenir ve `ink_stroke_export_points` ile alınır.
 
 ### 4. Harmanlama (Blending) Durumları & Pipeline Kuralları
 
@@ -1281,29 +1283,39 @@ public enum MainThreadTripwire {
 #### C. Platform-Bağımsız Render Backend Trait'i (`crates/ink-contracts/src/render_backend.rs`)
 
 ```rust
-use crate::hot_path::{InkRibbonVertex, InkVertex, StampInstance};
+use crate::{InkRibbonVertex, InkVertex, StampInstance};
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlendMode {
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DrawBlendMode {
     SourceOver = 0,
-    Multiply = 1,
+    Maximum = 1,
     DestinationOut = 2,
 }
 
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompositeMode {
+    SourceOver = 0,
+    Multiply = 1,
+    Erase = 2,
+    Screen = 3,
+}
+
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ViewportCamera {
-    pub pan_x: f32,
-    pub pan_y: f32,
-    pub zoom_scale: f32,
+    pub pan_x: f32,               // Visible area top-left X in page points (Y down)
+    pub pan_y: f32,               // Visible area top-left Y in page points (Y down)
+    pub zoom_scale: f32,          // Drawable pixels per page point (display scale included)
     pub viewport_w_px: u32,
     pub viewport_h_px: u32,
     pub display_rotation_deg: u16, // Android SurfaceFlinger pre-rotation / iPad orientation
+    pub reserved: u16,             // Explicit C-ABI trailing padding (must be 0)
 }
 
 /// Rust çekirdeğinin hem iPadOS Metal 3 hem gelecek Android GLES 3.2 (GLFrontBufferedRenderer)
-/// hem de Windows ink-sandbox (egui/wgpu) ile aynı tampon sözleşmesini paylaşmasını sağlar.
+/// hem de Windows ink-sandbox ile aynı tampon sözleşmesini paylaşmasını sağlar.
 pub trait CanvasRenderBackend {
     type BufferHandle: Copy;
     type TextureHandle: Copy;
@@ -1313,9 +1325,10 @@ pub trait CanvasRenderBackend {
     fn upload_ribbon_vertices(&mut self, slot: usize, verts: &[InkRibbonVertex]) -> Result<Self::BufferHandle, Self::Error>;
     fn upload_full_vertices(&mut self, slot: usize, verts: &[InkVertex]) -> Result<Self::BufferHandle, Self::Error>;
     fn upload_stamp_instances(&mut self, slot: usize, stamps: &[StampInstance]) -> Result<Self::BufferHandle, Self::Error>;
-    fn draw_ribbon(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: BlendMode) -> Result<(), Self::Error>;
-    fn draw_stamps(&mut self, buf: Self::BufferHandle, count: u32, tex: Option<Self::TextureHandle>, blend: BlendMode) -> Result<(), Self::Error>;
-    fn composite_dual_layer(&mut self, base: Self::TextureHandle, active: Option<Self::TextureHandle>, blend: BlendMode, dark_mode_strength: f32) -> Result<(), Self::Error>;
+    fn draw_ribbon(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn draw_full(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn draw_stamps(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, largest_radii: [f32; 2], tex: Option<Self::TextureHandle>, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn composite_dual_layer(&mut self, base: Self::TextureHandle, active: Option<Self::TextureHandle>, blend: CompositeMode, active_opacity: f32) -> Result<(), Self::Error>;
     fn present_low_latency(&mut self) -> Result<(), Self::Error>; // iPad: UIUpdateLink | Android: ASurfaceTransaction front-buffer
 }
 ```

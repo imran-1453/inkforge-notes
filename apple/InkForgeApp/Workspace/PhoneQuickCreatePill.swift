@@ -31,25 +31,27 @@ public struct PhoneQuickCreatePill: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Create a new note")
 
-            Divider()
-                .frame(height: 24)
-                .overlay(InkTheme.dividerSubtle)
+            if viewModel.canRecordVoice {
+                Divider()
+                    .frame(height: 24)
+                    .overlay(InkTheme.dividerSubtle)
 
-            Button {
-                viewModel.startVoiceNote()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "mic.fill")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Voice")
-                        .font(.subheadline.weight(.medium))
+                Button {
+                    viewModel.startVoiceNote()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "mic.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Voice")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(InkTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .inkMinimumTapTarget()
                 }
-                .foregroundStyle(InkTheme.textPrimary)
-                .padding(.horizontal, 14)
-                .inkMinimumTapTarget()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Start a voice-synced note")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Start a voice-synced note")
         }
         .padding(6)
         .inkGlassCapsuleSurface()
@@ -70,7 +72,7 @@ public struct QuickCreateNoteSheet: View {
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
-        _selectedTemplate = State(initialValue: viewModel.defaultPaperTemplate)
+        _selectedTemplate = State(initialValue: viewModel.canChooseTemplate ? viewModel.defaultPaperTemplate : .blank)
         if case .folder(let fid) = viewModel.selectedSection {
             _selectedFolderID = State(initialValue: fid)
         } else {
@@ -103,24 +105,47 @@ public struct QuickCreateNoteSheet: View {
                     Button("Cancel") {
                         dismiss()
                     }
+                    .disabled(viewModel.isCreatingNote)
                     .inkMinimumTapTarget()
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        let note = viewModel.createNote(
-                            title: noteTitle,
-                            folderID: selectedFolderID,
-                            template: selectedTemplate
-                        )
-                        dismiss()
-                        viewModel.openNote(note)
+                        Task {
+                            // On failure the sheet stays open and shows why.
+                            guard let note = await viewModel.createNote(
+                                title: noteTitle,
+                                folderID: selectedFolderID,
+                                template: selectedTemplate
+                            ) else { return }
+                            dismiss()
+                            viewModel.openNote(note)
+                        }
                     }
+                    .disabled(viewModel.isCreatingNote)
                     .font(.headline)
                     .inkMinimumTapTarget()
                 }
             }
+            .alert(
+                "Workspace Notice",
+                isPresented: Binding(
+                    get: { viewModel.alertMessage != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.alertMessage = nil
+                        }
+                    }
+                )
+            ) {
+                Button("OK", role: .cancel) {
+                    viewModel.alertMessage = nil
+                }
+            } message: {
+                Text(viewModel.alertMessage ?? "")
+            }
         }
         .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(viewModel.isCreatingNote)
     }
 
     private var paperPreviewColumn: some View {
@@ -182,13 +207,15 @@ public struct QuickCreateNoteSheet: View {
                 .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
 
-            Section("Paper Template") {
-                Picker("Template", selection: $selectedTemplate) {
-                    ForEach(WorkspacePaperTemplateOption.allCases) { option in
-                        Text(option.rawValue).tag(option)
+            if viewModel.canChooseTemplate {
+                Section("Paper Template") {
+                    Picker("Template", selection: $selectedTemplate) {
+                        ForEach(WorkspacePaperTemplateOption.allCases) { option in
+                            Text(option.rawValue).tag(option)
+                        }
                     }
+                    .pickerStyle(.inline)
                 }
-                .pickerStyle(.inline)
             }
         }
     }

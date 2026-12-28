@@ -191,6 +191,88 @@ fn test_fts5_turkish_diacritic_search() {
     }
 }
 
+fn page_row(doc_id: &str, page_id: &str, stroke_count: i64) -> PageRow {
+    PageRow {
+        id: page_id.to_owned(),
+        document_id: doc_id.to_owned(),
+        order_key: LexoRank::between(None, None).expect("rank").into_string(),
+        width_pt: f64::from(ISO_A4_PT.width_pt),
+        height_pt: f64::from(ISO_A4_PT.height_pt),
+        rotation_deg: 0,
+        template_json: None,
+        pdf_hash: None,
+        pdf_page_index: None,
+        stroke_count,
+        ocr_dirty: false,
+        updated_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn sync_document_pages_matches_the_package_or_changes_nothing() {
+    let mut engine = StorageEngine::open_in_memory().expect("open");
+    let doc = engine
+        .create_document_with_page(
+            &NewDocument::new("doc", None, "Note", "doc.lnote"),
+            &page_row("doc", "old", 5),
+        )
+        .expect("create");
+    assert_eq!(doc.page_count, 1);
+    engine
+        .index_fts_text("doc", "old", "handwriting", "gravity")
+        .expect("index");
+    let find = |engine: &StorageEngine| {
+        let query = SearchQuery {
+            text: "gravity".to_owned(),
+            folder_id: None,
+            include_locked: false,
+            limit: 10,
+        };
+        engine.search_fts5(&query).expect("search").len()
+    };
+    assert_eq!(find(&engine), 1);
+
+    let order = ["a".to_owned(), "b".to_owned()];
+    let mut bad = page_row("doc", "b", 2);
+    bad.width_pt = -1.0;
+    let before = engine.list_pages("doc").expect("list");
+    for second in [bad, page_row("other", "b", 2)] {
+        assert!(engine
+            .sync_document_pages("doc", &order, &[page_row("doc", "a", 1), second])
+            .is_err());
+        assert_eq!(engine.list_pages("doc").expect("list"), before);
+    }
+
+    engine
+        .sync_document_pages(
+            "doc",
+            &order,
+            &[page_row("doc", "a", 1), page_row("doc", "b", 2)],
+        )
+        .expect("sync");
+    let pages = engine.list_pages("doc").expect("list");
+    let counts: Vec<_> = pages
+        .iter()
+        .map(|p| (p.id.as_str(), p.stroke_count))
+        .collect();
+    assert_eq!(counts, [("a", 1), ("b", 2)]);
+    assert_eq!(find(&engine), 0, "text of a removed page is still found");
+    let row = engine.get_document("doc").expect("get").expect("row");
+    assert_eq!(row.page_count, 2);
+    // An old edit time never makes the document look older.
+    assert_eq!(row.updated_at_ms, doc.updated_at_ms);
+}
+
+#[test]
+fn create_document_with_page_is_all_or_nothing() {
+    let mut engine = StorageEngine::open_in_memory().expect("open");
+    let mut page = page_row("doc", "p", 0);
+    page.rotation_deg = 45;
+    let new_doc = NewDocument::new("doc", None, "Note", "doc.lnote");
+    assert!(engine.create_document_with_page(&new_doc, &page).is_err());
+    assert_eq!(engine.get_document("doc").expect("get"), None);
+}
+
 #[test]
 fn test_rtree_spatial_region_lookup() {
     let mut engine = StorageEngine::open_in_memory().expect("open in-memory");
@@ -1059,4 +1141,200 @@ fn test_storage_engine_facade_end_to_end() {
     assert_eq!(moved_count, 2);
 
     assert_pages_and_bookmarks_flow(&mut engine, &d1.id);
+}
+
+#[test]
+fn test_restore_folder_restores_subtree_and_documents() {
+    let mut engine = StorageEngine::open_in_memory().expect("open in-memory");
+    let t_trash = 1_700_000_000_000_i64;
+    let t_restore = 1_700_000_010_000_i64;
+
+    engine
+        .create_folder(&NewFolder::new("f-root", None, "Kök Klasör"))
+        .expect("create root folder");
+    engine
+        .create_folder(&NewFolder::new(
+            "f-child",
+            Some("f-root".to_owned()),
+            "Alt Klasör",
+        ))
+        .expect("create child folder");
+    engine
+        .create_folder(&NewFolder::new(
+            "f-grandchild",
+            Some("f-child".to_owned()),
+            "Torun Klasör",
+        ))
+        .expect("create grandchild folder");
+    engine
+        .create_folder(&NewFolder::new("f-other", None, "Diğer Klasör"))
+        .expect("create unrelated folder");
+
+    engine
+        .create_document(&NewDocument::new(
+            "doc-root-folder",
+            Some("f-root".to_owned()),
+            "Kök Klasör Notu",
+            "doc-root-folder.lnote",
+        ))
+        .expect("create root folder doc");
+    engine
+        .create_document(&NewDocument::new(
+            "doc-child-folder",
+            Some("f-child".to_owned()),
+            "Alt Klasör Notu",
+            "doc-child-folder.lnote",
+        ))
+        .expect("create child folder doc");
+    engine
+        .create_document(&NewDocument::new(
+            "doc-grandchild-folder",
+            Some("f-grandchild".to_owned()),
+            "Torun Klasör Notu",
+            "doc-grandchild-folder.lnote",
+        ))
+        .expect("create grandchild folder doc");
+    engine
+        .create_document(&NewDocument::new(
+            "doc-other",
+            Some("f-other".to_owned()),
+            "Diğer Not",
+            "doc-other.lnote",
+        ))
+        .expect("create unrelated doc");
+
+    engine
+        .soft_delete_folder("f-root", t_trash)
+        .expect("soft delete root subtree");
+    engine
+        .soft_delete_folder("f-other", t_trash)
+        .expect("soft delete unrelated subtree");
+
+    engine
+        .restore_folder("f-root", t_restore)
+        .expect("restore root subtree");
+
+    for fid in ["f-root", "f-child", "f-grandchild"] {
+        let folder = engine
+            .get_folder(fid)
+            .expect("get folder")
+            .expect("folder exists");
+        assert_eq!(folder.trashed_at_ms, None, "folder {fid} must be active");
+        assert_eq!(folder.updated_at_ms, t_restore);
+    }
+
+    for (did, expected_folder) in [
+        ("doc-root-folder", "f-root"),
+        ("doc-child-folder", "f-child"),
+        ("doc-grandchild-folder", "f-grandchild"),
+    ] {
+        let doc = engine
+            .get_document(did)
+            .expect("get doc")
+            .expect("doc exists");
+        assert_eq!(doc.trashed_at_ms, None, "doc {did} must be active");
+        assert_eq!(doc.folder_id.as_deref(), Some(expected_folder));
+        assert_eq!(doc.updated_at_ms, t_restore);
+    }
+
+    let other_folder = engine
+        .get_folder("f-other")
+        .expect("get other folder")
+        .expect("other folder exists");
+    assert_eq!(other_folder.trashed_at_ms, Some(t_trash));
+    let other_doc = engine
+        .get_document("doc-other")
+        .expect("get other doc")
+        .expect("other doc exists");
+    assert_eq!(other_doc.trashed_at_ms, Some(t_trash));
+}
+
+#[test]
+fn test_restore_document_moves_to_root_only_when_folder_trashed() {
+    let mut engine = StorageEngine::open_in_memory().expect("open in-memory");
+    let t_trash = 1_700_000_000_000_i64;
+    let t_restore = 1_700_000_020_000_i64;
+
+    engine
+        .create_folder(&NewFolder::new("f-trashed", None, "Çöpteki Klasör"))
+        .expect("create trashed folder");
+    engine
+        .create_folder(&NewFolder::new("f-active", None, "Etkin Klasör"))
+        .expect("create active folder");
+
+    engine
+        .create_document(&NewDocument::new(
+            "doc-in-trashed-folder",
+            Some("f-trashed".to_owned()),
+            "Çöp Klasördeki Not",
+            "doc-in-trashed-folder.lnote",
+        ))
+        .expect("create doc in trashed folder");
+    engine
+        .create_document(&NewDocument::new(
+            "doc-in-active-folder",
+            Some("f-active".to_owned()),
+            "Etkin Klasördeki Not",
+            "doc-in-active-folder.lnote",
+        ))
+        .expect("create doc in active folder");
+    engine
+        .create_document(&NewDocument::new(
+            "doc-in-root",
+            None,
+            "Kökteki Not",
+            "doc-in-root.lnote",
+        ))
+        .expect("create root doc");
+
+    engine
+        .soft_delete_folder("f-trashed", t_trash)
+        .expect("soft delete f-trashed");
+    engine
+        .soft_delete_document("doc-in-active-folder", t_trash)
+        .expect("soft delete doc in active folder");
+    engine
+        .soft_delete_document("doc-in-root", t_trash)
+        .expect("soft delete root doc");
+
+    // 1. Document in a still-trashed folder moves to root; folder stays trashed.
+    engine
+        .restore_document("doc-in-trashed-folder", t_restore)
+        .expect("restore doc from trashed folder");
+    let doc_from_trashed = engine
+        .get_document("doc-in-trashed-folder")
+        .expect("get doc from trashed folder")
+        .expect("doc exists");
+    assert_eq!(doc_from_trashed.trashed_at_ms, None);
+    assert_eq!(doc_from_trashed.folder_id, None);
+    assert_eq!(doc_from_trashed.updated_at_ms, t_restore);
+    let trashed_folder = engine
+        .get_folder("f-trashed")
+        .expect("get trashed folder")
+        .expect("folder exists");
+    assert_eq!(trashed_folder.trashed_at_ms, Some(t_trash));
+
+    // 2. Document in an active folder keeps its folder_id.
+    engine
+        .restore_document("doc-in-active-folder", t_restore + 1)
+        .expect("restore doc in active folder");
+    let doc_in_active = engine
+        .get_document("doc-in-active-folder")
+        .expect("get doc in active folder")
+        .expect("doc exists");
+    assert_eq!(doc_in_active.trashed_at_ms, None);
+    assert_eq!(doc_in_active.folder_id.as_deref(), Some("f-active"));
+    assert_eq!(doc_in_active.updated_at_ms, t_restore + 1);
+
+    // 3. Root document stays in root.
+    engine
+        .restore_document("doc-in-root", t_restore + 2)
+        .expect("restore root doc");
+    let root_doc = engine
+        .get_document("doc-in-root")
+        .expect("get root doc")
+        .expect("doc exists");
+    assert_eq!(root_doc.trashed_at_ms, None);
+    assert_eq!(root_doc.folder_id, None);
+    assert_eq!(root_doc.updated_at_ms, t_restore + 2);
 }

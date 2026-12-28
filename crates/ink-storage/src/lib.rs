@@ -3,6 +3,7 @@
 //!
 //! Owned by Dev B (Süleyman). See `docs/specs/05_document_format_storage_and_undo.md` (`T-027`..`T-028`).
 
+pub mod assets;
 pub mod db;
 pub mod doc_repo;
 pub mod error;
@@ -12,6 +13,7 @@ pub mod migrations;
 pub mod page_repo;
 pub mod search_repo;
 pub mod sync_repo;
+pub mod template;
 pub mod trash_repo;
 pub mod ui_prefs_repo;
 
@@ -158,6 +160,14 @@ impl StorageEngine {
         doc_repo::create_document(self.db.conn_mut(), new_doc)
     }
 
+    pub fn create_document_with_page(
+        &mut self,
+        new_doc: &NewDocument,
+        first_page: &PageRow,
+    ) -> Result<DocumentRow, StorageError> {
+        doc_repo::create_document_with_page(self.db.conn_mut(), new_doc, first_page)
+    }
+
     pub fn get_document(&self, doc_id: &str) -> Result<Option<DocumentRow>, StorageError> {
         doc_repo::get_document(self.db.conn(), doc_id)
     }
@@ -244,6 +254,15 @@ impl StorageEngine {
 
     pub fn upsert_page(&self, page: &PageRow) -> Result<(), StorageError> {
         page_repo::upsert_page(self.db.conn(), page)
+    }
+
+    pub fn sync_document_pages(
+        &mut self,
+        document_id: &str,
+        page_order: &[String],
+        changed: &[PageRow],
+    ) -> Result<(), StorageError> {
+        page_repo::sync_document_pages(self.db.conn_mut(), document_id, page_order, changed)
     }
 
     pub fn list_pages(&self, document_id: &str) -> Result<Vec<PageRow>, StorageError> {
@@ -438,3 +457,6 @@ mod tests {
         assert!((ISO_A4_PT.height_pt - 841.89).abs() < 1e-3);
     }
 }
+
+/// Authenticated note storage and workspace vault sessions.
+pub mod vault;

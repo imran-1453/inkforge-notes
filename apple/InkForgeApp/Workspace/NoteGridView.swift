@@ -56,7 +56,16 @@ public struct NoteGridView: View {
                 }
 
                 if viewModel.visibleNotes.isEmpty {
-                    emptyStateView
+                    switch viewModel.loadState {
+                    case .loading:
+                        ProgressView("Loading notes…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                    case .failed(let reason):
+                        loadFailureView(reason)
+                    case .loaded:
+                        emptyStateView
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         if !viewModel.visibleSubfolders.isEmpty {
@@ -143,6 +152,34 @@ public struct NoteGridView: View {
             }
             .accessibilityLabel("Sort options and folder pinning")
         }
+    }
+
+    private func loadFailureView(_ reason: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.largeTitle)
+                .foregroundStyle(InkTheme.textTertiary)
+
+            Text("Could Not Load Your Notes")
+                .font(.headline)
+                .foregroundStyle(InkTheme.textPrimary)
+
+            Text(reason)
+                .font(.subheadline)
+                .foregroundStyle(InkTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+
+            Button {
+                viewModel.reload()
+            } label: {
+                Text("Try Again")
+                    .font(.subheadline.weight(.semibold))
+                    .inkMinimumTapTarget()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
     }
 
     private var emptyStateView: some View {

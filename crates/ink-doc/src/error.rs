@@ -71,6 +71,10 @@ pub enum DocError {
     #[error("zip security violation: {0}")]
     ZipSecurityViolation(String),
 
+    /// A package path is a link, a reparse point or not the kind of file it should be.
+    #[error("unsafe path in package: {0}")]
+    UnsafePath(String),
+
     /// Post-save read-back verification failed; a spare recovery copy was written.
     #[error(
         "post-save verification failed ({reason}); spare recovery copy written to {recovery_path}"
@@ -111,6 +115,7 @@ impl From<DocError> for InkCoreError {
             | DocError::ChunkChecksumMismatch { .. }
             | DocError::MissingPdf(_)
             | DocError::ZipSecurityViolation(_)
+            | DocError::UnsafePath(_)
             | DocError::PostSaveVerificationFailed { .. } => Self::CorruptPackage {
                 detail: err.to_string(),
             },
@@ -175,6 +180,7 @@ mod tests {
             },
             DocError::MissingPdf("c".repeat(64)),
             DocError::ZipSecurityViolation("zip-slip".to_string()),
+            DocError::UnsafePath("link at pages".to_string()),
             DocError::PostSaveVerificationFailed {
                 recovery_path: "/tmp/rec.lnote".to_string(),
                 reason: "count mismatch".to_string(),

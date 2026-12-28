@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::MetaDatabase;
 use crate::error::StorageError;
 use crate::lexorank::LexoRank;
+use crate::page_repo::{write_page_row, PageRow};
 
 /// Workspace document sort order (`docs/specs/05_document_format_storage_and_undo.md` §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,6 +167,35 @@ pub fn create_document(
     conn: &mut Connection,
     new_doc: &NewDocument,
 ) -> Result<DocumentRow, StorageError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created = insert_document(&tx, new_doc)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+/// Creates a document row and the row of its first page in one transaction, so a failure leaves
+/// neither behind.
+pub fn create_document_with_page(
+    conn: &mut Connection,
+    new_doc: &NewDocument,
+    first_page: &PageRow,
+) -> Result<DocumentRow, StorageError> {
+    if first_page.document_id != new_doc.id || new_doc.page_count != 1 {
+        return Err(StorageError::InvalidArgument(
+            "first page must belong to a one-page document".to_owned(),
+        ));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created = insert_document(&tx, new_doc)?;
+    write_page_row(&tx, first_page)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+fn insert_document(
+    tx: &Transaction<'_>,
+    new_doc: &NewDocument,
+) -> Result<DocumentRow, StorageError> {
     if new_doc.id.trim().is_empty() {
         return Err(StorageError::InvalidArgument(
             "document id must not be empty".to_owned(),
@@ -194,7 +224,6 @@ pub fn create_document(
     }
 
     let now_ms = MetaDatabase::now_unix_ms();
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let rank = if let Some(ref raw_key) = new_doc.order_key {
         LexoRank::parse(raw_key)?
@@ -248,15 +277,13 @@ pub fn create_document(
     )?;
 
     if rank.needs_rebalance() {
-        rebalance_folder_documents(&tx, new_doc.folder_id.as_deref(), now_ms)?;
+        rebalance_folder_documents(tx, new_doc.folder_id.as_deref(), now_ms)?;
     }
 
-    let created = get_document(&tx, &new_doc.id)?.ok_or_else(|| StorageError::NotFound {
+    get_document(tx, &new_doc.id)?.ok_or_else(|| StorageError::NotFound {
         entity: "document",
         id: new_doc.id.clone(),
-    })?;
-    tx.commit()?;
-    Ok(created)
+    })
 }
 
 /// Fetches a single document by its ULID.

@@ -484,6 +484,7 @@ pub unsafe extern "C" fn ink_eraser_drain_splits(
 3. **Çift başlatma, sonluluk ve zaman damgası doğrulaması (`InvalidArgument = -4`):** Aktif vuruş varken yeniden `ink_stroke_begin` çağrılması veya `ink_push_samples` içindeki herhangi bir `RawTouchSample` öğesinin kayan noktalı alanlarından (`x`, `y`, `force`, `altitude`, `azimuth`, `roll_angle`, `zoom_scale`, `timestamp_sec`) birinin sonlu olmaması (`NaN`/`±Inf`), `zoom_scale <= 0.0` olması ya da geriye giden / `u32` mikrosaniye aralığını aşan `timestamp_sec` taşıması durumunda tüm parti **atomik olarak** reddedilir (partinin son örneği geçersiz olsa dahi 0 örnek eklenir; `InkFfiStatus::InvalidArgument` döner ve `last_error` kilitlenir).
 4. **`BufferTooSmall (-2)` büyüt-ve-yinele garantisi:** `ink_tessellate_into`, `ink_tessellate_ribbon_into` veya `ink_stroke_end` çağrısında `out_cap` yetersizse bekleyen örnekler ve aktif vuruş durumu korunur; çağıran taraf yalnızca `ink_get_last_error(eng) == BufferTooSmall` (veya doğrudan `BufferTooSmall`) döndüğünde daha büyük tamponla aynı çağrıyı güvenle yineleyebilir.
 5. **Temiz iptal (`ink_stroke_cancel`) ve tamamen hatadan-dönebilir ön-tahsis:** `ink_stroke_cancel` yalnızca aktif vuruşun bekleyen örneklerini, canlı noktalarını ve son zaman damgasını sıfırlar (böylece sonraki vuruş `timestamp_sec = 0.0` ile temiz başlayabilir); son onaylı vuruş yeni bir `ink_stroke_end` tamamlanana kadar `ink_stroke_export_points` içinde korunur. `ink_engine_create`, `max_vertex_capacity` ve `max_stamp_capacity` değerlerini ABI üst sınırına (`min(u32::MAX, isize::MAX / size_of::<T>())`) karşı doğrular, tüm sıcak-yol vektörlerini `try_reserve_exact` ile ön-ayırır ve `InkEngine` nesnesinin kendisini de `std::alloc::alloc` ile hatadan dönebilir biçimde tahsis eder (OOM durumunda süreç sonlandırılmaz, `null` döner; sıcak yolda sıfır heap büyümesi). Tam basınç/kalınlık/3B-RDP/fırça motoru ve bağımsız vuruş nokta kapasitesi `T-013` kapsamında genişletilecektir.
+6. **Çizilemeyecek kadar büyük vuruş:** `ink_stroke_end` motorun alanı yetmezse `OutOfMemory (-5)` döndürür ama vuruşu yine de bitirir. `vertex_count = 0` olur, yama ve hareket türü doludur, `ink_stroke_export_points` bütün noktaları verir. Çağıran vuruşu kaydeder ve yeniden denemez.
 
 ### 3.2. Kayıtlı vuruşu yeniden çizme (T-043)
 
@@ -497,7 +498,7 @@ let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
 - §2.7 ve §3 geçerlidir. Çağıran motor erişimini sıralar. Çıktı işaretçisi null olamaz ve `out_cap` **eleman** yazılabilecek hizalı bir alanı göstermelidir. Bayt uzunluğu taşamaz ve `isize::MAX` sınırını aşamaz. `out_patch` null olabilir, verilirse hizalı ve yazılabilir olmalıdır. Çıktılar birbirleriyle veya motor belleğiyle örtüşemez. Motor yalnız önceden ayrılmış alanı kullanır. Heap tahsisi, kilit, disk ve UniFFI çağrısı yoktur.
 - Başarıda dönüş `(0_u64 << 32) | written_count` ve `last_error = Ok` olur. Yalnız ilk `written_count` eleman yazılır. İsteğe bağlı yama iki kimlik parçasını, `first_vertex_offset = 0` değerini ve çıktının `dirty_min/dirty_max` sınırlarını taşır. Şeritte `vertex_count = frozen_vertex_count = written_count`, `stamp_count = 0` olur. Damgada `stamp_count = written_count`, iki köşe sayısı sıfırdır.
 - Her iki giriş de yazmadan önce motor kapasitesini, `u32` sayaçlarını ve çağıranın `out_cap` değerini denetler. Kapasite hatasında çıktı tamponuna ve yamaya hiçbir şey yazılmaz. Hata dönüşü `u64::MAX` olur ve geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
-  - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`, `max_vertex_capacity` veya `max_stamp_capacity` sınırının aşılması) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
+  - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`; alan `max_vertex_capacity` ve `max_stamp_capacity` değerlerinden türetilir, ama bu değerler tek başına vuruş sınırı değildir) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
   - **Yalnızca** motor çıktıyı üretebildiği halde `out_cap` gereken eleman sayısından küçükse `BufferTooSmall (-2)` döner. Çağıran yalnız bu durumda aynı kimlikle ve daha büyük bir tamponla yeniden deneyebilir.
 
 ---
@@ -609,6 +610,7 @@ pub trait DocumentSessionApi: Send + Sync {
     fn list_pages(&self, doc_id: String) -> Result<Vec<PageMetaRecord>, InkCoreError>;
     fn read_page_strokes(&self, doc_id: String, page_id: String) -> Result<Vec<PageStrokeRecord>, InkCoreError>;
     fn write_page_strokes(&self, doc_id: String, page_id: String, strokes: Vec<PageStrokeRecord>) -> Result<(), InkCoreError>;
+    fn discard_pending_changes(&self, doc_id: String) -> Result<(), InkCoreError>;
     fn reorder_page(&self, page_id: String, prev_order_key: Option<String>, next_order_key: Option<String>) -> Result<String, InkCoreError>;
     fn manage_layer(&self, page_id: String, op_json: String) -> Result<Vec<LayerSpecRecord>, InkCoreError>;
     fn undo_scoped(&self, doc_id: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
@@ -679,9 +681,74 @@ pub struct RemoteObjectMeta {
 **Atomik kayıt ve hatalar**
 
 - Aynı belgenin işlemleri sıralanır. Açılışta ve her kayıttan önce `open_manifest` ile §5.2 kapısı kontrol edilir. `UnsupportedMinReader { required, current }` durumunda belge açılmaz, boş paket oluşturulmaz ve hiçbir veri üzerine yazılmaz. Eksik veya bozuk paket de yeniden oluşturulmaz.
+- `discard_pending_changes` açık belgenin kaydedilmemiş sayfa vuruşlarını bellekten atar ve diske dokunmaz. Sonraki okuma veriyi paketten yükler. Bekleyen değişiklik yoksa `Ok`, belge açık değilse `InvalidArgument` döner. Vuruşların güncel listesini kendisi tutan çağıran, başarısız kayıttan sonra bunu çağırır ve yeniden denerken tam listeyi tekrar verir.
 - `write_page_strokes` diske yazmaz. `save_document_atomic` değişen katmanları §5.4 ile kodlar ve `LayerRecord.stroke_chunk` ile `stroke_count` alanlarını günceller. `LnotePackager::save_dirty_pages` değişmez parçaları, değişen sayfaları ve basenote'u yazdıktan sonra `manifest.lnm` dosyasını atomik değiştirir. Kesinti bu geçişten önce eski, sonra yeni nesli görünür kılar. Fırça için ikinci kayıt kaynağı kullanılmaz.
 - Sonuç doğrulandıktan ve depo sayaçları güncellendikten sonra yöntem etkin nesil numarasını (`u64`) döndürür. **Her başarılı kayıtta oturum sayfa vuruşlarını bellekten bırakır.** Oturum açık kalır, sonraki okuma veriyi paketten yükler. Hata olursa bekleyen değişiklikler korunur. Manifest geçişinden sonraki hatada yeniden denemeden önce etkin nesil okunur ve depo onunla uzlaştırılır.
 - Geçersiz istek, açık olmayan belge, belgeye ait olmayan sayfa, sayfada bulunmayan katmana yazma, yinelenen vuruş kimliği, geçersiz fırça, lazer (`brush_kind = 8`), sonlu olmayan veya codec aralığı dışındaki giriş `InvalidArgument` verir. Bozuk disk verisi, eksik parça, tutarsız kimlik veya codec hatası `CorruptPackage` verir. Çözülen vuruş sayısı katman, sayfa ve belge sayaçlarıyla ilgili kapsamda karşılaştırılır. Fark `IntegrityMismatch`, disk veya SQLite hatası `StorageIo`, bellek bütçesi aşımı `OomBudgetExceeded` verir.
+
+### 4.4. Şablon ve kasa (T-028)
+
+Yeni çağrılar §4.2'deki `DocumentSessionApi` ile aynı `DocumentSession` nesnesindedir. Mevcut imzalar, kayıtlar ve Swift `NoteLibrary.createNote(title:folderID:)` korunur. `create_document` kasa açıkken de şifresiz A4 oluşturur. Swift yeni işlemleri ayrı protokollerle sunar.
+
+```rust
+enum TemplateApplyScope { CurrentPage, AllPages }
+enum VaultStatus { NotCreated, Locked, Unlocked }
+enum VaultCredential {
+    Passphrase { utf8: Vec<u8> },
+    Recovery { key: Vec<u8> },
+    Biometric { device_key: Vec<u8> },
+}
+
+fn create_document_with_template(&self, title: String, folder_id: Option<String>, template_spec_json: String, in_vault: bool) -> Result<DocumentMetaRecord, InkCoreError>;
+fn apply_template(&self, doc_id: String, page_id: String, scope: TemplateApplyScope, template_spec_json: String, actor_id: String) -> Result<UndoSummaryRecord, InkCoreError>;
+fn create_vault(&self, passphrase_utf8: Vec<u8>, device_key: Option<Vec<u8>>) -> Result<Vec<u8>, InkCoreError>;
+fn unlock_vault(&self, credential: VaultCredential) -> Result<(), InkCoreError>;
+fn lock_vault(&self) -> Result<(), InkCoreError>;
+fn change_vault_passphrase(&self, credential: VaultCredential, new_passphrase_utf8: Vec<u8>) -> Result<(), InkCoreError>;
+fn vault_status(&self) -> Result<VaultStatus, InkCoreError>;
+```
+
+**Şablon.** `template_spec_json`, T-028a `PaperTemplateSpec` nesnesinin UTF-8 JSON karşılığıdır. Tüm alanlar zorunludur.
+
+```json
+{"schemaVersion":1,"id":"ruled-a4","style":"ruled","paperSize":{"kind":"a4"},"orientation":"portrait","backgroundRgba":4294967295,"primaryLineRgba":3520453631,"accentLineRgba":4014220441,"spacingPt":22.68,"lineWidthPt":0.5,"marginsPt":[24,24,24,24]}
+```
+
+- `schemaVersion` = 1, `id` kırpıldığında boş olamaz. `style` değerleri `blank`, `ruled`, `collegeRule`, `grid`, `dotGrid`, `cornellRuled`, `cornellGrid`, `mcKinsey`, `singleColumnMargin`, `twoColumnEqual`, `twoColumnLeft`, `threeColumn`, `musicStaff`, `isometricGrid`, `hexGrid`, `ebbinghausReview` ile sınırlıdır.
+- `paperSize.kind` değerleri `a3`, `a4`, `a5`, `a6`, `letter`, `legal`, `tabloid` ve `custom` olur. `custom` ayrıca `width_pt` ve `height_pt` taşır. `orientation` değeri `portrait` veya `landscape` olur. Renkler `u32` (RRGGBBAA), ölçüler sonlu `f32` puntodur. Aralık ve çizgi kalınlığı pozitiftir. Kenar boşlukları [sol, üst, sağ, alt] sırasıyla sıfır veya pozitiftir ve içeride pozitif alan kalmalıdır. §8.5 görünüm tercihleri şablona işlenmez.
+- Oluşturma §4.3'ü izler. §5.3 özetindeki `BaseNoteMeta` için `default_template` seçilen JSON nesnesidir. İlk sayfa bu değeri devralır. Boyutu `paper_size.dimensions_pt(orientation)` belirler. `list_pages` önce `PageRecord.template_override`, sonra eski kayıtlarda `PageRow.template_json`, sonra belge varsayılanını okur. Eksik değer, boş metin, `null`, `{}` ve okunamayan şablon atlanır. Okunamayan şablon notun açılmasını engellemez, boş kâğıtla gösterilir. Paketteki değeri kullanıcı yeni şablon seçene kadar korunur. Hiçbiri yoksa `{}` döner ve mevcut boyutta boş kâğıt çizilir. Okuma eski kaydı değiştirmez.
+- `apply_template` açık belgede etkin `page_id` üyeliğini doğrular. `CurrentPage` yalnız o sayfanın şablonunu değiştirir. `AllPages` varsayılanı değiştirir ve tüm prosedürel sayfaların özel şablonlarını kaldırır. Spec 09 §7.3 gereği PDF sayfaları değişmez ve varsayılanı devralmaz. T-028a motoru tam sayfa kümesini doğrularken PDF kayıtlarını değişiklikten dışlamalıdır. Tekil PDF hedefi veya prosedürel sayfası olmayan belge reddedilir. Mevcut sayfalarda çizim sınırını sayfa boyutu belirler. Boyut, dönüş ve mürekkep korunur.
+- İşlem ve geçmiş kaydı bellekte bölünmezdir. Değişiklikten önce yalnız SQLite'ta bulunan geçerli eski şablonlar oturumda özel sayfa değeri olarak geçmişe alınır. Geri alma, kayıt ve yeniden açma aynı etkin şablonu korur. `list_pages` sonucu hemen yansıtır. `save_document_atomic` vuruş değişmese de etkilenen sayfaları ve varsayılanı aynı nesilde kaydeder. Oturumda değişen sayfalar SQLite değerini atlar. Kayıt, kaldırılmış özel değerleri SQLite'tan da temizler. Kayıt hatasında §4.3 geçerlidir.
+- **Geri alma.** T-026'ya sayfa başına bir `UndoCommand::SetPageTemplate` komutu eklenir. `apply_template` bunları tek bir `PageEdit` işleminde toplar. Her komut eski ve yeni özel değeri (yokluk dahil), ilk komut varsa varsayılan değişikliğini de taşır. Aynı `actor_id` için `undo_scoped` ve `redo_scoped` birer adım kullanır.
+
+**Kasa.** Çalışma alanında tek kasa vardır. `vault_status` tüm pencerelerin ortak durumunu döndürür. `is_vault_encrypted` kalıcı üyeliği belirtir, kilit açılınca değişmez. `in_vault = true` yalnız açık kasada kabul edilir. Rust her kasa belgesi için ilk yazımdan önce ayrı DEK üretir.
+
+- `create_vault` yalnız `NotCreated` durumunda çalışır. Rust, Spec 05 T-028 §3.2 ve §4 uyarınca `INKV` v1 başlığını oluşturur, kasayı açar ve rastgele 24 bayt kurtarma anahtarını bir kez döndürür. Swift yalnız yerel gösterim için tutar. `unlock_vault` kilitli kasada seçilen yöntemi doğrular. Başarıda `Unlocked` durumuna geçer. Hata durumu değiştirmez.
+- Yeni parola en az 8 karakter ve küçük harf, büyük harf, rakam, simge sınıflarından en az ikisini içerir. Rust, Argon2id (65 536 KiB, t=3, p=4) ile KEK türetir. `change_vault_passphrase` mevcut parolayı veya kurtarma anahtarını yeniden doğrular, yeni tuz ve nonce ile yalnız parola üzerinden MEK sarmasını atomik yeniler. Durum, kurtarma sarması, DEK ve içerik değişmez.
+- Swift parolayı UTF-8 baytları, diğer sırları ham baytlar olarak iletir. Uygulamanın denetimindeki geçici tamponlar başarı, hata ve iptalde çağrı sonunda, kurtarma çıktısı gösterim kapanınca silinir. Sırlar günlüğe, panoya, buluta veya tercihlere yazılmaz. UniFFI ve Swift'in yönettiği kopyalar için silme garantisi varsayılmaz. **Ham MEK ve DEK Rust'tan çıkmaz.** KEK işlem sonunda, MEK ve açık DEK'ler en geç kilitte `ZeroizeOnDrop` ile silinir.
+- `lock_vault` yinelenebilir. Elle kilitleme, arka plana geçiş veya açılıştan itibaren 300 000 ms dolması (0 ise hemen) tüm pencerelerde erişimi keser. Kilit yeni işlemleri durdurur, devam eden işlemlerin sonuçlarını gizler, kasadaki belge oturumlarını geçersiz kılar ve çözülmüş önbellekleri temizler. Kilit sırasında bekleyen değişiklikler anahtarlar silinmeden önce şifreli kurtarma kaydına alınır. Yazma hatası bildirilir ve kilidi engellemez. Sonraki erişimde kasa ve belge yeniden açılır.
+
+**Kurtarma ve biyometri**
+
+- Kurtarma KEK'i, Spec 05'teki ayrı `recovery_salt` ve aynı Argon2id parametreleriyle türetilir. Sarma ayrı nonce ve `inkforge:vault:recovery:v1` AAD değerini kullanır. Yalnız `recovery_wrapped_mek` ve çözüm için gerekli üstveri saklanır.
+- Face ID / Touch ID için Swift, isteğe bağlı 32 bayt rastgele cihaz anahtarını Keychain'de `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` ve `.biometryCurrentSet` ile saklar. Rust bu anahtarla MEK'i ayrı, yalnız cihazda tutulan bir zarfa sarar. Spec 05'teki ham MEK'i Keychain'e verme adımının yerine bu kural geçer. Biyometri değişince parola gerekir.
+
+**Kayıt ve erişim.** Aşağıdaki kurallar kasadaki belgeler için §4.3 ve §5.1–5.3'ü tamamlar.
+
+- Şablon tek başına `minReader` artırmaz. Şifreli paket ilk nesilden itibaren `encryptedVault: true` ve `minReader = max(mevcut gereksinim, VAULT_READER)` taşır. `VAULT_READER = 4` olur; kasayı desteklemeyen her okuyucu bu paketi reddeder. §5.2 kapısı kilit kontrolünden önce çalışır. Eski uygulama güncelleme ister, belgeyi açmaz, onarmaz veya üzerine yazmaz.
+- Kilitliyken `open_document`, `list_pages`, `read_page_strokes`, `write_page_strokes`, `apply_template`, `update_title`, geri alma, yineleme ve `save_document_atomic` içerik çözmeden `CryptoAuthFailed` verir. Açıkken de başlık, şablon, `basenote.json`, sayfa, parça, ek, yedek ve kurtarma anlık görüntüsü (`.recovery/`) ilk disk yazımından ve eşitlemeden önce AEAD ile korunur. Geçici dosyalar, SQLite, WAL ve önbellekler düz metin içeremez. Açıkta yalnız gerekli çalışma alanı ve manifest üstverisi ile sarılı anahtar başlıkları kalır.
+- Spec 05'teki `NoteDekHeader` paket başlığında bulunur. Rust, `basenote.json` öncesinde belge kimliğine bağlı sarmayı doğrulayıp DEK'i çözer. Parçalar Zstd sonrasında ChaCha20-Poly1305 ile `INKE` zarfına girer. Her şifrelemede taze 96 bit nonce, parçalarda `inkforge:chunk:v1:{doc_id}`, diğer içeriklerde belge ve kayıt türüne bağlı ayrı AAD kullanılır. Doğrulama başarısızsa düz metin okuma veya yazma yoluna dönülmez.
+- Kasa kilitliyken `list_documents` sabit bir başlık döndürür. §4.3'ten farklı olarak `update_title` açık kasada gerçek başlığı yalnız şifreli depoda günceller. `save_document_atomic` bu başlığı kullanır ve `DocumentRow.title` yer tutucusunu belgeye yazmaz. QuickLook yalnız genel kilit simgesi gösterir. Gerçek `thumb.webp` ve kalıcı arama dizini oluşturulmaz. Kilitli içerik ve başlık arama sonucu vermez. §4.3'teki klasör kuralı belgeye de uygulanır. Korunan belgeyi veya onu içeren klasörü çöpe taşıma, kasa açıkken de değişiklik yapmadan `InvalidArgument` verir. Eski bir çöp kaydını geri yüklemek kilidi açmaz.
+
+**§7 hata eşlemesi.** Köprü aynı varyantları `ColdCoreError` olarak verir. Hata ayrıntıları sır içermez.
+
+| Durum | `InkCoreError` |
+|---|---|
+| Geçersiz giriş JSON'u, sürüm, ölçü, hedef, zayıf parola, hatalı anahtar uzunluğu veya geçersiz durum geçişi | `InvalidArgument` |
+| `VaultLocked`, yanlış kimlik bilgisi, başarısız biyometri veya AEAD doğrulaması | `CryptoAuthFailed` |
+| Diskte bozuk zarf veya çelişen şifreleme işaretleri | `CorruptPackage` |
+| Desteklenmeyen okuyucu sürümü | `UnsupportedMinReader` |
+| Disk/SQLite hatası, bellek bütçesi aşımı, diğer anahtar türetme hatası | Sırasıyla `StorageIo`, `OomBudgetExceeded`, `CryptoAuthFailed` |
 
 ---
 
@@ -1120,3 +1187,28 @@ pub struct AppearanceEyeCareConfig {
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
 3. PR açılır; hem **Dev A (İmran / `@imran-1453`)** hem **Dev B (Süleyman / `@Suleyman-k`)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
 4. `main`'e merge sonrası yeni `docs/handoff/T-XXX.md` kaydı eklenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.
+
+---
+
+## 10. Platform-Bağımsız Render Backend Sözleşmesi (`crates/ink-contracts/src/render_backend.rs` — `T-018`)
+
+Bu sözleşme iPadOS Metal 3, gelecekteki Android GLES 3.2 (`GLFrontBufferedRenderer`) ve Windows `ink-sandbox` katmanlarının aynı GPU tampon yerleşimlerini (`InkRibbonVertex` `24 B`, `InkVertex` `56 B`, `StampInstance` `32 B`) paylaşmasını sağlar; mevcut `#[repr(C)]` tipleri ve `ABI_VERSION = 1` değerini değiştirmez.
+
+- **`DrawBlendMode` (`4 bytes`, `align(4)`, `#[repr(u32)]`):** Geometri çizimi için sabit işlevli harmanlama modları (Swift `InkBlend` değerleriyle birebir aynı): `SourceOver = 0`, `Maximum = 1`, `DestinationOut = 2`.
+- **`CompositeMode` (`4 bytes`, `align(4)`, `#[repr(u32)]`):** Doku birleştirme modları (Swift `InkCompositeMode` ve Metal `ShaderTypes.h` değerleriyle birebir aynı): `SourceOver = 0`, `Multiply = 1`, `Erase = 2`, `Screen = 3`.
+- **`ViewportCamera` (`24 bytes`, `align(4)`, `#[repr(C)]`):**
+  - `pan_x: f32`, `pan_y: f32` — görünen alanın sol üst köşesi, sayfa puntosu cinsinden, Y ekseni aşağı yönlüdür.
+  - `zoom_scale: f32` — sayfa puntosu başına çizim pikseli (ekran ölçeği dahil).
+  - `viewport_w_px: u32`, `viewport_h_px: u32` — çizim yüzeyi piksel boyutları.
+  - `display_rotation_deg: u16` — Android `SurfaceFlinger` ön-döndürme / iPad yönelimi (`0`, `90`, `180`, `270`).
+  - `reserved: u16` — 4 bayt hizalama ve deterministik C-ABI yerleşimi için açık dolgu alanı (daima `0` olmalı, örtük dolgu `0`).
+- **`CanvasRenderBackend` trait'i:** `BufferHandle: Copy`, `TextureHandle: Copy` ve çağıran tarafından belirlenen `Error` ilişkili tipleriyle sıcak yolda heap tahsisi gerektirmeden şu işlemleri tanımlar:
+  - `begin_frame(&mut self, camera: &ViewportCamera)`
+  - `upload_ribbon_vertices(&mut self, slot: usize, verts: &[InkRibbonVertex])`
+  - `upload_full_vertices(&mut self, slot: usize, verts: &[InkVertex])`
+  - `upload_stamp_instances(&mut self, slot: usize, stamps: &[StampInstance])`
+  - `draw_ribbon(&mut self, buf, offset: u32, count: u32, blend: DrawBlendMode)`
+  - `draw_full(&mut self, buf, offset: u32, count: u32, blend: DrawBlendMode)`
+  - `draw_stamps(&mut self, buf, offset: u32, count: u32, largest_radii: [f32; 2], tex: Option<Self::TextureHandle>, blend: DrawBlendMode)` (`largest_radii`, Metal `InkShader.stamp` ile aynı şekilde nokta/quad yolu seçimi içindir)
+  - `composite_dual_layer(&mut self, base, active: Option<Self::TextureHandle>, blend: CompositeMode, active_opacity: f32)` (`active_opacity` aktif vuruş katmanının ek opaklığıdır, normalde `1.0`; koyu mod T-016 kâğıt/mürekkep shader'ına aittir ve bu sözleşmede yer almaz)
+  - `present_low_latency(&mut self)` (iPadOS `UIUpdateLink` / Android `ASurfaceTransaction` ön-tampon).
