@@ -123,7 +123,7 @@ final class SlotBrushTests: XCTestCase {
             let phase: UInt8 = i == 0 ? 0 : (i == 23 ? 2 : 1)
             return RawTouchSample(
                 x: Float(20 + 220 * t), y: Float(36 - 18 * sin(2 * .pi * t)),
-                force: Float(0.3 + 0.6 * sin(.pi * t)), altitude: Float(.pi / 3), azimuth: 0.3, roll_angle: 0,
+                force: Float(0.3 + 0.6 * sin(.pi * t)), altitude: Float.pi / 3, azimuth: 0.3, roll_angle: 0,
                 timestamp_sec: Double(i) / 120.0, estimation_update_index: 0, phase: phase,
                 input_kind: 0, flags: 0, zoom_scale: 2.0
             )
