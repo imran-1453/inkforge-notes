@@ -102,9 +102,23 @@ pub fn soft_delete_folder(
 }
 
 /// Restores a soft-deleted document from the Trash Bin.
+///
+/// Clears `trashed_at_ms` and sets `updated_at_ms` in a single atomic `UPDATE`. If the
+/// document's `folder_id` points to a folder that is still trashed, moves the document to
+/// root (`folder_id = NULL`); otherwise preserves `folder_id`.
 pub fn restore_document(conn: &Connection, doc_id: &str, now_ms: i64) -> Result<(), StorageError> {
     let affected = conn.execute(
-        "UPDATE documents SET trashed_at_ms = NULL, updated_at_ms = ?1 WHERE id = ?2",
+        "UPDATE documents
+         SET trashed_at_ms = NULL,
+             updated_at_ms = ?1,
+             folder_id = CASE
+                 WHEN folder_id IS NOT NULL AND EXISTS (
+                     SELECT 1 FROM folders f
+                     WHERE f.id = documents.folder_id AND f.trashed_at_ms IS NOT NULL
+                 ) THEN NULL
+                 ELSE folder_id
+             END
+         WHERE id = ?2",
         params![now_ms, doc_id],
     )?;
     if affected == 0 {

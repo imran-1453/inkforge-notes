@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 use ink_contracts::{HlcTimestamp, InkCoreError};
 use ink_doc::atomic_io::{ensure_disk_space_with_free, MIN_FREE_SPACE_FLOOR_BYTES};
 use ink_doc::chunk_store::{put_chunk, read_chunk, sha256_hex};
-use ink_doc::recovery::{list_recovery_snapshots, scan_recoverable_pages, write_recovery_snapshot};
+use ink_doc::manifest::MIN_READER_VERSION_INKB_V2;
+use ink_doc::recovery::{
+    list_recovery_snapshots, scan_recoverable_pages, write_recovery_snapshot,
+    write_recovery_snapshot_with_min_reader,
+};
 use ink_doc::zip_envelope::{build_raw_zip_bytes, crc32_ieee};
 use ink_doc::{
     BaseNoteMeta, DocError, DocumentKind, LayerRecord, LnoteManifest, LnotePackager, OnDiskFormat,
@@ -145,11 +149,19 @@ fn build_two_layer_pages(page_ids: &[String]) -> (Vec<PageRecord>, Vec<(String, 
     let mut new_chunks = Vec::new();
     let mut pages = Vec::new();
     for (idx, pid) in page_ids.iter().enumerate() {
-        let payload_a = format!("layer-a-strokes-page-{idx}").into_bytes();
+        let payload_a = raw_inkb_chunk(
+            10 + idx as u32,
+            0x01,
+            format!("layer-a-strokes-page-{idx}").as_bytes(),
+        );
         let hash_a = sha256_hex(&payload_a);
         new_chunks.push((hash_a.clone(), payload_a));
 
-        let payload_b = format!("layer-b-highlights-page-{idx}").into_bytes();
+        let payload_b = raw_inkb_chunk(
+            5 + idx as u32,
+            0x01,
+            format!("layer-b-highlights-page-{idx}").as_bytes(),
+        );
         let hash_b = sha256_hex(&payload_b);
         new_chunks.push((hash_b.clone(), payload_b));
 
@@ -516,7 +528,11 @@ fn test_chunk_sha256_tamper_detection() {
     let base = sample_basenote(doc_id, "Chunk Integrity", vec![page_id.to_string()]);
     LnotePackager::create_empty(&pkg_dir, &base, &init_page).expect("create_empty");
 
-    let payload = b"canonical binary stroke payload bytes for sha256 verification".to_vec();
+    let payload = raw_inkb_chunk(
+        3,
+        0x01,
+        b"canonical binary stroke payload bytes for sha256 verification",
+    );
     let hash = sha256_hex(&payload);
     let page_with_chunk = sample_page(page_id, Some(hash.clone()), 3);
 
@@ -712,9 +728,9 @@ fn test_atomic_multifile_crash_at_every_boundary() {
     let doc_id = "01JCRASHTEST00000000000001";
     let page_id = "01JPAGECRASH00000000000001";
 
-    let v1_payload = b"v1-stroke-data".to_vec();
+    let v1_payload = raw_inkb_chunk(5, 0x01, b"v1-stroke-data");
     let v1_hash = sha256_hex(&v1_payload);
-    let v2_payload = b"v2-updated-stroke-data".to_vec();
+    let v2_payload = raw_inkb_chunk(15, 0x01, b"v2-updated-stroke-data");
     let v2_hash = sha256_hex(&v2_payload);
 
     // (a), (b), (c): Any crash BEFORE manifest.lnm swap leaves 100% intact previous generation.
@@ -870,7 +886,7 @@ fn test_zip_envelope_roundtrip_and_zipslip() {
 
     let doc_id = "01JZIPTEST0000000000000001";
     let page_id = "01JZIPPAGE0000000000000001";
-    let payload = b"zip-envelope-stroke-chunk".to_vec();
+    let payload = raw_inkb_chunk(7, 0x01, b"zip-envelope-stroke-chunk");
     let hash = sha256_hex(&payload);
 
     let init_page = sample_page(page_id, None, 0);
@@ -999,7 +1015,8 @@ fn test_legacy_active_generation_none_read_and_upgrade() {
     // First save upgrades atomically to activeGeneration: Some(1).
     let mut upgraded_base = base;
     upgraded_base.title = "Upgraded Note".to_string();
-    let upgraded_page = sample_page(page_id, None, 6);
+    let hash = put_chunk(&pkg_dir, &raw_inkb_chunk(6, 1, b"upgrade")).unwrap();
+    let upgraded_page = sample_page(page_id, Some(hash), 6);
     let m = LnotePackager::save_dirty_pages(
         &pkg_dir,
         &upgraded_base,
@@ -1033,7 +1050,7 @@ fn test_gc_unreferenced_blobs() {
     let base = sample_basenote(doc_id, "GC Test", vec![page_id.to_string()]);
     LnotePackager::create_empty(&pkg_dir, &base, &init_page).expect("create_empty");
 
-    let live_chunk_bytes = b"live-chunk-data".to_vec();
+    let live_chunk_bytes = raw_inkb_chunk(2, 0x01, b"live-chunk-data");
     let live_chunk_hash = sha256_hex(&live_chunk_bytes);
     let orphan_chunk_hash = put_chunk(&pkg_dir, b"orphan-chunk-data").expect("put orphan chunk");
 
@@ -1323,4 +1340,1318 @@ fn snapshot_dir_mtimes(dir: &Path) -> BTreeMap<String, std::time::SystemTime> {
         map.insert(name, mtime);
     }
     map
+}
+
+fn raw_inkb_chunk(count: u32, version: u8, tag: &[u8]) -> Vec<u8> {
+    let mut out = b"INKB".to_vec();
+    out.extend_from_slice(&[version, 0]);
+    out.extend_from_slice(&count.to_le_bytes());
+    let seed = sha256_hex(tag);
+    for i in 0..count {
+        out.extend_from_slice(&seed.as_bytes()[..12]);
+        out.extend_from_slice(&i.to_le_bytes());
+        out.extend_from_slice(&[0; 9]);
+        if version == 2 {
+            out.extend_from_slice(&ink_contracts::encode_brush_blob(
+                &ink_contracts::BrushConfigC::default(),
+            ));
+        }
+        out.extend_from_slice(b"\x0bINKS\x01\x21\x01\0\0\0\0");
+    }
+    out
+}
+
+fn snapshot_tree_bytes(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(cur).expect("read_dir") {
+            let entry = entry.expect("entry");
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .expect("strip_prefix")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if entry.file_type().expect("file_type").is_dir() {
+                walk(base, &path, out);
+            } else {
+                out.insert(rel, fs::read(&path).expect("read file"));
+            }
+        }
+    }
+
+    let mut map = BTreeMap::new();
+    walk(root, root, &mut map);
+    map
+}
+
+fn assert_recovery_preserves_min_reader_3(
+    pkg_dir: &Path,
+    recovery_dir: &Path,
+    base: &BaseNoteMeta,
+    page_id: &str,
+) {
+    // (i) Direct `write_recovery_snapshot` with v2 `new_chunks`.
+    let rec_v2_chunk = raw_inkb_chunk(2, 0x02, b"recovery-v2-payload");
+    let rec_v2_hash = sha256_hex(&rec_v2_chunk);
+    let rec_page_v2 = sample_page(page_id, Some(rec_v2_hash.clone()), 2);
+    let snap_direct = write_recovery_snapshot(
+        recovery_dir,
+        base,
+        &[rec_page_v2],
+        &[(rec_v2_hash, rec_v2_chunk)],
+    )
+    .expect("write_recovery_snapshot with v2 chunk");
+    assert_eq!(
+        LnotePackager::open_manifest(&snap_direct)
+            .expect("open direct v2 snapshot manifest")
+            .min_reader,
+        3
+    );
+
+    // (ii) `write_recovery_snapshot_with_min_reader` with empty `new_chunks` and floor 3.
+    let rec_page_empty = sample_page(page_id, None, 0);
+    let snap_floor = write_recovery_snapshot_with_min_reader(
+        recovery_dir,
+        base,
+        &[rec_page_empty],
+        &[],
+        MIN_READER_VERSION_INKB_V2,
+    )
+    .expect("write_recovery_snapshot_with_min_reader");
+    assert_eq!(
+        LnotePackager::open_manifest(&snap_floor)
+            .expect("open floored snapshot manifest")
+            .min_reader,
+        3
+    );
+
+    // (iii) Failed post-save read-back verification on a minReader=3 package with empty `new_chunks`.
+    let missing_chunk_hash = sha256_hex(b"missing-chunk-on-min-reader-3-pkg");
+    let broken_page = sample_page(page_id, Some(missing_chunk_hash), 1);
+    let err = LnotePackager::save_dirty_pages(pkg_dir, base, &[broken_page], &[], recovery_dir)
+        .expect_err("missing chunk must trigger recovery snapshot");
+    match err {
+        DocError::PostSaveVerificationFailed { recovery_path, .. } => {
+            let snap_path = std::path::PathBuf::from(&recovery_path);
+            let snap_manifest =
+                LnotePackager::open_manifest(&snap_path).expect("open auto recovery manifest");
+            assert_eq!(snap_manifest.min_reader, 3);
+        }
+        other => panic!("expected PostSaveVerificationFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_inkb_v2_bumps_min_reader_atomically_and_is_monotonic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("monotonic.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JMONOTONIC00000000000001";
+    let page_id = "01JMONOPAGE000000000000001";
+
+    // 1. Empty package starts at minReader = 2.
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Monotonic Empty", vec![page_id.to_string()]);
+    let m1 = LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+    assert_eq!(m1.format, FORMAT_ID);
+    assert_eq!(m1.format_version, FORMAT_VERSION);
+    assert_eq!(m1.min_reader, MIN_READER_VERSION);
+
+    // 2. Saving a v1 INKB chunk keeps minReader = 2.
+    let v1_chunk = raw_inkb_chunk(3, 0x01, b"v1-stroke-payload");
+    let v1_hash = sha256_hex(&v1_chunk);
+    let p1 = sample_page(page_id, Some(v1_hash.clone()), 3);
+    let b1 = sample_basenote(doc_id, "V1 Only", vec![page_id.to_string()]);
+    let m2 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b1,
+        &[p1],
+        &[(v1_hash.clone(), v1_chunk.clone())],
+        &recovery_dir,
+    )
+    .expect("save v1 chunk");
+    assert_eq!(m2.format, FORMAT_ID);
+    assert_eq!(m2.format_version, FORMAT_VERSION);
+    assert_eq!(m2.min_reader, MIN_READER_VERSION);
+    assert!(m2.is_readable_by(2));
+
+    // 3. Saving a v2 INKB chunk bumps minReader atomically to 3 in the SAME manifest swap.
+    let v2_chunk = raw_inkb_chunk(4, 0x02, b"v2-brush-blob-stroke-payload");
+    let v2_hash = sha256_hex(&v2_chunk);
+    let p2 = sample_page(page_id, Some(v2_hash.clone()), 4);
+    let b2 = sample_basenote(doc_id, "Upgraded To V2", vec![page_id.to_string()]);
+    let m3 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b2,
+        &[p2],
+        &[(v2_hash.clone(), v2_chunk)],
+        &recovery_dir,
+    )
+    .expect("save v2 chunk");
+    assert_eq!(m3.format, FORMAT_ID);
+    assert_eq!(m3.format_version, FORMAT_VERSION);
+    assert_eq!(m3.min_reader, MIN_READER_VERSION_INKB_V2);
+    assert_eq!(m3.active_generation, Some(3));
+    assert_eq!(
+        LnotePackager::open_manifest(&pkg_dir)
+            .expect("reopen v3 manifest")
+            .min_reader,
+        3
+    );
+
+    // 4a. Metadata-only update (`save_basenote_only`) preserves minReader = 3.
+    let mut b3 = LnotePackager::open_basenote(&pkg_dir).expect("open basenote");
+    b3.title = "Renamed Metadata Only".to_string();
+    let m4 = LnotePackager::save_basenote_only(&pkg_dir, &b3).expect("save_basenote_only");
+    assert_eq!(m4.format, FORMAT_ID);
+    assert_eq!(m4.format_version, FORMAT_VERSION);
+    assert_eq!(m4.min_reader, 3);
+    assert_eq!(
+        LnotePackager::open_manifest(&pkg_dir)
+            .expect("reopen after metadata save")
+            .min_reader,
+        3
+    );
+
+    // 4b. Subsequent save with empty `new_chunks` or v1-only chunk keeps minReader = 3.
+    let p4 = sample_page(page_id, Some(v2_hash), 4);
+    let m5 = LnotePackager::save_dirty_pages(&pkg_dir, &b3, &[p4], &[], &recovery_dir)
+        .expect("save empty new_chunks");
+    assert_eq!(m5.min_reader, 3);
+
+    let p5 = sample_page(page_id, Some(v1_hash.clone()), 3);
+    let m6 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b3,
+        &[p5],
+        &[(v1_hash, v1_chunk)],
+        &recovery_dir,
+    )
+    .expect("save v1-only chunk after v2");
+    assert_eq!(m6.min_reader, 3);
+    assert_eq!(
+        LnotePackager::open_manifest(&pkg_dir)
+            .expect("reopen after v1 save")
+            .min_reader,
+        3
+    );
+
+    // 4c. Recovery snapshots preserve minReader = 3 across all recovery paths.
+    assert_recovery_preserves_min_reader_3(&pkg_dir, &recovery_dir, &b3, page_id);
+}
+
+#[test]
+fn test_preexisting_on_disk_v2_chunk_bumps_min_reader_without_new_chunks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("preexisting_v2.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JPREEXIST000000000000001";
+    let page_id = "01JPREPAGE0000000000000001";
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Preexisting V2 Chunk", vec![page_id.to_string()]);
+    let m1 = LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+    assert_eq!(m1.min_reader, 2);
+
+    // Pre-seed a v2 chunk directly into chunks/ and reference it without passing `new_chunks`.
+    let v2_chunk = raw_inkb_chunk(2, 0x02, b"pre-seeded-v2-chunk");
+    let v2_hash = put_chunk(&pkg_dir, &v2_chunk).expect("put_chunk");
+    let p1 = sample_page(page_id, Some(v2_hash), 2);
+    let m2 = LnotePackager::save_dirty_pages(&pkg_dir, &b0, &[p1], &[], &recovery_dir)
+        .expect("save referencing pre-existing v2 chunk");
+    assert_eq!(m2.min_reader, 3);
+}
+
+#[test]
+fn test_old_reader_and_future_min_reader_gate_never_modify_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("gate.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JREADERGATE0000000000001";
+    let page_id = "01JGATEPAGE000000000000001";
+
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Gate Test", vec![page_id.to_string()]);
+    LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+
+    let v2_chunk = raw_inkb_chunk(2, 0x02, b"v2-gated-payload");
+    let v2_hash = sha256_hex(&v2_chunk);
+    let p1 = sample_page(page_id, Some(v2_hash.clone()), 2);
+    let m_v3 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b0,
+        std::slice::from_ref(&p1),
+        &[(v2_hash, v2_chunk)],
+        &recovery_dir,
+    )
+    .expect("upgrade to minReader 3");
+    assert_eq!(m_v3.min_reader, 3);
+    assert!(!m_v3.is_readable_by(2));
+    assert!(m_v3.is_readable_by(3));
+
+    // (a) Level-2 reader rejects minReader = 3 with UnsupportedFormat(3, 2) and leaves disk untouched.
+    let before_v3 = snapshot_tree_bytes(&pkg_dir);
+    let err_l2 = LnotePackager::open_manifest_with_max_reader(&pkg_dir, 2)
+        .expect_err("level-2 reader must reject minReader 3");
+    assert!(matches!(
+        err_l2,
+        DocError::UnsupportedFormat {
+            required_reader: 3,
+            max_supported: 2,
+        }
+    ));
+    assert_eq!(
+        InkCoreError::from(err_l2),
+        InkCoreError::UnsupportedMinReader {
+            required: 3,
+            current: 2,
+        }
+    );
+    assert_eq!(snapshot_tree_bytes(&pkg_dir), before_v3);
+
+    // (b) Future minReader = 4 package is rejected by open_manifest, open_basenote,
+    // save_dirty_pages, and save_basenote_only, leaving every file byte-for-byte unchanged.
+    let mut future_manifest = m_v3;
+    future_manifest.min_reader = 4;
+    fs::write(
+        pkg_dir.join("manifest.lnm"),
+        serde_json::to_vec_pretty(&future_manifest).expect("serialize future manifest"),
+    )
+    .expect("write minReader=4 manifest");
+
+    let before_v4 = snapshot_tree_bytes(&pkg_dir);
+
+    let err_open =
+        LnotePackager::open_manifest(&pkg_dir).expect_err("open_manifest must reject minReader 4");
+    assert!(matches!(
+        err_open,
+        DocError::UnsupportedFormat {
+            required_reader: 4,
+            max_supported: 3,
+        }
+    ));
+
+    let err_base =
+        LnotePackager::open_basenote(&pkg_dir).expect_err("open_basenote must reject minReader 4");
+    assert!(matches!(
+        err_base,
+        DocError::UnsupportedFormat {
+            required_reader: 4,
+            max_supported: 3,
+        }
+    ));
+
+    let mut mutated_base = b0;
+    mutated_base.title = "Should Never Be Written".to_string();
+    let new_chunk = raw_inkb_chunk(1, 0x02, b"should-never-hit-disk");
+    let new_hash = sha256_hex(&new_chunk);
+    let err_save = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &mutated_base,
+        &[p1],
+        &[(new_hash, new_chunk)],
+        &recovery_dir,
+    )
+    .expect_err("save_dirty_pages must reject minReader 4");
+    assert!(matches!(
+        err_save,
+        DocError::UnsupportedFormat {
+            required_reader: 4,
+            max_supported: 3,
+        }
+    ));
+
+    let err_meta = LnotePackager::save_basenote_only(&pkg_dir, &mutated_base)
+        .expect_err("save_basenote_only must reject minReader 4");
+    assert!(matches!(
+        err_meta,
+        DocError::UnsupportedFormat {
+            required_reader: 4,
+            max_supported: 3,
+        }
+    ));
+
+    assert_eq!(
+        snapshot_tree_bytes(&pkg_dir),
+        before_v4,
+        "minReader=4 package must remain byte-for-byte unchanged after all rejected operations"
+    );
+}
+
+fn assert_pre_swap_v2_upgrade_crash_preserves_min_reader_2(
+    crash_point: SaveCrashPoint,
+    doc_id: &str,
+    page_id: &str,
+    v1_hash: &str,
+    v1_payload: &[u8],
+    v2_hash: &str,
+    v2_payload: &[u8],
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("upgrade_crash.lnote");
+    let recovery_dir = dir.path().join("recovery");
+    seed_v1_healthy_package(
+        &pkg_dir,
+        &recovery_dir,
+        doc_id,
+        page_id,
+        v1_hash,
+        v1_payload,
+    );
+    assert_eq!(
+        LnotePackager::open_manifest(&pkg_dir)
+            .expect("seeded manifest")
+            .min_reader,
+        2
+    );
+
+    let p2 = sample_page(page_id, Some(v2_hash.to_string()), 12);
+    let b2 = sample_basenote(doc_id, "Uncommitted V2 Upgrade", vec![page_id.to_string()]);
+    let res = LnotePackager::save_dirty_pages_with_crash_point(
+        &pkg_dir,
+        &b2,
+        &[p2],
+        &[(v2_hash.to_string(), v2_payload.to_vec())],
+        &recovery_dir,
+        Some(crash_point),
+    );
+    assert!(res.is_err(), "crash at {crash_point:?} must fail");
+
+    let manifest = LnotePackager::open_manifest(&pkg_dir).expect("manifest still opens");
+    assert_eq!(manifest.active_generation, Some(2));
+    assert_eq!(
+        manifest.min_reader, 2,
+        "pre-swap crash {crash_point:?} must keep minReader = 2"
+    );
+    // Level-2 reader can still open the unswapped package cleanly.
+    assert_eq!(
+        LnotePackager::open_manifest_with_max_reader(&pkg_dir, 2)
+            .expect("level-2 reader still opens pre-swap package")
+            .min_reader,
+        2
+    );
+    let page = LnotePackager::load_page(&pkg_dir, page_id).expect("old page intact");
+    assert_eq!(page.stroke_count_before_saving, 5);
+    assert_eq!(page.layers[0].stroke_chunk.as_deref(), Some(v1_hash));
+    assert_eq!(
+        read_chunk(&pkg_dir, v1_hash).expect("old v1 chunk intact"),
+        v1_payload
+    );
+    assert!(
+        LnotePackager::verify_health(&pkg_dir, true)
+            .expect("verify_health")
+            .healthy
+    );
+}
+
+#[test]
+fn test_v1_to_v2_upgrade_crash_at_all_four_boundaries() {
+    let doc_id = "01JUPGRADECRASH00000000001";
+    let page_id = "01JUPGRADEPAGE000000000001";
+
+    let v1_payload = raw_inkb_chunk(5, 0x01, b"v1-baseline-strokes");
+    let v1_hash = sha256_hex(&v1_payload);
+    let v2_payload = raw_inkb_chunk(12, 0x02, b"v2-upgraded-strokes");
+    let v2_hash = sha256_hex(&v2_payload);
+
+    // Pre-swap boundaries: AfterChunks, AfterPages, AfterBaseNote preserve old generation at minReader = 2.
+    for crash_point in [
+        SaveCrashPoint::AfterChunks,
+        SaveCrashPoint::AfterPages,
+        SaveCrashPoint::AfterBaseNote,
+    ] {
+        assert_pre_swap_v2_upgrade_crash_preserves_min_reader_2(
+            crash_point,
+            doc_id,
+            page_id,
+            &v1_hash,
+            &v1_payload,
+            &v2_hash,
+            &v2_payload,
+        );
+    }
+
+    // Post-swap boundary: AfterManifestSwap exposes new generation at minReader = 3 with v2 chunk intact.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("upgrade_after_swap.lnote");
+    let recovery_dir = dir.path().join("recovery");
+    seed_v1_healthy_package(
+        &pkg_dir,
+        &recovery_dir,
+        doc_id,
+        page_id,
+        &v1_hash,
+        &v1_payload,
+    );
+
+    let p2 = sample_page(page_id, Some(v2_hash.clone()), 12);
+    let b2 = sample_basenote(doc_id, "Committed V2 Upgrade", vec![page_id.to_string()]);
+    let res = LnotePackager::save_dirty_pages_with_crash_point(
+        &pkg_dir,
+        &b2,
+        &[p2],
+        &[(v2_hash.clone(), v2_payload.clone())],
+        &recovery_dir,
+        Some(SaveCrashPoint::AfterManifestSwap),
+    );
+    assert!(res.is_err(), "AfterManifestSwap injects error");
+
+    let manifest = LnotePackager::open_manifest(&pkg_dir).expect("new manifest opens");
+    assert_eq!(manifest.active_generation, Some(3));
+    assert_eq!(manifest.min_reader, 3);
+    assert!(matches!(
+        LnotePackager::open_manifest_with_max_reader(&pkg_dir, 2),
+        Err(DocError::UnsupportedFormat {
+            required_reader: 3,
+            max_supported: 2,
+        })
+    ));
+    let page = LnotePackager::load_page(&pkg_dir, page_id).expect("new page intact");
+    assert_eq!(page.stroke_count_before_saving, 12);
+    assert_eq!(
+        page.layers[0].stroke_chunk.as_deref(),
+        Some(v2_hash.as_str())
+    );
+    assert_eq!(
+        read_chunk(&pkg_dir, &v2_hash).expect("new v2 chunk intact"),
+        v2_payload
+    );
+    assert!(
+        LnotePackager::verify_health(&pkg_dir, true)
+            .expect("verify_health after swap")
+            .healthy
+    );
+}
+
+#[test]
+fn test_save_rejects_invalid_stroke_chunks_before_any_disk_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let recovery_dir = dir.path().join("recovery");
+    let doc_id = "01JINVALIDINKB000000000001";
+    let page_id = "01JINVALIDPAGE000000000001";
+
+    // Build invalid raw stroke chunk candidates:
+    // 1. Zstd frame (`28 B5 2F FD ...`)
+    let valid_v1 = raw_inkb_chunk(1, 0x01, b"valid-v1");
+    let zstd_wrapped = zstd::stream::encode_all(valid_v1.as_slice(), 3).expect("zstd encode");
+    assert_eq!(&zstd_wrapped[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+
+    // 2. Unknown batch_version (0x00 and 0x03)
+    let bad_ver_0 = raw_inkb_chunk(1, 0x00, b"ver0");
+    let bad_ver_3 = raw_inkb_chunk(1, 0x03, b"ver3");
+
+    // 3. Non-zero reserved byte
+    let mut bad_reserved = b"INKB".to_vec();
+    bad_reserved.extend_from_slice(&[0x02, 0x01]);
+    bad_reserved.extend_from_slice(&1u32.to_le_bytes());
+
+    // 4. stroke_count > MAX_STROKES_PER_BLOB (250_000)
+    let mut too_many_strokes = b"INKB".to_vec();
+    too_many_strokes.extend_from_slice(&[0x01, 0x00]);
+    too_many_strokes.extend_from_slice(&(ink_doc::MAX_STROKES_PER_BLOB + 1).to_le_bytes());
+
+    // 5. Truncated (< 10 B) and garbage bytes
+    let truncated = b"INKB\x01\x00\x01".to_vec();
+    let garbage = b"plain-ascii-not-inkb".to_vec();
+
+    let invalid_cases: [(&str, Vec<u8>); 7] = [
+        ("zstd_frame", zstd_wrapped),
+        ("version_0x00", bad_ver_0),
+        ("version_0x03", bad_ver_3),
+        ("nonzero_reserved", bad_reserved),
+        ("stroke_count_overflow", too_many_strokes),
+        ("truncated_header", truncated),
+        ("garbage_bytes", garbage),
+    ];
+
+    // (a) Brand-new non-existent package_dir must NOT be created on invalid stroke chunk.
+    for (label, payload) in &invalid_cases {
+        let fresh_pkg = dir.path().join(format!("fresh_{label}.lnote"));
+        let hash = sha256_hex(payload);
+        let page = sample_page(page_id, Some(hash.clone()), 1);
+        let base = sample_basenote(doc_id, "Fresh Invalid", vec![page_id.to_string()]);
+        let err = LnotePackager::save_dirty_pages(
+            &fresh_pkg,
+            &base,
+            &[page],
+            &[(hash, payload.clone())],
+            &recovery_dir,
+        )
+        .expect_err(&format!("{label} must be rejected on fresh package"));
+        assert!(
+            matches!(err, DocError::MalformedPage(_, _)),
+            "{label}: expected MalformedPage, got {err:?}"
+        );
+        assert!(
+            !fresh_pkg.exists(),
+            "{label}: package_dir must not be created when stroke chunk is invalid"
+        );
+    }
+
+    // (b) Existing minReader=3 package must ALSO reject invalid stroke chunks without modifying disk.
+    let pkg_dir = dir.path().join("existing_v3.lnote");
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Existing V3", vec![page_id.to_string()]);
+    LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+    let v2_chunk = raw_inkb_chunk(2, 0x02, b"valid-v2-seed");
+    let v2_hash = sha256_hex(&v2_chunk);
+    let p_v2 = sample_page(page_id, Some(v2_hash.clone()), 2);
+    let m_v3 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b0,
+        &[p_v2],
+        &[(v2_hash, v2_chunk)],
+        &recovery_dir,
+    )
+    .expect("upgrade to v3");
+    assert_eq!(m_v3.min_reader, 3);
+
+    let before = snapshot_tree_bytes(&pkg_dir);
+    for (label, payload) in &invalid_cases {
+        let hash = sha256_hex(payload);
+        let page = sample_page(page_id, Some(hash.clone()), 1);
+        let mut b_mut = b0.clone();
+        b_mut.title = format!("Rejected {label}");
+        let err = LnotePackager::save_dirty_pages(
+            &pkg_dir,
+            &b_mut,
+            &[page],
+            &[(hash, payload.clone())],
+            &recovery_dir,
+        )
+        .expect_err(&format!("{label} must be rejected even when minReader==3"));
+        assert!(
+            matches!(err, DocError::MalformedPage(_, _)),
+            "{label}: expected MalformedPage, got {err:?}"
+        );
+    }
+    assert_eq!(
+        snapshot_tree_bytes(&pkg_dir),
+        before,
+        "existing package must remain byte-for-byte untouched after rejected stroke chunks"
+    );
+
+    // (c) Pre-existing on-disk non-INKB chunk referenced by layer.stroke_chunk must also be rejected
+    // before modifying manifest/basenote/pages.
+    let bad_disk_payload = b"not-inkb-already-on-disk".to_vec();
+    let bad_disk_hash = put_chunk(&pkg_dir, &bad_disk_payload).expect("seed non-inkb chunk");
+    let before_disk_ref = snapshot_tree_bytes(&pkg_dir);
+    let page_bad_ref = sample_page(page_id, Some(bad_disk_hash), 1);
+    let err = LnotePackager::save_dirty_pages(&pkg_dir, &b0, &[page_bad_ref], &[], &recovery_dir)
+        .expect_err("non-INKB on-disk stroke chunk must be rejected");
+    assert!(matches!(err, DocError::MalformedPage(_, _)));
+    assert_eq!(snapshot_tree_bytes(&pkg_dir), before_disk_ref);
+}
+
+#[test]
+fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("non_stroke.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JNONSTROKE00000000000001";
+    let page_id = "01JNONSTROKEPAGE0000000001";
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Non-Stroke Blobs", vec![page_id.to_string()]);
+    LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+
+    let attachment_bytes = b"{\"attachments\":[{\"kind\":\"image\",\"w\":120}]}".to_vec();
+    let attachment_hash = sha256_hex(&attachment_bytes);
+    let vault_bytes = b"VAULT_ARGON2ID_AEAD_HEADER_BYTES".to_vec();
+    let vault_hash = sha256_hex(&vault_bytes);
+    let stroke_bytes = raw_inkb_chunk(2, 0x01, b"valid-stroke-v1");
+    let stroke_hash = sha256_hex(&stroke_bytes);
+
+    let mut page = sample_page(page_id, Some(stroke_hash.clone()), 2);
+    page.attachment_chunk = Some(attachment_hash.clone());
+    let mut base = b0;
+    base.vault_header_chunk = Some(vault_hash.clone());
+
+    let manifest = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &base,
+        &[page],
+        &[
+            (attachment_hash.clone(), attachment_bytes.clone()),
+            (vault_hash.clone(), vault_bytes.clone()),
+            (stroke_hash.clone(), stroke_bytes),
+        ],
+        &recovery_dir,
+    )
+    .expect("attachment_chunk and vault_header_chunk must NOT be rejected as non-INKB");
+    assert_eq!(manifest.min_reader, 2);
+    assert!(manifest.encrypted_vault);
+    assert_eq!(
+        read_chunk(&pkg_dir, &attachment_hash).expect("read attachment"),
+        attachment_bytes
+    );
+    assert_eq!(
+        read_chunk(&pkg_dir, &vault_hash).expect("read vault"),
+        vault_bytes
+    );
+}
+
+#[test]
+fn test_save_propagates_corrupted_on_disk_stroke_chunk_error_without_touching_manifest() {
+    for (label, chunk_version, expected_min_reader) in
+        [("v1_min2", 0x01u8, 2u32), ("v2_min3", 0x02u8, 3u32)]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg_dir = dir.path().join(format!("corrupt_chunk_{label}.lnote"));
+        let recovery_dir = dir.path().join("recovery");
+
+        let doc_id = "01JCORRUPTONDISK0000000001";
+        let page_id = "01JCORRUPTPAGE000000000001";
+        let p0 = sample_page(page_id, None, 0);
+        let b0 = sample_basenote(doc_id, "Corrupt Disk Chunk", vec![page_id.to_string()]);
+        LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+
+        let payload = raw_inkb_chunk(3, chunk_version, b"initial-good-strokes");
+        let hash = sha256_hex(&payload);
+        let p1 = sample_page(page_id, Some(hash.clone()), 3);
+        let m1 = LnotePackager::save_dirty_pages(
+            &pkg_dir,
+            &b0,
+            std::slice::from_ref(&p1),
+            &[(hash.clone(), payload)],
+            &recovery_dir,
+        )
+        .expect("initial save");
+        assert_eq!(m1.min_reader, expected_min_reader);
+
+        // Corrupt the on-disk `.zst` chunk so `chunk_store::read_chunk` returns ChunkChecksumMismatch.
+        let chunk_path = pkg_dir.join("chunks").join(format!("{hash}.zst"));
+        let mut zst_bytes = fs::read(&chunk_path).expect("read zst");
+        let last = zst_bytes.len() - 1;
+        zst_bytes[last] ^= 0xFF;
+        fs::write(&chunk_path, &zst_bytes).expect("corrupt zst");
+
+        let before = snapshot_tree_bytes(&pkg_dir);
+
+        // Re-save dirty page referencing the corrupted on-disk chunk (not in new_chunks).
+        let mut b_mut = b0;
+        b_mut.title = "Must Not Commit Over Corrupt Chunk".to_string();
+        let err = LnotePackager::save_dirty_pages(&pkg_dir, &b_mut, &[p1], &[], &recovery_dir)
+            .expect_err(&format!(
+                "{label}: corrupt on-disk chunk error must not be swallowed"
+            ));
+        assert!(
+            matches!(err, DocError::ChunkChecksumMismatch { hash: ref h } if h == &hash),
+            "{label}: expected ChunkChecksumMismatch, got {err:?}"
+        );
+        assert_eq!(
+            snapshot_tree_bytes(&pkg_dir),
+            before,
+            "{label}: disk state (manifest/basenote/pages/chunks) must remain untouched"
+        );
+    }
+}
+
+#[test]
+fn test_missing_manifest_scans_clean_pages_and_preserves_min_reader_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("missing_manifest.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JMISSINGMAN0000000000001";
+    let page_1_id = "01JMMCLEANV2PAGE0000000001";
+    let page_2_id = "01JMMDIRTYV1PAGE0000000002";
+
+    let p0 = sample_page(page_1_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Missing Manifest Test", vec![page_1_id.to_string()]);
+    LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
+
+    let v2_chunk = raw_inkb_chunk(4, 0x02, b"clean-page-1-v2-strokes");
+    let v2_hash = sha256_hex(&v2_chunk);
+    let v1_chunk_a = raw_inkb_chunk(2, 0x01, b"page-2-v1-initial");
+    let v1_hash_a = sha256_hex(&v1_chunk_a);
+
+    let p1 = sample_page(page_1_id, Some(v2_hash.clone()), 4);
+    let p2 = sample_page(page_2_id, Some(v1_hash_a.clone()), 2);
+    let b1 = sample_basenote(
+        doc_id,
+        "Two Pages With V2 Clean Page",
+        vec![page_1_id.to_string(), page_2_id.to_string()],
+    );
+    let m1 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b1,
+        &[p1, p2],
+        &[(v2_hash.clone(), v2_chunk), (v1_hash_a, v1_chunk_a)],
+        &recovery_dir,
+    )
+    .expect("save two pages");
+    assert_eq!(m1.min_reader, 3);
+    let live_base = LnotePackager::open_basenote(&pkg_dir).expect("open basenote");
+    assert!(live_base.page_generations.contains_key(page_1_id));
+
+    // (a) Remove manifest.lnm; save ONLY dirty page_2 (v1 chunk) while base still has page_generations.
+    fs::remove_file(pkg_dir.join("manifest.lnm")).expect("delete manifest.lnm");
+    let v1_chunk_b = raw_inkb_chunk(3, 0x01, b"page-2-v1-updated-a");
+    let v1_hash_b = sha256_hex(&v1_chunk_b);
+    let p2_dirty_a = sample_page(page_2_id, Some(v1_hash_b.clone()), 3);
+    let m2 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &live_base,
+        &[p2_dirty_a],
+        &[(v1_hash_b, v1_chunk_b)],
+        &recovery_dir,
+    )
+    .expect("save after missing manifest with page_generations");
+    assert_eq!(
+        m2.min_reader, 3,
+        "clean page_1's INKB v2 chunk must keep minReader == 3 when manifest.lnm was missing"
+    );
+
+    // (b) Remove manifest.lnm AND corrupt clean page_1's on-disk chunk -> must return error,
+    // NOT downgrade minReader to 2 or recreate manifest.lnm!
+    fs::remove_file(pkg_dir.join("manifest.lnm")).expect("delete manifest.lnm again");
+    let v2_chunk_path = pkg_dir.join("chunks").join(format!("{v2_hash}.zst"));
+    let mut zst = fs::read(&v2_chunk_path).expect("read v2 zst");
+    let last = zst.len() - 1;
+    zst[last] ^= 0xFF;
+    fs::write(&v2_chunk_path, &zst).expect("corrupt clean page_1 chunk");
+
+    let v1_chunk_d = raw_inkb_chunk(5, 0x01, b"page-2-v1-updated-c");
+    let v1_hash_d = sha256_hex(&v1_chunk_d);
+    let p2_dirty_c = sample_page(page_2_id, Some(v1_hash_d.clone()), 5);
+    let err = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &live_base,
+        &[p2_dirty_c],
+        &[(v1_hash_d, v1_chunk_d)],
+        &recovery_dir,
+    )
+    .expect_err("corrupt clean-page chunk under missing manifest must fail");
+    assert!(matches!(
+        err,
+        DocError::ChunkChecksumMismatch { hash: ref h } if h == &v2_hash
+    ));
+    assert!(
+        !pkg_dir.join("manifest.lnm").exists(),
+        "manifest.lnm must not be written when clean-page scan fails"
+    );
+}
+
+#[test]
+fn test_missing_manifest_scan_recoverable_pages_fallback_preserves_min_reader_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fallback_pkg = dir.path().join("missing_manifest_fallback.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JMISSINGMANFB00000000001";
+    let page_1_id = "01JMMFBCLEANV2PAGE00000001";
+    let page_2_id = "01JMMFBDIRTYV1PAGE00000002";
+
+    let p0 = sample_page(page_1_id, None, 0);
+    let b0 = sample_basenote(
+        doc_id,
+        "Missing Manifest Fallback",
+        vec![page_1_id.to_string()],
+    );
+    LnotePackager::create_empty(&fallback_pkg, &b0, &p0).expect("create_empty fallback");
+
+    let clean_v2_bytes = raw_inkb_chunk(4, 0x02, b"fallback-clean-page-1-v2");
+    let clean_v2_hash = sha256_hex(&clean_v2_bytes);
+    let init_v1_bytes = raw_inkb_chunk(2, 0x01, b"fallback-page-2-v1");
+    let init_v1_hash = sha256_hex(&init_v1_bytes);
+    let b1 = sample_basenote(
+        doc_id,
+        "Two Pages Fallback",
+        vec![page_1_id.to_string(), page_2_id.to_string()],
+    );
+    LnotePackager::save_dirty_pages(
+        &fallback_pkg,
+        &b1,
+        &[
+            sample_page(page_1_id, Some(clean_v2_hash.clone()), 4),
+            sample_page(page_2_id, Some(init_v1_hash.clone()), 2),
+        ],
+        &[
+            (clean_v2_hash, clean_v2_bytes),
+            (init_v1_hash, init_v1_bytes),
+        ],
+        &recovery_dir,
+    )
+    .expect("save fallback two pages");
+    fs::remove_file(fallback_pkg.join("manifest.lnm")).expect("delete fallback manifest.lnm");
+
+    // Pass base with EMPTY page_generations so packager must fall back to `scan_recoverable_pages`.
+    let mut base_no_gens = b1;
+    base_no_gens.page_generations.clear();
+    let updated_v1_bytes = raw_inkb_chunk(4, 0x01, b"fallback-page-2-v1-updated");
+    let updated_v1_hash = sha256_hex(&updated_v1_bytes);
+    let p2_dirty = sample_page(page_2_id, Some(updated_v1_hash.clone()), 4);
+    let m3 = LnotePackager::save_dirty_pages(
+        &fallback_pkg,
+        &base_no_gens,
+        &[p2_dirty],
+        &[(updated_v1_hash, updated_v1_bytes)],
+        &recovery_dir,
+    )
+    .expect("save after missing manifest via scan_recoverable_pages fallback");
+    assert_eq!(
+        m3.min_reader, 3,
+        "scan_recoverable_pages fallback must find clean page_1's INKB v2 chunk and keep minReader == 3"
+    );
+    let reopened = LnotePackager::open_basenote(&fallback_pkg).unwrap();
+    assert_eq!(reopened.page_generations[page_1_id], 2);
+    assert_eq!(reopened.stroke_count_before_saving, 8);
+    assert_eq!(
+        LnotePackager::load_page(&fallback_pkg, page_1_id)
+            .unwrap()
+            .total_stroke_count(),
+        4
+    );
+}
+
+#[test]
+fn test_create_empty_refuses_to_overwrite_existing_manifest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = dir.path().join("no_overwrite.lnote");
+    let recovery_dir = dir.path().join("recovery");
+
+    let doc_id = "01JNOOVERWRITE000000000001";
+    let page_id = "01JNOOVERPAGE0000000000001";
+    let p0 = sample_page(page_id, None, 0);
+    let b0 = sample_basenote(doc_id, "Original Package", vec![page_id.to_string()]);
+    LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("initial create_empty");
+
+    let v2_chunk = raw_inkb_chunk(3, 0x02, b"original-v2-ink");
+    let v2_hash = sha256_hex(&v2_chunk);
+    let p1 = sample_page(page_id, Some(v2_hash.clone()), 3);
+    let m_v3 = LnotePackager::save_dirty_pages(
+        &pkg_dir,
+        &b0,
+        &[p1],
+        &[(v2_hash, v2_chunk)],
+        &recovery_dir,
+    )
+    .expect("save v2 chunk");
+    assert_eq!(m_v3.min_reader, 3);
+
+    // (a) Calling create_empty on an existing minReader=3 package must fail with AlreadyExists
+    // and leave every file on disk byte-for-byte intact.
+    let before_v3 = snapshot_tree_bytes(&pkg_dir);
+    let intruder_page = sample_page("01JINTRUDER000000000000001", None, 0);
+    let intruder_base = sample_basenote(
+        "01JINTRUDERDOC000000000001",
+        "Overwrite Attempt",
+        vec![intruder_page.id.clone()],
+    );
+    let err = LnotePackager::create_empty(&pkg_dir, &intruder_base, &intruder_page)
+        .expect_err("create_empty must refuse when manifest.lnm already exists");
+    assert!(
+        matches!(err, DocError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::AlreadyExists),
+        "expected AlreadyExists IO error, got {err:?}"
+    );
+    assert_eq!(
+        snapshot_tree_bytes(&pkg_dir),
+        before_v3,
+        "existing package must remain byte-for-byte intact after refused create_empty"
+    );
+
+    // (b) When existing manifest has future minReader=4, create_empty propagates UnsupportedFormat
+    // and leaves every file on disk byte-for-byte intact.
+    let mut future_manifest = m_v3;
+    future_manifest.min_reader = 4;
+    fs::write(
+        pkg_dir.join("manifest.lnm"),
+        serde_json::to_vec_pretty(&future_manifest).expect("serialize future manifest"),
+    )
+    .expect("write future manifest");
+    let before_v4 = snapshot_tree_bytes(&pkg_dir);
+
+    let err_future = LnotePackager::create_empty(&pkg_dir, &intruder_base, &intruder_page)
+        .expect_err("create_empty must propagate UnsupportedFormat for future minReader");
+    assert!(
+        matches!(
+            err_future,
+            DocError::UnsupportedFormat {
+                required_reader: 4,
+                max_supported: 3,
+            }
+        ),
+        "expected UnsupportedFormat(4, 3), got {err_future:?}"
+    );
+    assert_eq!(
+        snapshot_tree_bytes(&pkg_dir),
+        before_v4,
+        "future-minReader package must remain byte-for-byte intact after refused create_empty"
+    );
+}
+
+#[test]
+fn rejected_references_leave_active_generation_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note");
+    let base = sample_basenote("doc", "safe", vec!["page".into()]);
+    let page = sample_page("page", None, 0);
+    LnotePackager::create_empty(&root, &base, &page).unwrap();
+    let before = snapshot_tree_bytes(&root);
+    let valid = raw_inkb_chunk(1, 2, b"real");
+    ink_doc::codec::decode_strokes_inkb(&valid).unwrap();
+    for (raw, count, supply) in [
+        (&valid[..10], 1, true),
+        (&valid[..], 2, true),
+        (&valid[..], 1, false),
+    ] {
+        let hash = sha256_hex(raw);
+        let chunks = if supply {
+            vec![(hash.clone(), raw.to_vec())]
+        } else {
+            vec![]
+        };
+        let dirty = sample_page("page", Some(hash), count);
+        assert!(
+            LnotePackager::save_dirty_pages(&root, &base, &[dirty], &chunks, dir.path()).is_err()
+        );
+        assert_eq!(snapshot_tree_bytes(&root), before);
+    }
+    for mut dirty in [sample_page("page", None, 1), page.clone()] {
+        dirty.stroke_count_before_saving = 1;
+        assert!(LnotePackager::save_dirty_pages(&root, &base, &[dirty], &[], dir.path()).is_err());
+        assert_eq!(snapshot_tree_bytes(&root), before);
+    }
+}
+
+#[test]
+fn ambiguous_or_missing_clean_generation_aborts_without_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note");
+    let base = sample_basenote("doc", "safe", vec!["page".into()]);
+    LnotePackager::create_empty(&root, &base, &sample_page("page", None, 0)).unwrap();
+    fs::remove_file(root.join("manifest.lnm")).unwrap();
+    let first = root.join("pages/ppage.v1.lpage");
+    let second = root.join("pages/ppage.v2.lpage");
+    fs::copy(&first, &second).unwrap();
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&first).unwrap();
+            fs::remove_file(&second).unwrap();
+        }
+        let before = snapshot_tree_bytes(&root);
+        assert!(LnotePackager::save_dirty_pages(&root, &base, &[], &[], dir.path()).is_err());
+        assert_eq!(snapshot_tree_bytes(&root), before);
+    }
+}
+
+/// Creates a directory link without special privileges: a junction on Windows, else a symlink.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .expect("run mklink");
+        assert!(out.status.success(), "mklink failed: {out:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+/// A package with one saved page, and that page with a second version ready to save.
+fn package_with_ink(root: &Path) -> (BaseNoteMeta, PageRecord, (String, Vec<u8>)) {
+    let base = sample_basenote("doc", "links", vec!["page".into()]);
+    LnotePackager::create_empty(root, &base, &sample_page("page", None, 0)).unwrap();
+    let chunk = |tag: &[u8]| {
+        let raw = raw_inkb_chunk(1, 2, tag);
+        (sha256_hex(&raw), raw)
+    };
+    let first = chunk(b"first");
+    let page = sample_page("page", Some(first.0.clone()), 1);
+    let recovery = root.with_extension("recovery");
+    LnotePackager::save_dirty_pages(root, &base, &[page], &[first], &recovery).unwrap();
+    let second = chunk(b"second");
+    let page = sample_page("page", Some(second.0.clone()), 1);
+    (base, page, second)
+}
+
+#[test]
+fn linked_directories_are_never_followed() {
+    for name in ["pages", "chunks", "pdfs", "audio", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("note.lnote");
+        let (base, page, chunk) = package_with_ink(&root);
+        let outside = dir.path().join("outside");
+        let linked = if name.is_empty() {
+            root.clone()
+        } else {
+            root.join(name)
+        };
+        fs::rename(&linked, &outside).unwrap();
+        link_dir(&outside, &linked);
+        fs::write(outside.join("ppage.v1.lpage"), b"not ours").unwrap();
+        fs::write(outside.join(format!("{}.zst", "a".repeat(64))), b"not ours").unwrap();
+        let before = snapshot_tree_bytes(&outside);
+
+        let unsafe_path = |result: Result<(), DocError>| {
+            assert!(
+                matches!(result, Err(DocError::UnsafePath(_))),
+                "'{name}' link must be refused, got {result:?}"
+            );
+        };
+        unsafe_path(LnotePackager::open_manifest(&root).map(drop));
+        unsafe_path(LnotePackager::load_page(&root, "page").map(drop));
+        unsafe_path(LnotePackager::gc_unreferenced_blobs(&root).map(drop));
+        unsafe_path(LnotePackager::save_basenote_only(&root, &base).map(drop));
+        unsafe_path(
+            LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).map(drop),
+        );
+        unsafe_path(
+            LnotePackager::create_empty(&root, &base, &sample_page("p", None, 0)).map(drop),
+        );
+        if name == "pages" || name.is_empty() {
+            unsafe_path(scan_recoverable_pages(&root).map(drop));
+        }
+        if name == "chunks" || name.is_empty() {
+            unsafe_path(put_chunk(&root, b"x").map(drop));
+            unsafe_path(read_chunk(&root, &sha256_hex(b"x")).map(drop));
+        }
+        if name == "pdfs" || name.is_empty() {
+            unsafe_path(LnotePackager::put_pdf_dedup(&root, b"x").map(drop));
+        }
+        assert_eq!(snapshot_tree_bytes(&outside), before, "'{name}'");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_files_are_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (base, page, chunk) = package_with_ink(&root);
+    let hash = LnotePackager::load_page(&root, "page").unwrap().layers[0]
+        .stroke_chunk
+        .clone()
+        .unwrap();
+    for name in [
+        "manifest.lnm".to_string(),
+        "basenote.v2.json".into(),
+        "pages/ppage.v2.lpage".into(),
+        format!("chunks/{hash}.zst"),
+    ] {
+        let file = root.join(&name);
+        let outside = dir.path().join("outside");
+        fs::rename(&file, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert!(
+            matches!(
+                LnotePackager::verify_health(&root, true),
+                Err(DocError::UnsafePath(_))
+            ),
+            "{name}"
+        );
+        fs::remove_file(&file).unwrap();
+        fs::rename(&outside, &file).unwrap();
+    }
+    // A link that looks like an old generation is neither followed nor removed.
+    let outside = dir.path().join("outside");
+    fs::write(&outside, b"not ours").unwrap();
+    let old = root.join("pages/ppage.v1.lpage");
+    std::os::unix::fs::symlink(&outside, &old).unwrap();
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"not ours");
+    assert!(fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn cleanup_removes_only_file_names_the_packager_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (base, page, chunk) = package_with_ink(&root);
+    let foreign = [
+        "basenote.v01.json",
+        "pages/ppage.v01.lpage",
+        "pages/readme.txt",
+        "chunks/readme.zst",
+        "pdfs/manual.pdf",
+    ];
+    for name in foreign {
+        fs::write(root.join(name), b"not ours").unwrap();
+    }
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], dir.path()).unwrap();
+    assert_eq!(LnotePackager::gc_unreferenced_blobs(&root).unwrap(), 1);
+    for name in foreign {
+        assert!(root.join(name).exists(), "{name} was deleted");
+    }
+    assert!(!root.join("pages/ppage.v2.lpage").exists());
+    assert!(!root.join("basenote.v2.json").exists());
+}
+
+#[test]
+fn damaged_clean_page_does_not_block_other_pages() {
+    type Damage = fn(&Path, &str);
+    let damage: [(&str, Damage); 4] = [
+        ("chunk missing", |root, hash| {
+            fs::remove_file(root.join(format!("chunks/{hash}.zst"))).unwrap();
+        }),
+        ("chunk damaged", |root, hash| {
+            fs::write(root.join(format!("chunks/{hash}.zst")), b"bad").unwrap();
+        }),
+        ("page missing", |root, _| {
+            fs::remove_file(root.join("pages/pone.v2.lpage")).unwrap();
+        }),
+        ("page damaged", |root, _| {
+            fs::write(root.join("pages/pone.v2.lpage"), b"{bad").unwrap();
+        }),
+    ];
+    for (label, damage) in damage {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("note.lnote");
+        let recovery = dir.path().join("recovery");
+        let base = sample_basenote("doc", "damage", vec!["one".into(), "two".into()]);
+        LnotePackager::create_empty(
+            &root,
+            &sample_basenote("doc", "damage", vec!["one".into()]),
+            &sample_page("one", None, 0),
+        )
+        .unwrap();
+        let chunk = |count, tag: &[u8]| {
+            let raw = raw_inkb_chunk(count, 2, tag);
+            (sha256_hex(&raw), raw)
+        };
+        let (one, two) = (chunk(3, b"one"), chunk(2, b"two"));
+        let pages = [
+            sample_page("one", Some(one.0.clone()), 3),
+            sample_page("two", Some(two.0.clone()), 2),
+        ];
+        let hash = one.0.clone();
+        LnotePackager::save_dirty_pages(&root, &base, &pages, &[one, two], &recovery).unwrap();
+        damage(&root, &hash);
+        let file = root.join("pages/pone.v2.lpage");
+        let left = fs::read(&file).ok();
+
+        let new = chunk(7, b"new ink");
+        let page = sample_page("two", Some(new.0.clone()), 7);
+        for generation in [3, 4] {
+            // The total in `base` is stale on purpose: the packager must work it out itself.
+            let manifest = LnotePackager::save_dirty_pages(
+                &root,
+                &base,
+                std::slice::from_ref(&page),
+                std::slice::from_ref(&new),
+                &recovery,
+            )
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+            assert_eq!(manifest.active_generation, Some(generation));
+            assert_eq!(manifest.min_reader, 3, "{label}");
+            let saved = LnotePackager::open_basenote(&root).unwrap();
+            assert_eq!(saved.page_generations["one"], 2, "{label}");
+            assert_eq!(saved.stroke_count_before_saving, 3 + 7, "{label}");
+            assert_eq!(fs::read(&file).ok(), left, "{label}");
+        }
+        assert_eq!(LnotePackager::load_page(&root, "two").unwrap(), page);
+        // The damage is still reported, not papered over.
+        let health = LnotePackager::verify_health(&root, true);
+        assert!(!health.is_ok_and(|h| h.healthy), "{label}");
+        assert!(!recovery.exists(), "{label}: no recovery copy is needed");
+    }
+}
+
+#[test]
+fn unreadable_old_version_of_the_changed_page_falls_back_to_the_callers_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let (mut base, page, chunk) = package_with_ink(&root);
+    base.page_order.push("two".into());
+    let two = sample_page("two", Some(chunk.0.clone()), 1);
+    let chunks = [chunk];
+    LnotePackager::save_dirty_pages(&root, &base, &[two], &chunks, dir.path()).unwrap();
+    fs::remove_file(root.join("pages/ppage.v2.lpage")).unwrap();
+    fs::remove_file(root.join("pages/ptwo.v3.lpage")).unwrap();
+    base.stroke_count_before_saving = 2;
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &chunks, dir.path()).unwrap();
+    let saved = LnotePackager::open_basenote(&root).unwrap();
+    assert_eq!(saved.stroke_count_before_saving, 2);
+}
+
+#[test]
+fn retrying_a_failed_save_reuses_its_recovery_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let (mut base, mut page, chunk) = package_with_ink(&root);
+    page.attachment_chunk = Some(sha256_hex(b"never written"));
+
+    // Every retry has new timestamps, as in `DocumentSession::save_document_atomic`.
+    let mut fail = |page: &PageRecord| {
+        let mut page = page.clone();
+        base.updated_hlc.wall_ms += 5_000;
+        page.edited_at_ms = i64::try_from(base.updated_hlc.wall_ms).unwrap();
+        let chunks = std::slice::from_ref(&chunk);
+        match LnotePackager::save_dirty_pages(&root, &base, &[page], chunks, &recovery) {
+            Err(DocError::PostSaveVerificationFailed { recovery_path, .. }) => recovery_path,
+            other => panic!("expected a recovery copy, got {other:?}"),
+        }
+    };
+    let first = fail(&page);
+    let before = snapshot_tree_bytes(&recovery);
+    assert_eq!([fail(&page), fail(&page)], [first.clone(), first.clone()]);
+    assert_eq!(snapshot_tree_bytes(&recovery), before);
+
+    // Different content needs a copy of its own.
+    page.rotation_deg = 90;
+    let second = fail(&page);
+    assert_ne!(second, first);
+    assert_eq!(fail(&page), second);
+
+    // A copy that has been damaged is no copy, but it is not ours to delete either.
+    let kept = Path::new(&second).join(format!("chunks/{}.zst", chunk.0));
+    fs::write(&kept, b"bad").unwrap();
+    let third = fail(&page);
+    assert!(![&first, &second].contains(&&third));
+    assert_eq!(fail(&page), third);
+    assert_eq!(fs::read(&kept).unwrap(), b"bad");
+    assert_eq!(list_recovery_snapshots(&recovery).unwrap().len(), 3);
+}
+
+#[test]
+fn recovery_copy_lists_the_audio_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let (base, mut page, chunk) = package_with_ink(&root);
+    fs::write(root.join("audio/track_000.opus"), b"sound").unwrap();
+    page.attachment_chunk = Some(sha256_hex(b"never written"));
+    LnotePackager::save_dirty_pages(&root, &base, &[page], &[chunk], &recovery).unwrap_err();
+    let copy = &list_recovery_snapshots(&recovery).unwrap()[0];
+    let missing: serde_json::Value =
+        serde_json::from_slice(&fs::read(copy.join("recovery-missing.json")).unwrap()).unwrap();
+    assert_eq!(
+        missing["missingAudio"],
+        serde_json::json!(["track_000.opus"])
+    );
+    assert_eq!(
+        missing["missingChunks"],
+        serde_json::json!([sha256_hex(b"never written")])
+    );
+}
+
+/// JSON does not bring every decimal back exactly, and such a page must still be saved.
+#[test]
+fn every_template_spacing_can_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("note.lnote");
+    let recovery = dir.path().join("recovery");
+    let base = sample_basenote("doc", "spacing", vec!["one".into()]);
+    LnotePackager::create_empty(&root, &base, &sample_page("one", None, 0)).unwrap();
+    for tenths in [101_u16, 181, 227, 399] {
+        for spacing in [
+            f64::from(f32::from(tenths) / 10.0),
+            f64::from(f32::from(tenths) / 10.0 + 0.01),
+        ] {
+            let mut page = sample_page("one", None, 0);
+            page.template_override = Some(serde_json::json!({ "spacingPt": spacing }));
+            LnotePackager::save_dirty_pages(&root, &base, &[page], &[], &recovery)
+                .unwrap_or_else(|err| panic!("{spacing}: {err}"));
+            // Once more with what was read, as after opening the note.
+            let read = LnotePackager::load_page(&root, "one").unwrap();
+            LnotePackager::save_dirty_pages(&root, &base, &[read], &[], &recovery)
+                .unwrap_or_else(|err| panic!("{spacing} again: {err}"));
+        }
+    }
 }
