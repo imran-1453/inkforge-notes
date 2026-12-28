@@ -187,6 +187,66 @@ final class EditorSessionTests: XCTestCase {
         pages.close()
     }
 
+    func testMemoryWarningReleasesThePageThatIsAliveOnlyForUndo() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let memory = MemoryBudgetGuard(
+            readPhysFootprint: { 2 << 30 }, readAvailableMemory: { 64 << 20 }
+        )
+        let pages = bench.makePages(of: note, memory: memory)
+        weak var first = pages.show(note.pages[0]).session
+        weak var second = pages.show(note.pages[1]).session
+        let isReady = await eventually { first?.isReady == true && second?.isReady == true }
+        XCTAssertTrue(isReady)
+        await note.fail(with: .storage("full"))
+        XCTAssertEqual(first?.draw(wave(y: 60)), true)
+
+        // A page on screen keeps its ink, its undo and its engines.
+        await pages.relieveMemory(openWindowCount: 1)
+        XCTAssertNotNil(first)
+        XCTAssertTrue(pages.canUndo)
+        XCTAssertFalse(pages.showsLowMemoryNotice, "There is no other window to close")
+
+        pages.release(note.pages[0].id)
+        await pages.relieveMemory(openWindowCount: 1)
+        XCTAssertNotNil(first, "Ink that is not on disk must stay")
+        XCTAssertTrue(pages.canUndo)
+
+        await note.fail(with: nil)
+        XCTAssertEqual(memory.performEviction().invokedHandlerCount, 1)
+        let isGone = await eventually { first == nil }
+        XCTAssertTrue(isGone, "The page off screen still holds its memory")
+        XCTAssertFalse(pages.canUndo)
+        XCTAssertNotNil(second)
+        let stored = await note.strokes["page 1"]?.count
+        XCTAssertEqual(stored, 1)
+
+        await pages.relieveMemory(openWindowCount: 2)
+        XCTAssertTrue(pages.showsLowMemoryNotice)
+        pages.showsLowMemoryNotice = false
+        await pages.relieveMemory(openWindowCount: 2)
+        XCTAssertFalse(pages.showsLowMemoryNotice, "One notice for each open note is enough")
+        pages.close()
+    }
+
+    func testClosedNoteNoLongerListensForMemoryWarnings() async throws {
+        let bench = try await Bench()
+        let memory = MemoryBudgetGuard()
+        var pages: EditorPages? = bench.makePages(of: TestNote(), memory: memory)
+        XCTAssertNotNil(pages)
+        XCTAssertEqual(memory.performEviction().invokedHandlerCount, 1)
+        pages = nil
+        let isGone = await eventually { memory.performEviction().invokedHandlerCount == 0 }
+        XCTAssertTrue(isGone)
+    }
+
+    func testPerformancePanelSwitchIsInTheSettingsApp() throws {
+        let bundle = try XCTUnwrap(Bundle.main.url(forResource: "Settings", withExtension: "bundle"))
+        let root = try XCTUnwrap(NSDictionary(contentsOf: bundle.appending(path: "Root.plist")))
+        let items = try XCTUnwrap(root["PreferenceSpecifiers"] as? [[String: Any]])
+        XCTAssertTrue(items.contains { $0["Key"] as? String == AppHealth.showsPanelKey })
+    }
+
     func testHoldingStillNeverErasesAndNotesShareThePencil() async throws {
         let bench = try await Bench()
         let filter = PencilFirstFilter()
@@ -943,9 +1003,12 @@ private final class Bench {
     }
 
     func makePages(
-        of note: TestNote, contactFilter: PencilFirstFilter = PencilFirstFilter()
+        of note: TestNote, contactFilter: PencilFirstFilter = PencilFirstFilter(),
+        memory: MemoryBudgetGuard = MemoryBudgetGuard()
     ) -> EditorPages {
-        EditorPages(document: note, resources: resources, contactFilter: contactFilter)
+        EditorPages(
+            document: note, resources: resources, contactFilter: contactFilter, memory: memory
+        )
     }
 
     func open(_ note: TestNote) async -> EditorSession {
