@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import Metal
 import os
 import SwiftUI
 import UniformTypeIdentifiers
@@ -45,7 +44,7 @@ struct NotePicturePage: Sendable {
 }
 
 struct NotePictureRenderer: Sendable {
-    let device: any MTLDevice
+    let context: MetalDeviceContext
     let renderer: StrokeRenderer
     let budget: any BitmapBudget
 
@@ -58,7 +57,7 @@ struct NotePictureRenderer: Sendable {
             shapes = []
         }
         try Task.checkCancellation()
-        let ink = PageInkStore(device: device)
+        let ink = PageInkStore(device: context.device)
         ink.show(await ink.makePicture(of: content.strokes))
         try Task.checkCancellation()
 
@@ -71,19 +70,19 @@ struct NotePictureRenderer: Sendable {
         let pixels = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let layout = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: image.width, height: image.height,
+              let canvas = CGContext(data: nil, width: image.width, height: image.height,
                                       bitsPerComponent: 8, bytesPerRow: image.width * 4,
                                       space: space, bitmapInfo: layout)
         else { throw CanvasRenderError.allocationFailed }
-        context.setFillColor(gray: 1, alpha: 1)
-        context.fill(pixels)
-        context.saveGState()
-        context.translateBy(x: 0, y: pixels.height)
-        context.scaleBy(x: snapshot.scale, y: -snapshot.scale)
-        PaperDrawing.draw(shapes, in: context, clippedTo: CGRect(origin: .zero, size: page.size))
-        context.restoreGState()
-        context.draw(image, in: pixels)
-        guard let result = context.makeImage() else { throw CanvasRenderError.allocationFailed }
+        canvas.setFillColor(gray: 1, alpha: 1)
+        canvas.fill(pixels)
+        canvas.saveGState()
+        canvas.translateBy(x: 0, y: pixels.height)
+        canvas.scaleBy(x: snapshot.scale, y: -snapshot.scale)
+        PaperDrawing.draw(shapes, in: canvas, clippedTo: CGRect(origin: .zero, size: page.size))
+        canvas.restoreGState()
+        canvas.draw(image, in: pixels)
+        guard let result = canvas.makeImage() else { throw CanvasRenderError.allocationFailed }
         return result
     }
 }
