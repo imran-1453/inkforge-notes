@@ -262,6 +262,9 @@ final class LazyMetalCanvasView: UIView {
             self.showsBase = isLoaded
             self.showsBase = isLoaded && self.presentFinishedInk(withTransaction: true)
             completion(self.showsBase)
+            // The picture waits for the end of the transaction, a live frame does not. Drawn in
+            // between, the live stroke would come first and then be wiped off the screen.
+            CATransaction.flush()
         }
     }
 
