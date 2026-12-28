@@ -1416,7 +1416,9 @@ impl OpenDocumentState {
             let Some(page) = self.pages.get(&row.id) else {
                 continue;
             };
-            if self.pending_templates.contains_key(&row.id)
+            // A template-only save must not advance a PDF page's generation.
+            if (page.pdf_pointer.is_some() && !self.pending_strokes.contains_key(&row.id))
+                || self.pending_templates.contains_key(&row.id)
                 || stored_template(page.template_override.as_ref())?.is_some()
             {
                 continue;
@@ -2602,6 +2604,29 @@ mod tests {
     }
 
     #[test]
+    fn template_retry_before_manifest_swap_keeps_history_and_override() {
+        let dir = TestDir::new("paper_before_swap");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        change(&s, &id, &pid, TemplateApplyScope::CurrentPage, "grid").unwrap();
+        let manifest = dir.0.join(format!("{id}.lnote")).join("manifest.lnm");
+        let bytes = fs::read(&manifest).unwrap();
+        fs::write(&manifest, b"broken").unwrap();
+        assert!(s.save_document_atomic(id.clone()).is_err());
+        assert_eq!(styles(&s, &id), ["grid"]);
+        fs::write(&manifest, bytes).unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        s.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&s, &id), ["grid"]);
+        s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert_eq!(styles(&s, &id), ["empty"]);
+        s.save_document_atomic(id.clone()).unwrap();
+        let reopened = DocumentSession::open(dir.path_str()).unwrap();
+        reopened.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&reopened, &id), ["empty"]);
+    }
+
+    #[test]
     fn template_failure_after_manifest_swap_retains_edits_for_retry() {
         use TemplateApplyScope::{AllPages, CurrentPage};
         let dir = TestDir::new("paper_retry");
@@ -2667,7 +2692,18 @@ mod tests {
         change(&s, &id, &pid, AllPages, "grid").unwrap();
         assert_eq!(styles(&s, &id), ["empty", "grid"]);
         s.save_document_atomic(id.clone()).unwrap();
-        assert_eq!(s.list_pages(id).unwrap()[0], initial);
+        assert_eq!(s.list_pages(id.clone()).unwrap()[0], initial);
+        sql(
+            &s,
+            &format!(
+                "UPDATE pages SET template_json='{}' WHERE id='{pid}'",
+                template_json("ruled")
+            ),
+        );
+        let legacy = s.list_pages(id.clone()).unwrap()[0].clone();
+        change(&s, &id, "paper", AllPages, "blank").unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(s.list_pages(id).unwrap()[0], legacy);
     }
 
     fn pending_note(dir: &TestDir) -> (Arc<DocumentSession>, String, String, PageStrokeRecord) {
