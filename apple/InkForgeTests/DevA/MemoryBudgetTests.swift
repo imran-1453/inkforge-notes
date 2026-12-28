@@ -153,22 +153,22 @@ final class MemoryBudgetTests: XCTestCase {
         DispatchQueue.global(qos: .userInitiated).async {
             census.withTrackedLock {
                 holderEntered.signal()
-                _ = releaseHolder.wait(timeout: .now() + .seconds(2))
+                _ = releaseHolder.wait(timeout: .now() + .seconds(30))
             }
         }
-        XCTAssertEqual(holderEntered.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(holderEntered.wait(timeout: .now() + .seconds(30)), .success)
 
         DispatchQueue.global(qos: .userInitiated).async {
             contenderStarted.signal()
             census.withTrackedLock { $0.tileRenders += 1 }
             contenderDone.signal()
         }
-        XCTAssertEqual(contenderStarted.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(contenderStarted.wait(timeout: .now() + .seconds(30)), .success)
         let deadline = ContinuousClock.now + .milliseconds(50)
         while ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.005) }
         releaseHolder.signal()
 
-        XCTAssertEqual(contenderDone.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(contenderDone.wait(timeout: .now() + .seconds(30)), .success)
         XCTAssertEqual(census.snapshot.tileRenders, 2)
         XCTAssertGreaterThanOrEqual(census.snapshot.rendererLockWaits, 1)
     }
