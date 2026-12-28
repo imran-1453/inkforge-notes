@@ -18,11 +18,9 @@ final class PencilProArcTests: XCTestCase {
         }
 
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
-        var systemTap: UIPencilPreferredAction = .switchEraser
-        var systemSqueeze: UIPencilPreferredAction = .switchPrevious
         let coordinator = PencilProCoordinator(
             doubleTapAction: .switchLastTool, squeezeAction: .arcMenu,
-            preferredTapActionProvider: { systemTap }, preferredSqueezeActionProvider: { systemSqueeze }
+            preferredTapActionProvider: { .switchEraser }, preferredSqueezeActionProvider: { .switchPrevious }
         )
         coordinator.attach(to: host)
         XCTAssertTrue(host.interactions.contains { $0 === coordinator.pencilInteraction })
@@ -47,7 +45,8 @@ final class PencilProArcTests: XCTestCase {
         XCTAssertEqual(coordinator.triggerDoubleTap(), .switchLastTool)
         XCTAssertEqual(taps.last?.1, CGPoint(x: 125, y: 185))
 
-        systemTap = .ignore; systemSqueeze = .ignore
+        coordinator.preferredTapActionProvider = { .ignore }
+        coordinator.preferredSqueezeActionProvider = { .ignore }
         XCTAssertNil(coordinator.triggerDoubleTap())
         XCTAssertNil(coordinator.triggerSqueeze())
         XCTAssertEqual(taps.count, 1); XCTAssertEqual(squeezes.count, 1)
