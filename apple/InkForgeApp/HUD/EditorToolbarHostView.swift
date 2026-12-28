@@ -47,15 +47,21 @@ public struct EditorToolbarHostView<Content: View>: View {
     public let availableItems: [ToolbarItemSpec]
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
+    public var showsToolbar: Bool
+    public var allowedToolKinds: Set<PenSlotKind>
+    public var allowedEraserModes: [EraserMode]
     private let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingCustomizationSheet = false
 
-    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], accentTheme: InkAccentTheme = InkTheme.defaultAccent, onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil, onRequestAddColor: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], accentTheme: InkAccentTheme = InkTheme.defaultAccent, showsToolbar: Bool = true, allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil, onRequestAddColor: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.toolbarModel = toolbarModel
         self.penCaseModel = penCaseModel
         self.availableItems = availableItems
         self.accentTheme = accentTheme
+        self.showsToolbar = showsToolbar
+        self.allowedToolKinds = allowedToolKinds
+        self.allowedEraserModes = allowedEraserModes
         self.callbacks = ToolbarPenCaseCallbacks(onOpenSlotSettings: onOpenSlotSettings, onRequestAddTool: onRequestAddTool, onRequestThicknessPopover: onRequestThicknessPopover, onRequestAddColor: onRequestAddColor)
         self.content = content()
     }
@@ -64,10 +70,15 @@ public struct EditorToolbarHostView<Content: View>: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: EdgeInsets()) }
+                if showsToolbar {
+                    GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: EdgeInsets()) }
+                }
             }
             .sheet(isPresented: $showingCustomizationSheet) {
                 ToolbarCustomizationSheet(model: toolbarModel, availableItems: availableItems, accentTheme: accentTheme, onDismiss: { showingCustomizationSheet = false })
+            }
+            .onChange(of: showsToolbar) { _, shown in
+                if !shown { showingCustomizationSheet = false }
             }
             .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.style)
             .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: toolbarModel.payload.reading_focus_mode)
@@ -82,10 +93,10 @@ public struct EditorToolbarHostView<Content: View>: View {
             }
             .frame(width: size.width, height: size.height, alignment: .top)
         } else if toolbarModel.style == .floating {
-            FloatingToolBarView(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
+            FloatingToolBarView(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, containerSize: size, safeAreaInsets: safeAreaInsets, accentTheme: accentTheme, callbacks: callbacks, allowedToolKinds: allowedToolKinds, allowedEraserModes: allowedEraserModes, onOpenCustomization: { showingCustomizationSheet = true })
         } else {
             VStack(spacing: 0) {
-                StickyTopFunctionBar(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks, onOpenCustomization: { showingCustomizationSheet = true })
+                StickyTopFunctionBar(toolbarModel: toolbarModel, penCaseModel: penCaseModel, availableItems: availableItems, availableWidth: size.width, accentTheme: accentTheme, callbacks: callbacks, allowedToolKinds: allowedToolKinds, allowedEraserModes: allowedEraserModes, onOpenCustomization: { showingCustomizationSheet = true })
                     .padding(.top, safeAreaInsets.top)
                 Spacer(minLength: 0)
             }

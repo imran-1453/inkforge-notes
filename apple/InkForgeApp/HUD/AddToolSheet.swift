@@ -4,6 +4,7 @@ import SwiftUI
 public struct AddToolSheet: View {
     public let model: PenCaseModel
     public var accentTheme: InkAccentTheme
+    public var allowedKinds: Set<PenSlotKind>
     public var onAdded: ((PenSlotPayload) -> Void)?
     public var onDismiss: (() -> Void)?
 
@@ -12,10 +13,12 @@ public struct AddToolSheet: View {
     public init(
         model: PenCaseModel,
         accentTheme: InkAccentTheme = InkTheme.defaultAccent,
+        allowedKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases),
         onAdded: ((PenSlotPayload) -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
-        self.model = model; self.accentTheme = accentTheme; self.onAdded = onAdded; self.onDismiss = onDismiss
+        self.model = model; self.accentTheme = accentTheme; self.allowedKinds = allowedKinds
+        self.onAdded = onAdded; self.onDismiss = onDismiss
     }
 
     public var body: some View {
@@ -47,9 +50,11 @@ public struct AddToolSheet: View {
             }
 
             ScrollView {
+                let brushes = PenSlotKind.brushTypes.filter { allowedKinds.contains($0) }
+                let others = PenSlotKind.otherTools.filter { allowedKinds.contains($0) }
                 VStack(alignment: .leading, spacing: 16) {
-                    sectionView(title: "Brush Types", kinds: PenSlotKind.brushTypes)
-                    sectionView(title: "Other Tools", kinds: PenSlotKind.otherTools)
+                    if !brushes.isEmpty { sectionView(title: "Brush Types", kinds: brushes) }
+                    if !others.isEmpty { sectionView(title: "Other Tools", kinds: others) }
                 }
                 .padding(16)
             }

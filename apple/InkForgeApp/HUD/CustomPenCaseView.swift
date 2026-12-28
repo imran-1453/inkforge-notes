@@ -7,6 +7,7 @@ public struct CustomPenCaseView: View {
     public var orientation: PenCaseOrientation
     @Binding public var isCollapsed: Bool
     public var accentTheme: InkAccentTheme
+    public var allowedKinds: Set<PenSlotKind>
     public var onOpenSlotSettings: ((PenSlotPayload) -> Void)?
     public var onRequestAddTool: (() -> Void)?
 
@@ -18,10 +19,16 @@ public struct CustomPenCaseView: View {
     public init(
         model: PenCaseModel, orientation: PenCaseOrientation = .horizontal,
         isCollapsed: Binding<Bool> = .constant(false), accentTheme: InkAccentTheme = InkTheme.defaultAccent,
+        allowedKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases),
         onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil
     ) {
         self.model = model; self.orientation = orientation; self._isCollapsed = isCollapsed
-        self.accentTheme = accentTheme; self.onOpenSlotSettings = onOpenSlotSettings; self.onRequestAddTool = onRequestAddTool
+        self.accentTheme = accentTheme; self.allowedKinds = allowedKinds
+        self.onOpenSlotSettings = onOpenSlotSettings; self.onRequestAddTool = onRequestAddTool
+    }
+
+    private var visibleSlots: [PenSlotPayload] {
+        model.slots.filter { PenSlotKind(rawValue: $0.tool_kind).map(allowedKinds.contains) ?? false }
     }
 
     public var body: some View {
@@ -32,7 +39,7 @@ public struct CustomPenCaseView: View {
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: isCollapsed)
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: model.slots.map(\.slot_id))
         .popover(isPresented: $showingAddSheet) {
-            AddToolSheet(model: model, accentTheme: accentTheme, onDismiss: { showingAddSheet = false })
+            AddToolSheet(model: model, accentTheme: accentTheme, allowedKinds: allowedKinds, onDismiss: { showingAddSheet = false })
         }
     }
 
@@ -100,10 +107,13 @@ public struct CustomPenCaseView: View {
     }
 
     private var slotItems: some View {
-        ForEach(Array(model.slots.enumerated()), id: \.element.slot_id) { idx, slot in slotButton(slot: slot, index: idx) }
+        let shown = visibleSlots
+        return ForEach(Array(shown.enumerated()), id: \.element.slot_id) { idx, slot in
+            slotButton(slot: slot, visibleIndex: idx, visibleSlots: shown)
+        }
     }
 
-    private func slotButton(slot: PenSlotPayload, index: Int) -> some View {
+    private func slotButton(slot: PenSlotPayload, visibleIndex: Int, visibleSlots: [PenSlotPayload]) -> some View {
         let selected = slot.slot_id == model.activeSlot.slot_id
         let targeted = dropTargetSlotID == slot.slot_id
         let accent = accentTheme.override.primaryColor
@@ -141,22 +151,35 @@ public struct CustomPenCaseView: View {
         .draggable(slot.slot_id)
         .dropDestination(for: String.self) { items, _ in
             dropTargetSlotID = nil
-            guard let dragged = items.first, dragged != slot.slot_id else { return false }
-            return model.moveSlot(id: dragged, to: index)
+            guard let dragged = items.first, dragged != slot.slot_id,
+                  let targetIndex = model.slots.firstIndex(where: { $0.slot_id == slot.slot_id }) else { return false }
+            return model.moveSlot(id: dragged, to: targetIndex)
         } isTargeted: { hit in
             dropTargetSlotID = hit ? slot.slot_id : (dropTargetSlotID == slot.slot_id ? nil : dropTargetSlotID)
         }
         .contextMenu {
             Button { _ = model.duplicateSlot(id: slot.slot_id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }.disabled(!model.canAddSlot)
-            if index > 0 { Button { _ = model.moveSlot(id: slot.slot_id, offset: -1) } label: { Label("Move Earlier", systemImage: orientation == .horizontal ? "arrow.left" : "arrow.up") } }
-            if index < model.slots.count - 1 { Button { _ = model.moveSlot(id: slot.slot_id, offset: 1) } label: { Label("Move Later", systemImage: orientation == .horizontal ? "arrow.right" : "arrow.down") } }
+            if visibleIndex > 0, let prevIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex - 1].slot_id }) {
+                Button { _ = model.moveSlot(id: slot.slot_id, to: prevIndex) } label: { Label("Move Earlier", systemImage: orientation == .horizontal ? "arrow.left" : "arrow.up") }
+            }
+            if visibleIndex < visibleSlots.count - 1, let nextIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex + 1].slot_id }) {
+                Button { _ = model.moveSlot(id: slot.slot_id, to: nextIndex) } label: { Label("Move Later", systemImage: orientation == .horizontal ? "arrow.right" : "arrow.down") }
+            }
             Button(role: .destructive) { _ = model.removeSlot(id: slot.slot_id) } label: { Label("Remove", systemImage: "trash") }
         }
         .accessibilityLabel(slotLabel(slot: slot, isSelected: selected))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityHint(selected ? "Double tap to open tool settings" : "Double tap to select tool")
-        .accessibilityAction(named: "Move Earlier") { _ = model.moveSlot(id: slot.slot_id, offset: -1) }
-        .accessibilityAction(named: "Move Later") { _ = model.moveSlot(id: slot.slot_id, offset: 1) }
+        .accessibilityAction(named: "Move Earlier") {
+            if visibleIndex > 0, let prevIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex - 1].slot_id }) {
+                _ = model.moveSlot(id: slot.slot_id, to: prevIndex)
+            }
+        }
+        .accessibilityAction(named: "Move Later") {
+            if visibleIndex < visibleSlots.count - 1, let nextIndex = model.slots.firstIndex(where: { $0.slot_id == visibleSlots[visibleIndex + 1].slot_id }) {
+                _ = model.moveSlot(id: slot.slot_id, to: nextIndex)
+            }
+        }
         .accessibilityAction(named: "Duplicate") { _ = model.duplicateSlot(id: slot.slot_id) }
         .accessibilityAction(named: "Remove") { _ = model.removeSlot(id: slot.slot_id) }
         .accessibilityIdentifier("penCase.slot.\(slot.slot_id)")

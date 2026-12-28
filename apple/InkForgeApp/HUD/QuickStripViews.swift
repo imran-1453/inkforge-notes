@@ -5,15 +5,18 @@ public struct QuickStripView: View {
     public let model: PenCaseModel
     public var accentTheme: InkAccentTheme
     public var showsGlassBackground: Bool
+    public var allowedEraserModes: [EraserMode]
     public var onRequestThicknessPopover: ((Int, Float) -> Void)?
     public var onRequestAddColor: (() -> Void)?
 
     public init(
         model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent,
-        showsGlassBackground: Bool = true, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil,
+        showsGlassBackground: Bool = true, allowedEraserModes: [EraserMode] = EraserMode.allCases,
+        onRequestThicknessPopover: ((Int, Float) -> Void)? = nil,
         onRequestAddColor: (() -> Void)? = nil
     ) {
         self.model = model; self.accentTheme = accentTheme; self.showsGlassBackground = showsGlassBackground
+        self.allowedEraserModes = allowedEraserModes
         self.onRequestThicknessPopover = onRequestThicknessPopover; self.onRequestAddColor = onRequestAddColor
     }
 
@@ -22,7 +25,7 @@ public struct QuickStripView: View {
             if model.isEraserActive {
                 QuickThicknessStripView(model: model, accentTheme: accentTheme, onRequestThicknessPopover: onRequestThicknessPopover)
                 Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 26)
-                QuickEraserModeStripView(model: model, accentTheme: accentTheme)
+                QuickEraserModeStripView(model: model, accentTheme: accentTheme, allowedModes: allowedEraserModes)
             } else if model.activeKind.supportsColorStrip {
                 QuickThicknessStripView(model: model, accentTheme: accentTheme, onRequestThicknessPopover: onRequestThicknessPopover)
                 Rectangle().fill(InkTheme.dividerSubtle).frame(width: 0.5, height: 26)
@@ -150,14 +153,15 @@ public struct QuickColorStripView: View {
     }
 }
 
-/// 3 contract eraser modes (`Stroke`, `Precision`, `Lasso`) shown when eraser is active.
+/// Contract eraser modes shown when eraser is active.
 public struct QuickEraserModeStripView: View {
     public let model: PenCaseModel
     public var accentTheme: InkAccentTheme
+    public var allowedModes: [EraserMode]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent) {
-        self.model = model; self.accentTheme = accentTheme
+    public init(model: PenCaseModel, accentTheme: InkAccentTheme = InkTheme.defaultAccent, allowedModes: [EraserMode] = EraserMode.allCases) {
+        self.model = model; self.accentTheme = accentTheme; self.allowedModes = allowedModes
     }
 
     public var body: some View {
@@ -170,7 +174,7 @@ public struct QuickEraserModeStripView: View {
     private var modeRow: some View {
         let active = model.activeEraserMode, accent = accentTheme.override.primaryColor
         return HStack(spacing: 6) {
-            ForEach(EraserMode.allCases) { mode in
+            ForEach(allowedModes) { mode in
                 let selected = mode == active
                 Button { model.setEraserMode(mode) } label: {
                     HStack(spacing: 5) {

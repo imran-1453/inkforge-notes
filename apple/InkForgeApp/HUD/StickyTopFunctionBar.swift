@@ -9,28 +9,33 @@ public struct StickyTopFunctionBar: View {
     public var availableWidth: CGFloat
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
+    public var allowedToolKinds: Set<PenSlotKind>
+    public var allowedEraserModes: [EraserMode]
     public var onOpenCustomization: (() -> Void)?
 
-    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], availableWidth: CGFloat, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), onOpenCustomization: (() -> Void)? = nil) {
+    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], availableWidth: CGFloat, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenCustomization: (() -> Void)? = nil) {
         self.toolbarModel = toolbarModel
         self.penCaseModel = penCaseModel
         self.availableItems = availableItems
         self.availableWidth = availableWidth
         self.accentTheme = accentTheme
         self.callbacks = callbacks
+        self.allowedToolKinds = allowedToolKinds
+        self.allowedEraserModes = allowedEraserModes
         self.onOpenCustomization = onOpenCustomization
     }
 
     public var body: some View {
         let resolved = toolbarModel.resolvedBlocks(from: availableItems)
         let byID = Dictionary(availableItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let penCaseWidth = toolbarModel.isPenCaseCollapsed ? 64 : min(CGFloat(124 + penCaseModel.slots.count * 50), max(168, availableWidth * 0.48))
+        let visibleSlots = penCaseModel.slots.filter { PenSlotKind(rawValue: $0.tool_kind).map(allowedToolKinds.contains) ?? false }.count
+        let penCaseWidth = toolbarModel.isPenCaseCollapsed ? 64 : min(CGFloat(124 + visibleSlots * 50), max(168, availableWidth * 0.48))
         let plan = ToolbarOverflowLayout.plan(leadingIDs: resolved.leading.map(\.id), trailingIDs: resolved.trailing.map(\.id), hiddenIDs: resolved.hidden.map(\.id), availableWidth: max(0, availableWidth - penCaseWidth - 136))
 
         VStack(spacing: 6) {
             topBarRow(plan: plan, byID: byID, penCaseWidth: penCaseWidth)
             MaxSizeLayout(maxWidth: max(160, availableWidth - 24)) {
-                QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
+                QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, allowedEraserModes: allowedEraserModes, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
             }
             .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
             .reportToolbarFrame("sticky.quickStrip")
@@ -47,7 +52,7 @@ public struct StickyTopFunctionBar: View {
             if !plan.visibleLeadingIDs.isEmpty { itemRow(plan.visibleLeadingIDs, byID: byID) }
             Spacer(minLength: 4)
             MaxSizeLayout(maxWidth: penCaseWidth) {
-                CustomPenCaseView(model: penCaseModel, orientation: .horizontal, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
+                CustomPenCaseView(model: penCaseModel, orientation: .horizontal, isCollapsed: collapsed, accentTheme: accentTheme, allowedKinds: allowedToolKinds, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
             }
             Spacer(minLength: 4)
             HStack(spacing: 4) {
@@ -107,7 +112,7 @@ struct ToolbarActionButton: View {
         }
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityIdentifier("toolbar.item.\(item.id)")
+        .accessibilityIdentifier(item.accessibilityIdentifier ?? "toolbar.item.\(item.id)")
     }
 }
 

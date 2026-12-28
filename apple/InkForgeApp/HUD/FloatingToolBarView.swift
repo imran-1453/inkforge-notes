@@ -20,6 +20,8 @@ public struct FloatingToolBarView: View {
     public var safeAreaInsets: EdgeInsets
     public var accentTheme: InkAccentTheme
     public var callbacks: ToolbarPenCaseCallbacks
+    public var allowedToolKinds: Set<PenSlotKind>
+    public var allowedEraserModes: [EraserMode]
     public var onOpenCustomization: (() -> Void)?
 
     @Environment(\.layoutDirection) private var layoutDirection
@@ -30,7 +32,7 @@ public struct FloatingToolBarView: View {
     @State private var dragTranslation: CGSize = .zero
     @State private var isDragging = false
 
-    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], containerSize: CGSize, safeAreaInsets: EdgeInsets, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), onOpenCustomization: (() -> Void)? = nil) {
+    public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], containerSize: CGSize, safeAreaInsets: EdgeInsets, accentTheme: InkAccentTheme = InkTheme.defaultAccent, callbacks: ToolbarPenCaseCallbacks = ToolbarPenCaseCallbacks(), allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenCustomization: (() -> Void)? = nil) {
         self.toolbarModel = toolbarModel
         self.penCaseModel = penCaseModel
         self.availableItems = availableItems
@@ -38,6 +40,8 @@ public struct FloatingToolBarView: View {
         self.safeAreaInsets = safeAreaInsets
         self.accentTheme = accentTheme
         self.callbacks = callbacks
+        self.allowedToolKinds = allowedToolKinds
+        self.allowedEraserModes = allowedEraserModes
         self.onOpenCustomization = onOpenCustomization
     }
 
@@ -104,7 +108,7 @@ public struct FloatingToolBarView: View {
         let drag = penCaseDragGesture(baseCenter: baseCenter, in: rect, topClearance: topClearance)
 
         let penCaseCore = MaxSizeLayout(maxWidth: orientation == .horizontal ? max(140, usableW - 100) : nil, maxHeight: orientation == .vertical ? max(140, usableH - 100) : nil) {
-            CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
+            CustomPenCaseView(model: penCaseModel, orientation: orientation, isCollapsed: collapsed, accentTheme: accentTheme, allowedKinds: allowedToolKinds, onOpenSlotSettings: callbacks.onOpenSlotSettings, onRequestAddTool: callbacks.onRequestAddTool)
         }
         .background {
             if !toolbarModel.isPenCaseCollapsed { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
@@ -112,7 +116,7 @@ public struct FloatingToolBarView: View {
         .reportToolbarFrame("floating.penCase")
 
         let quickStrip = MaxSizeLayout(maxWidth: orientation == .vertical ? min(320, max(140, usableW - 82)) : usableW) {
-            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
+            QuickStripView(model: penCaseModel, accentTheme: accentTheme, showsGlassBackground: true, allowedEraserModes: allowedEraserModes, onRequestThicknessPopover: callbacks.onRequestThicknessPopover, onRequestAddColor: callbacks.onRequestAddColor)
         }
         .background { RoundedRectangle(cornerRadius: InkTheme.Radius.floatingOverlay).fill(Color.clear).contentShape(Rectangle()).onTapGesture {} }
         .reportToolbarFrame("floating.quickStrip")
@@ -224,7 +228,8 @@ public struct FloatingToolBarView: View {
         if toolbarModel.isPenCaseCollapsed { return CGSize(width: 54, height: 54) }
         let usableW = max(120, rect.width - 24)
         let usableH = max(120, rect.height - topClearance - 24)
-        let span = CGFloat(124 + penCaseModel.slots.count * 50)
+        let visibleSlots = penCaseModel.slots.filter { PenSlotKind(rawValue: $0.tool_kind).map(allowedToolKinds.contains) ?? false }.count
+        let span = CGFloat(124 + visibleSlots * 50)
         if toolbarModel.dockEdge.orientation == .horizontal {
             return CGSize(width: min(span + 100, usableW), height: toolbarModel.isQuickExtensionExpanded ? 132 : 68)
         }
