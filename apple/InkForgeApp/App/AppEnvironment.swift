@@ -9,6 +9,9 @@ struct AppServices {
     /// One for all notes and windows: once a pencil was seen, fingers draw nowhere.
     let contactFilter: PencilFirstFilter
     let telemetry: TelemetryHUDModel
+    /// One for all windows, like the vault itself.
+    let vault: VaultController
+    let openEditors: OpenEditors
 }
 
 /// Creates the shared objects once and knows which notes are open in which window.
@@ -28,6 +31,7 @@ final class AppEnvironment {
     private let frames = FrameSynchronizer()
     private let contactFilter = PencilFirstFilter()
     private let health: AppHealth
+    private let openEditors = OpenEditors()
 
     init() {
         // Before everything else, so that no trip to the background is missed.
@@ -47,13 +51,17 @@ final class AppEnvironment {
         let frames = frames
         let contactFilter = contactFilter
         let telemetry = health.telemetry
+        let openEditors = openEditors
         do {
             // Compiling pipelines and opening the storage must not block the main thread.
             let services = try await Task.detached(priority: .userInitiated) {
                 try await Self.makeServices(
-                    frames: frames, contactFilter: contactFilter, telemetry: telemetry
+                    frames: frames, contactFilter: contactFilter, telemetry: telemetry,
+                    openEditors: openEditors
                 )
             }.value
+            openEditors.lockWhenInBackground(services.vault)
+            await services.vault.syncStatus()
             phase = .ready(services)
         } catch NoteLibraryError.storage(let reason) {
             phase = .failed(reason)
@@ -80,7 +88,8 @@ final class AppEnvironment {
     }
 
     private nonisolated static func makeServices(
-        frames: FrameSynchronizer, contactFilter: PencilFirstFilter, telemetry: TelemetryHUDModel
+        frames: FrameSynchronizer, contactFilter: PencilFirstFilter, telemetry: TelemetryHUDModel,
+        openEditors: OpenEditors
     ) async throws -> AppServices {
         let context = try MetalDeviceContext.shared()
         let tips = try BrushTipAtlas(device: context.device)
@@ -107,7 +116,12 @@ final class AppEnvironment {
             library: library,
             appearance: await AppearanceSettings(config: config, storage: appearanceStorage),
             contactFilter: contactFilter,
-            telemetry: telemetry
+            telemetry: telemetry,
+            vault: await VaultController(
+                vault: RustNoteVault(workspaceFolder: folder),
+                biometrics: KeychainEnclaveBridge(workspaceID: folder.lastPathComponent)
+            ),
+            openEditors: openEditors
         )
     }
 

@@ -8,6 +8,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
     struct OpenedNote {
         let id: String
         let title: String
+        let isInVault: Bool
         let document: any NoteDocument
     }
 
@@ -16,12 +17,15 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
 
     private let environment: AppEnvironment
     private let library: any NoteLibrary
+    private let vault: VaultController
     @ObservationIgnored private var isOpening = false
 
     init(environment: AppEnvironment, services: AppServices) {
         self.environment = environment
         library = services.library
+        vault = services.vault
         workspace = WorkspaceViewModel(library: services.library, appearance: services.appearance)
+        workspace.vault = services.vault
         workspace.documentRouter = self
     }
 
@@ -37,7 +41,16 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
             do {
                 let document = try await library.openNote(id: note.id)
                 guard !document.pages.isEmpty else { throw NoteLibraryError.damaged }
-                openedNote = OpenedNote(id: note.id, title: note.title, document: document)
+                if note.isLocked {
+                    await vault.syncStatus()
+                }
+                openedNote = OpenedNote(
+                    id: note.id, title: note.title, isInVault: note.isLocked, document: document
+                )
+            } catch NoteLibraryError.locked {
+                environment.releaseNote(note.id)
+                await vault.syncStatus()
+                workspace.askToUnlock(for: note)
             } catch {
                 environment.releaseNote(note.id)
                 workspace.alertMessage = Self.openFailureMessage(for: error)
@@ -61,6 +74,8 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
 
     static func openFailureMessage(for error: any Error) -> String {
         switch error as? NoteLibraryError {
+        case .locked?:
+            "This note is in the vault. Unlock the vault to open it."
         case .needsNewerApp?:
             "This note was saved by a newer version of the app. Update the app to open it. The note was not changed."
         case .damaged?:

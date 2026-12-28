@@ -76,13 +76,7 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertGreaterThan(try brightnessOfTheBackground(), 200)
 
         let settings = app.buttons["Open workspace settings"].firstMatch
-        if !settings.exists || !settings.isHittable {
-            // In portrait the sidebar is hidden.
-            app.buttons.matching(
-                NSPredicate(format: "identifier == 'ToggleSidebar' OR label CONTAINS[c] 'sidebar'")
-            ).firstMatch.tap()
-        }
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        showSidebar(in: app, with: settings)
         settings.tap()
         let dark = app.buttons["Dark"].firstMatch
         if !dark.waitForExistence(timeout: 5) {
@@ -118,7 +112,95 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "09-performance-panel")
     }
 
+    func testPaperIsChosenAndChanged() throws {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        app.buttons["Create new note"].firstMatch.tap()
+        choose("Grid", for: "Template", in: app)
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "10-create-note")
+        app.buttons["Create"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["editor.page.1"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20), "The editor did not open")
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
+        settle()
+        let grid = try pixels(of: page)
+        attach(XCUIScreen.main.screenshot(), named: "11-grid-paper")
+
+        app.buttons["editor.paper"].tap()
+        choose("Blank", for: "Template", in: app)
+        app.buttons["Current Page"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Current Page"].firstMatch.waitForNonExistence(timeout: 10))
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "12-blank-paper")
+        let lines = try XCTUnwrap(pixels(of: page).differingPixels(from: grid, by: 12))
+        XCTAssertGreaterThan(lines, 2_000, "The lines of the paper were not drawn")
+    }
+
+    func testVaultHidesItsNoteWhenItIsLocked() throws {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        showSidebar(in: app, with: app.buttons["Vault"].firstMatch)
+        app.buttons["Vault"].firstMatch.tap()
+        closeSidebar(in: app)
+        XCTAssertTrue(app.buttons["Set Up Vault"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Set Up Vault"].firstMatch.tap()
+        for name in ["New passphrase", "Confirm passphrase"] {
+            let field = app.secureTextFields[name]
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Sample1234")
+        }
+        app.buttons["Create Vault"].firstMatch.tap()
+        let recorded = app.switches.firstMatch
+        XCTAssertTrue(app.staticTexts["Write down your recovery key"].waitForExistence(timeout: 30))
+        attach(XCUIScreen.main.screenshot(), named: "13-recovery-key")
+        // The switch itself is at the end of the row.
+        recorded.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        app.buttons["Done"].firstMatch.tap()
+
+        XCTAssertTrue(app.buttons["Lock Vault"].firstMatch.waitForExistence(timeout: 10))
+        let page = createNote(in: app)
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
+        settle()
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 3)
+        app.activate()
+        let unlock = app.buttons["Unlock Vault"].firstMatch
+        XCTAssertTrue(unlock.waitForExistence(timeout: 20), "The vault is still open after a trip home")
+        XCTAssertFalse(page.exists, "The note is still on screen")
+        attach(XCUIScreen.main.screenshot(), named: "14-vault-locked")
+    }
+
     // MARK: - Helpers
+
+    private func choose(_ value: String, for title: String, in app: XCUIApplication) {
+        let menu = app.buttons[title].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "There is no choice \(title)")
+        menu.tap()
+        let option = app.buttons[value].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "There is no \(value)")
+        option.tap()
+    }
+
+    /// In portrait the sidebar is hidden.
+    private func showSidebar(in app: XCUIApplication, with row: XCUIElement) {
+        guard !row.exists || !row.isHittable else { return }
+        sidebarButton(in: app).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+    }
+
+    private func closeSidebar(in app: XCUIApplication) {
+        // Beside the sidebar, which lies above the notes in portrait.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6)).tap()
+    }
+
+    private func sidebarButton(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "identifier == 'ToggleSidebar' OR label CONTAINS[c] 'sidebar'")
+        ).firstMatch
+    }
 
     private func launchApp(with arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
@@ -212,11 +294,11 @@ private struct Pixels {
     }
 
     /// Pixels that differ clearly, so that anti-aliasing does not count. `nil` for another size.
-    func differingPixels(from other: Pixels) -> Int? {
+    func differingPixels(from other: Pixels, by limit: Int = 48) -> Int? {
         guard width == other.width, height == other.height else { return nil }
         var count = 0
         for index in stride(from: 0, to: bytes.count, by: 4) {
-            let differs = (0..<3).contains { abs(Int(bytes[index + $0]) - Int(other.bytes[index + $0])) > 48 }
+            let differs = (0..<3).contains { abs(Int(bytes[index + $0]) - Int(other.bytes[index + $0])) > limit }
             if differs { count += 1 }
         }
         return count

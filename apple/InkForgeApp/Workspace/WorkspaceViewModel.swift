@@ -938,6 +938,10 @@ public final class WorkspaceViewModel {
     }
 
     private let library: (any NoteLibrary)?
+    /// The vault of the library, shared by all windows. `nil` without one.
+    public var vault: VaultController?
+    public var vaultSheet: VaultSheet?
+    @ObservationIgnored private var noteWaitingForVault: WorkspaceNote?
     /// What the library holds, as far as the finished calls tell.
     @ObservationIgnored private var stored = WorkspaceContents()
     /// Changes that are on screen but not yet stored, oldest first.
@@ -977,10 +981,12 @@ public final class WorkspaceViewModel {
 
     /// Voice notes arrive with T-037.
     public var canRecordVoice: Bool { library == nil }
-    /// The encrypted vault arrives with T-028.
-    public var canUseVault: Bool { library == nil }
-    /// Paper templates and defaults arrive with T-028.
-    public var canChooseTemplate: Bool { library == nil }
+    public var canUseVault: Bool { library == nil || vault != nil }
+    /// The switches in the settings are not connected to the vault.
+    public var canAdjustVaultPreferences: Bool { library == nil }
+    public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
+    /// Default paper and scroll direction are not connected yet.
+    public var canChooseNoteDefaults: Bool { library == nil }
     /// The editor has one pen until the pen case and the eraser settings arrive with T-020.
     public var canCustomizeTools: Bool { library == nil }
     /// Paper tones and Smart Dark Paper arrive with T-016.
@@ -1003,7 +1009,7 @@ public final class WorkspaceViewModel {
         WorkspaceSettingsCategory.allCases.filter { category in
             switch category {
             case .penCaseAndPencil: canCustomizeTools
-            case .paperAndDefaults: canChooseTemplate
+            case .paperAndDefaults: canChooseNoteDefaults
             case .appearanceAndIcons, .cloudAndSync, .privacyAndVault: true
             }
         }
@@ -1101,6 +1107,7 @@ public final class WorkspaceViewModel {
     private nonisolated static func reason(_ error: any Error) -> String {
         switch error as? NoteLibraryError {
         case .needsNewerApp?: "A newer version of the app is needed."
+        case .locked?: "Unlock the vault first."
         case .damaged?: "The file is damaged."
         case .notFound?: "It no longer exists."
         case .storage(let detail)?: detail
@@ -1425,6 +1432,34 @@ public final class WorkspaceViewModel {
                 continuation.resume(returning: created)
             }
         }
+    }
+
+    var selectedFolderID: String? {
+        if case .folder(let id) = selectedSection { return id }
+        return nil
+    }
+
+    // MARK: - Vault
+
+    public enum VaultSheet: String, Identifiable {
+        case setUp, unlock, changePassphrase
+        public var id: String { rawValue }
+    }
+
+    /// Opens `note` as soon as the vault is open.
+    func askToUnlock(for note: WorkspaceNote) {
+        noteWaitingForVault = note
+        vaultSheet = .unlock
+    }
+
+    func vaultWasUnlocked() {
+        guard let note = noteWaitingForVault else { return }
+        noteWaitingForVault = nil
+        openNote(note)
+    }
+
+    func vaultSheetWasClosed() {
+        if vault?.status != .unlocked { noteWaitingForVault = nil }
     }
 
     public func renameNote(noteID: String, title: String) {
@@ -1914,5 +1949,34 @@ public final class WorkspaceViewModel {
                 coverAccentHex: "#1E7F4F"
             )
         ]
+    }
+}
+
+// MARK: - Notes on Paper of Choice
+
+extension WorkspaceViewModel: TemplatedNoteCreating {
+    public func createNote(
+        title: String, folderID: String?, template: PaperTemplate, inVault: Bool
+    ) async throws -> WorkspaceNote {
+        guard let creator = library as? any TemplatedNoteCreating else {
+            throw NoteLibraryError.storage("This library has no paper templates.")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            enqueue {
+                do {
+                    let note = try await creator.createNote(
+                        title: title, folderID: folderID, template: template, inVault: inVault
+                    )
+                    self.stored.notes.insert(note, at: 0)
+                    self.showStored()
+                    if self.selectedSection == .favorites, !inVault {
+                        self.toggleFavorite(noteID: note.id)
+                    }
+                    continuation.resume(returning: note)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 }
