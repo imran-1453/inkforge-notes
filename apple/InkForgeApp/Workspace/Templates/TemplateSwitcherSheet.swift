@@ -25,7 +25,7 @@ public struct TemplateSwitcherSheet: View {
                     LivePaperPreviewCanvas(template: template, source: source).frame(maxHeight: 320)
                     Text("Changes apply to paper pages. PDF pages keep their original layout.")
                         .font(.footnote).foregroundStyle(InkTheme.textSecondary)
-                    PaperSettings(template: $template, source: source)
+                    PaperSettings(template: $template, source: source, showsPageSize: false)
                     if failed {
                         Text("The template could not be applied.").foregroundStyle(InkTheme.statusDestructive)
                     }

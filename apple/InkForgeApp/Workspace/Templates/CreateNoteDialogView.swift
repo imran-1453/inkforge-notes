@@ -115,6 +115,8 @@ public struct CreateNoteDialogView: View {
 struct PaperSettings: View {
     @Binding var template: PaperTemplate
     let source: any PaperTemplateSource
+    /// Pages that exist keep their size.
+    var showsPageSize = true
     @State private var presets: [PaperTemplate] = []
     @State private var failed = false
 
@@ -122,15 +124,7 @@ struct PaperSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             ChoiceRow("Template", selection: Binding(get: { template.id }, set: { select($0) }), options: papers)
             if failed { Text("Templates could not be loaded.").foregroundStyle(InkTheme.statusDestructive) }
-            ChoiceRow("Page size", selection: Binding(get: { template.paperSize.kind }, set: {
-                template.paperSize = .init($0)
-            }), options: PaperTemplate.Size.Kind.allCases.map { (value: $0, name: $0.name) })
-            if template.paperSize.kind == .custom {
-                dimension("Width (pt)", width: true)
-                dimension("Height (pt)", width: false)
-            }
-            ChoiceRow("Orientation", selection: $template.orientation,
-                      options: PaperTemplate.Orientation.allCases.map { (value: $0, name: $0.rawValue.capitalized) })
+            if showsPageSize { pageSize }
             ColorPicker("Paper color", selection: color($template.backgroundRgba), supportsOpacity: false)
                 .inkMinimumTapTarget()
             Button("Use Warm Cream") { template.backgroundRgba = 0xFFFEEAFF }.inkMinimumTapTarget()
@@ -148,6 +142,18 @@ struct PaperSettings: View {
             do { presets = try await source.presets() }
             catch { if !Task.isCancelled { failed = true } }
         }
+    }
+
+    @ViewBuilder private var pageSize: some View {
+        ChoiceRow("Page size", selection: Binding(get: { template.paperSize.kind }, set: {
+            template.paperSize = .init($0)
+        }), options: PaperTemplate.Size.Kind.allCases.map { (value: $0, name: $0.name) })
+        if template.paperSize.kind == .custom {
+            dimension("Width (pt)", width: true)
+            dimension("Height (pt)", width: false)
+        }
+        ChoiceRow("Orientation", selection: $template.orientation,
+                  options: PaperTemplate.Orientation.allCases.map { (value: $0, name: $0.rawValue.capitalized) })
     }
 
     /// A paper that is not in the catalog, such as an older one, stays selectable.
