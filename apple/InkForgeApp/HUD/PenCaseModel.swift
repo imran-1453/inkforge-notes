@@ -347,11 +347,11 @@ public final class PenCaseModel {
             schema_version: 1, max_slots: 16, active_slot_id: "slot-fountain-black",
             previous_writing_slot_id: "slot-fountain-black", global_stability: 4,
             slots: [
-                PenSlotKind.fountain.makeDefaultSlot(id: "slot-fountain-black", displayName: "0.4mm Siyah Dolma Kalem"),
-                PenSlotKind.ballpoint.makeDefaultSlot(id: "slot-ballpoint-blue", displayName: "0.6mm Mavi Tükenmez"),
-                PenSlotKind.highlighter.makeDefaultSlot(id: "slot-highlighter-yellow", displayName: "Pastel Sarı Fosforlu"),
-                PenSlotKind.eraser.makeDefaultSlot(id: "slot-eraser", displayName: "Silgi"),
-                PenSlotKind.lasso.makeDefaultSlot(id: "slot-lasso", displayName: "Kement"),
+                PenSlotKind.fountain.makeDefaultSlot(id: "slot-fountain-black", displayName: "Black Fountain Pen"),
+                PenSlotKind.ballpoint.makeDefaultSlot(id: "slot-ballpoint-blue", displayName: "Blue Ballpoint Pen"),
+                PenSlotKind.highlighter.makeDefaultSlot(id: "slot-highlighter-yellow", displayName: "Yellow Highlighter"),
+                PenSlotKind.eraser.makeDefaultSlot(id: "slot-eraser", displayName: "Eraser"),
+                PenSlotKind.lasso.makeDefaultSlot(id: "slot-lasso", displayName: "Lasso"),
             ]
         )
     }
