@@ -45,6 +45,57 @@ fn page_indices(pages: &[PageRecord]) -> Result<BTreeMap<&str, usize>, TemplateE
     Ok(indices)
 }
 
+/// JSON representation used by package metadata and legacy page rows.
+pub type TemplateValue = Value;
+
+impl PaperTemplateSpec {
+    /// Decode the required fields. Call `validated_value` before storing the spec.
+    pub fn from_json(json: &str) -> Result<Self, TemplateError> {
+        serde_json::from_str(json).map_err(|_| TemplateError::InvalidSpec)
+    }
+
+    /// Legacy packages use null, empty strings and empty objects for inheritance.
+    pub fn stored(value: Option<&Value>) -> Result<Option<&Value>, TemplateError> {
+        use serde::Deserialize;
+        let Some(value) = value else { return Ok(None) };
+        if value.is_null()
+            || value.as_object().is_some_and(serde_json::Map::is_empty)
+            || value.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Ok(None);
+        }
+        Self::deserialize(value)
+            .map_err(|_| TemplateError::InvalidSpec)?
+            .validate()?;
+        Ok(Some(value))
+    }
+
+    /// Validate the dimensions before using this spec for creation or a page edit.
+    pub fn validated_value(&self) -> Result<Value, TemplateError> {
+        self.validate()?;
+        serde_json::to_value(self).map_err(|_| TemplateError::InvalidSpec)
+    }
+
+    fn validate(&self) -> Result<(), TemplateError> {
+        let [left, top, right, bottom] = self.margins_pt;
+        let (w, h) = self.paper_size.dimensions_pt(self.orientation);
+        if self.schema_version != 1
+            || self.id.trim().is_empty()
+            || !self.spacing_pt.is_finite()
+            || self.spacing_pt <= 0.
+            || !self.line_width_pt.is_finite()
+            || self.line_width_pt <= 0.
+            || self.margins_pt.iter().any(|v| !v.is_finite() || *v < 0.)
+            || left + right >= w
+            || top + bottom >= h
+            || matches!(self.paper_size, PaperSize::Custom { width_pt, height_pt } if !width_pt.is_finite() || !height_pt.is_finite() || width_pt <= 0. || height_pt <= 0.)
+        {
+            return Err(TemplateError::InvalidSpec);
+        }
+        Ok(())
+    }
+}
+
 impl TemplateEngine {
     /// Supply the active page or, for all-page changes, every page in the note.
     pub fn apply(
@@ -54,22 +105,7 @@ impl TemplateEngine {
         scope: TemplateApplyScope,
         spec: &PaperTemplateSpec,
     ) -> Result<TemplateChange, TemplateError> {
-        let [left, top, right, bottom] = spec.margins_pt;
-        let (w, h) = spec.paper_size.dimensions_pt(spec.orientation);
-        if spec.schema_version != 1
-            || spec.id.trim().is_empty()
-            || !spec.spacing_pt.is_finite()
-            || spec.spacing_pt <= 0.
-            || !spec.line_width_pt.is_finite()
-            || spec.line_width_pt <= 0.
-            || spec.margins_pt.iter().any(|v| !v.is_finite() || *v < 0.)
-            || left + right >= w
-            || top + bottom >= h
-            || matches!(spec.paper_size, PaperSize::Custom { width_pt, height_pt } if !width_pt.is_finite() || !height_pt.is_finite())
-        {
-            return Err(TemplateError::InvalidSpec);
-        }
-        let value = serde_json::to_value(spec).map_err(|_| TemplateError::InvalidSpec)?;
+        let value = spec.validated_value()?;
         let indices = page_indices(pages)?;
         let &index = indices.get(active).ok_or(TemplateError::InvalidPage)?;
         let mut change = TemplateChange {
@@ -118,6 +154,12 @@ impl TemplateEngine {
 }
 
 impl TemplateChange {
+    /// Transfer the original values into a document undo transaction.
+    #[must_use]
+    pub fn into_previous_values(self) -> (Option<Value>, BTreeMap<String, Option<Value>>) {
+        (self.default, self.overrides)
+    }
+
     /// Resolve page IDs before writing so a missing page cannot cause a partial undo.
     pub fn undo(
         self,

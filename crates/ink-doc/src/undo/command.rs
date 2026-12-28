@@ -1,4 +1,4 @@
-//! Reversible 13-variant [`UndoCommand`] algebra, transaction labels, and [`UndoEvent`]
+//! Reversible [`UndoCommand`] algebra, transaction labels, and [`UndoEvent`]
 //! notifications (`Spec 05`, `T-026`).
 //!
 //! All causal identifiers ([`HlcTimestamp`], [`OpId`]) and 2D transforms ([`Affine2D`]) are
@@ -38,7 +38,7 @@ pub enum TransactionLabel {
     BatchComposite,
 }
 
-/// Complete 13-variant reversible Undo/Redo command catalog (`Spec 05` §3).
+/// Complete reversible Undo/Redo command catalog (`Spec 05` §3).
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndoCommand {
     /// Appends or restores a single stroke onto a page layer.
@@ -148,6 +148,14 @@ pub enum UndoCommand {
         old_order_key: String,
         new_order_key: String,
     },
+    /// Replaces a procedural page override. Only the first command carries the default.
+    SetPageTemplate {
+        op_id: OpId,
+        page_id: PageId,
+        before: Option<serde_json::Value>,
+        after: Option<serde_json::Value>,
+        default_change: Option<(serde_json::Value, serde_json::Value)>,
+    },
     /// Adds, updates, or deletes a page attachment (`JSON` payload in [`PayloadArena`]).
     ModifyAttachment {
         op_id: OpId,
@@ -189,6 +197,7 @@ impl UndoCommand {
             | Self::MergeLayers { op_id, .. }
             | Self::AddPage { op_id, .. }
             | Self::DeletePage { op_id, .. }
+            | Self::SetPageTemplate { op_id, .. }
             | Self::ReorderPage { op_id, .. }
             | Self::ModifyAttachment { op_id, .. } => *op_id,
         }
@@ -209,6 +218,7 @@ impl UndoCommand {
             | Self::MergeLayers { page_id, .. }
             | Self::AddPage { page_id, .. }
             | Self::DeletePage { page_id, .. }
+            | Self::SetPageTemplate { page_id, .. }
             | Self::ReorderPage { page_id, .. }
             | Self::ModifyAttachment { page_id, .. } => page_id.as_str(),
         }
@@ -274,6 +284,7 @@ impl UndoCommand {
             | Self::AddLayer { .. }
             | Self::ReorderLayer { .. }
             | Self::MergeLayers { .. }
+            | Self::SetPageTemplate { .. }
             | Self::ReorderPage { .. } => {}
         }
     }
@@ -313,6 +324,7 @@ impl UndoCommand {
             | Self::AddLayer { .. }
             | Self::ReorderLayer { .. }
             | Self::MergeLayers { .. }
+            | Self::SetPageTemplate { .. }
             | Self::ReorderPage { .. } => 0,
         }
     }
@@ -383,6 +395,21 @@ impl UndoCommand {
             | Self::DeletePage {
                 page_id, order_key, ..
             } => sum_caps(&[page_id, order_key]),
+            Self::SetPageTemplate {
+                page_id,
+                before,
+                after,
+                default_change,
+                ..
+            } => {
+                let bytes = |v: &serde_json::Value| v.to_string().len();
+                page_id.capacity()
+                    + before.as_ref().map_or(0, bytes)
+                    + after.as_ref().map_or(0, bytes)
+                    + default_change
+                        .as_ref()
+                        .map_or(0, |(a, b)| bytes(a) + bytes(b))
+            }
             Self::ReorderPage {
                 page_id,
                 old_order_key,
@@ -459,6 +486,7 @@ impl UndoCommand {
             | Self::AddLayer { .. }
             | Self::ReorderLayer { .. }
             | Self::MergeLayers { .. }
+            | Self::SetPageTemplate { .. }
             | Self::ReorderPage { .. } => {}
         }
     }
@@ -669,16 +697,23 @@ mod tests {
                 before_json: Some(s_att_before),
                 after_json: Some(s_att_after),
             },
+            UndoCommand::SetPageTemplate {
+                op_id: op(14),
+                page_id: "p2".to_string(),
+                before: None,
+                after: Some(serde_json::json!({"id":"blank"})),
+                default_change: None,
+            },
         ]
     }
 
     #[test]
-    fn all_13_command_variants_report_op_id_page_id_slots_and_free_without_leaks() {
+    fn all_command_variants_report_op_id_page_id_slots_and_free_without_leaks() {
         let mut arena = PayloadArena::new();
         let mut commands = build_stroke_commands(&mut arena);
         commands.extend(build_layer_and_page_commands(&mut arena));
 
-        assert_eq!(commands.len(), 13);
+        assert_eq!(commands.len(), 14);
         let mut all_slots = Vec::new();
         let mut total_arena_bytes = 0usize;
 
