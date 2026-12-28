@@ -19,12 +19,16 @@ public protocol FrameDriverDelegate: AnyObject {
 
 /// Calls its delegate once per display frame while drawing is active, and not at all otherwise.
 ///
-/// iOS 18 uses `UIUpdateLink`, which also asks for low-latency pencil events and immediate
-/// presentation; iOS 17 and the simulator use `CADisplayLink`. Neither keeps the driver or the host
-/// view alive.
+/// Uses `CADisplayLink`. The `UIUpdateLink` path of iOS 18, which also asks for low-latency pencil
+/// events and immediate presentation, is off: see `usesUpdateLink`. Neither keeps the driver or the
+/// host view alive.
 /// There are no frames while the host view has no window or the app is in the background.
 @MainActor
 public final class LowLatencyFrameDriver {
+    /// UIKit traps in `UIUpdateLink.requiresContinuousUpdates` in the iOS 18.5 simulator, and the app
+    /// closed on an iPad with iPadOS 18.7 when a note was opened, where this path ran.
+    /// Turn it on only after it has run on a real iPad.
+    private static let usesUpdateLink = false
     private static let frameRates = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
 
     public weak var delegate: (any FrameDriverDelegate)?
@@ -42,12 +46,9 @@ public final class LowLatencyFrameDriver {
     public init(hostView: UIView) {
         self.hostView = hostView
         proxy.driver = self
-        // In the simulator (iOS 18.5) UIKit stops the app when `requiresContinuousUpdates` is set.
-        #if !targetEnvironment(simulator)
-        if #available(iOS 18.0, *) {
+        if Self.usesUpdateLink, #available(iOS 18.0, *) {
             updateLink = makeUpdateLink(for: hostView)
         }
-        #endif
     }
 
     /// `false` stops after one more frame, so that the last input still reaches the screen.
