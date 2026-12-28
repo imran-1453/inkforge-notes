@@ -94,7 +94,8 @@ final class ToolPopupTests: XCTestCase {
         for kind in allPenKinds {
             let slot = kind.makeDefaultSlot(id: "prev-\(kind.rawValue)")
             let brush = try XCTUnwrap(SlotBrush.brushConfig(for: slot, globalStability: 4))
-            let img = try XCTUnwrap(await engine.render(BrushPreviewRequest(brush: brush, size: BrushPreviewCanvas.defaultSize, scale: 2)), "preview failed for \(kind.rawValue)")
+            let rendered = await engine.render(BrushPreviewRequest(brush: brush, size: BrushPreviewCanvas.defaultSize, scale: 2))
+            let img = try XCTUnwrap(rendered, "preview failed for \(kind.rawValue)")
             XCTAssertTrue(try hasVisibleContent(UIImage(cgImage: img)), "\(kind.rawValue) preview must draw visible ink")
             renderedPreviews.append((kind, img))
         }
