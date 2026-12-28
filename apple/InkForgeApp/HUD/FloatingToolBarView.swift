@@ -97,7 +97,9 @@ public struct FloatingToolBarView: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background { Capsule().fill(Color.clear).contentShape(Capsule()).onTapGesture {} }
-        .inkGlassCapsuleSurface().reportToolbarFrame("floating.functionBar").accessibilityIdentifier("toolbar.floating.functionBar")
+        .inkGlassCapsuleSurface().reportToolbarFrame("floating.functionBar")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("toolbar.floating.functionBar")
     }
 
     private func penCaseCluster(in rect: CGRect, topClearance: CGFloat, baseCenter: CGPoint) -> some View {

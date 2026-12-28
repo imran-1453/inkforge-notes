@@ -46,7 +46,9 @@ public final class AppearanceSettings {
 /// Raw JSON access to the shared `ui_preferences` store, always off the main thread.
 protocol PreferencesStore: Sendable {
     func preferenceJSON(forKey key: String) async throws -> String?
-    func setPreferenceJSON(_ json: String, schemaVersion: UInt16, forKey key: String) async throws
+    func setPreference<T: Encodable & Sendable>(
+        _ value: T, schemaVersion: UInt16, forKey key: String
+    ) async throws
 }
 
 /// The `ui_preferences` table in `meta.sqlite`, shared by appearance and editor tools.
@@ -70,7 +72,10 @@ actor AppearanceStorage: PreferencesStore {
         try store.getUiPreferenceJson(key: key)
     }
 
-    func setPreferenceJSON(_ json: String, schemaVersion: UInt16, forKey key: String) throws {
+    func setPreference<T: Encodable & Sendable>(
+        _ value: T, schemaVersion: UInt16, forKey key: String
+    ) throws {
+        let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
         try store.setUiPreferenceJson(key: key, schemaVersion: schemaVersion, payloadJson: json)
     }
 

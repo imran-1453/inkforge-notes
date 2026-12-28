@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import InkCoreFFI
 import Metal
+import SwiftUI
 import UIKit
 import XCTest
 @testable import InkForgeApp
@@ -237,6 +238,62 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(page1.session.store.strokes.map(\.brush.brush_kind), [5, 0])
     }
 
+    func testEditorScreenToolSwitchPersistsWithRealLibraryAndWindow() async throws {
+        let folder = URL.temporaryDirectory.appending(
+            path: "EditorScreenTools \(UUID().uuidString)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let resources = try makeCanvasResources()
+        let library = try RustNoteLibrary(folder: folder)
+        let storage = try AppearanceStorage(folder: folder)
+        let appearance = AppearanceSettings(config: await storage.load(), storage: storage)
+        let tools = EditorTools(loaded: await EditorTools.load(from: storage), storage: storage)
+        let health = AppHealth(frames: resources.frames)
+        let vault = VaultController(
+            vault: RustNoteVault(workspaceFolder: folder),
+            biometrics: KeychainEnclaveBridge(workspaceID: folder.lastPathComponent)
+        )
+        let services = AppServices(
+            resources: resources, library: library, appearance: appearance, tools: tools,
+            contactFilter: PencilFirstFilter(), telemetry: health.telemetry,
+            vault: vault, openEditors: OpenEditors()
+        )
+
+        let created = try await library.createNote(title: "Live Tools", folderID: nil)
+        let document = try await library.openNote(id: created.id)
+        let opened = AppDocumentRouter.OpenedNote(
+            id: created.id, title: created.title, isInVault: false, document: document
+        )
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let size = CGSize(width: 1024, height: 768)
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.frame = CGRect(origin: .zero, size: size)
+        let host = UIHostingController(rootView: EditorScreen(note: opened, services: services, onClose: {}))
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-highlighter-yellow"))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
+        try await Task.sleep(for: .milliseconds(500))
+        await tools.flush()
+
+        let reopenedStorage = try AppearanceStorage(folder: folder)
+        let reloaded = EditorTools(loaded: await EditorTools.load(from: reopenedStorage), storage: reopenedStorage)
+        XCTAssertEqual(reloaded.penCase.activeSlot.slot_id, "slot-ballpoint-blue")
+    }
+
     // MARK: - Helpers
 
     private func makeCanvasResources() throws -> CanvasResources {
@@ -293,7 +350,10 @@ private actor MockPreferencesStore: PreferencesStore {
         values[key]
     }
 
-    func setPreferenceJSON(_ json: String, schemaVersion: UInt16, forKey key: String) throws {
+    func setPreference<T: Encodable & Sendable>(
+        _ value: T, schemaVersion: UInt16, forKey key: String
+    ) throws {
+        let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
         values[key] = json
         writes.append(Write(
             key: key, schemaVersion: schemaVersion, json: json, wasMainThread: Self.isMainThreadNow()

@@ -67,6 +67,7 @@ public struct StickyTopFunctionBar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(InkTheme.dividerSubtle).frame(height: 0.5) }
         .shadow(color: Color.black.opacity(0.06), radius: 8, x: 0, y: 2)
         .reportToolbarFrame("sticky.topBar")
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolbar.sticky.topBar")
     }
 

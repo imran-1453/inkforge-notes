@@ -227,8 +227,7 @@ final class EditorTools {
                 self.pendingOrder.removeAll()
                 for item in batch {
                     do {
-                        let json = try await Task.detached(priority: .utility) { try item.encodeJSON() }.value
-                        try await storage.setPreferenceJSON(json, schemaVersion: item.schemaVersion, forKey: item.key)
+                        try await item.write(to: storage)
                     } catch {
                         log.error("Cannot save \(item.key, privacy: .public): \(String(describing: error), privacy: .public)")
                     }
@@ -270,24 +269,13 @@ final class EditorTools {
             }
         }
 
-        var schemaVersion: UInt16 {
+        func write(to storage: any PreferencesStore) async throws {
             switch self {
-            case .toolbar(let p): p.schema_version
-            case .penCase(let p): p.schema_version
-            case .eraser(let p): p.schema_version
-            case .palettes(let l): l.schema_version
+            case .toolbar(let p): try await storage.setPreference(p, schemaVersion: p.schema_version, forKey: key)
+            case .penCase(let p): try await storage.setPreference(p, schemaVersion: p.schema_version, forKey: key)
+            case .eraser(let p): try await storage.setPreference(p, schemaVersion: p.schema_version, forKey: key)
+            case .palettes(let l): try await storage.setPreference(l, schemaVersion: l.schema_version, forKey: key)
             }
-        }
-
-        func encodeJSON() throws -> String {
-            let encoder = JSONEncoder()
-            let data: Data = switch self {
-            case .toolbar(let p): try encoder.encode(p)
-            case .penCase(let p): try encoder.encode(p)
-            case .eraser(let p): try encoder.encode(p)
-            case .palettes(let l): try encoder.encode(l)
-            }
-            return String(decoding: data, as: UTF8.self)
         }
     }
 }
