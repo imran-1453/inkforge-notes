@@ -25,10 +25,11 @@ jobs:
           echo "9376cc11ba6a39cdb9a908c84123bcc7c3d1968f3117411d2fa6a77c8df7bab3  pkg/InkForge-Xcode.zip" | shasum -a 256 -c
           ditto -x -k pkg/InkForge-Xcode.zip .
 
-      - name: Is the Metal toolchain a separate download?
+      - name: Install the Metal toolchain
         run: |
-          xcrun metal --version || echo "METAL TOOLCHAIN MISSING"
-          xcodebuild -showComponent MetalToolchain || true
+          time xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -showComponent MetalToolchain
+          xcrun metal --version
 
       - name: Build for a real iPad
         run: |
