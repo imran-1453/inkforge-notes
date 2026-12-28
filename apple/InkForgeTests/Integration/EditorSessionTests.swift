@@ -150,6 +150,56 @@ final class EditorSessionTests: XCTestCase {
         session.undo()
     }
 
+    func testUndoWorksOnThePageThatChangedLast() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        let first = pages.show(note.pages[0]).session
+        let second = pages.show(note.pages[1]).session
+        let isReady = await eventually { first.isReady && second.isReady }
+        XCTAssertTrue(isReady)
+        XCTAssertFalse(pages.canUndo)
+
+        XCTAssertTrue(first.draw(wave(y: 60)))
+        XCTAssertTrue(second.draw(wave(y: 60)))
+        pages.undo()
+        XCTAssertEqual([first.ids.count, second.ids.count], [1, 0])
+        XCTAssertFalse(pages.canUndo)
+        XCTAssertTrue(pages.canRedo)
+        pages.redo()
+        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+
+        XCTAssertTrue(first.draw(wave(y: 160)))
+        pages.undo()
+        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+
+        // Both leave the screen. The page that changed last can still be undone.
+        pages.release(note.pages[0].id)
+        pages.release(note.pages[1].id)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(pages.canUndo)
+        pages.undo()
+        XCTAssertEqual(first.ids, [])
+        let isSaved = await pages.flush()
+        XCTAssertTrue(isSaved)
+        let stored = [await note.strokes["page 1"]?.count, await note.strokes["page 2"]?.count]
+        XCTAssertEqual(stored, [0, 1])
+        pages.close()
+    }
+
+    func testHoldingStillNeverErasesAndNotesShareThePencil() async throws {
+        let bench = try await Bench()
+        let filter = PencilFirstFilter()
+        XCTAssertTrue(filter.mayDraw(source: .finger, contactRadius: 5))
+        let notes = [TestNote(), TestNote()]
+        let views = notes.map { note in
+            bench.makePages(of: note, contactFilter: filter).show(note.pages[0]).touchView
+        }
+        XCTAssertEqual(views.map { $0.options.isHoldToEraseEnabled }, [false, false])
+        XCTAssertTrue(views[0].contactFilter.mayDraw(source: .pencil, contactRadius: 1))
+        XCTAssertFalse(views[1].contactFilter.mayDraw(source: .finger, contactRadius: 5))
+    }
+
     func testCancelledStrokeLeavesNoTrace() async throws {
         let bench = try await Bench()
         let session = await bench.open(TestNote())
@@ -367,6 +417,33 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertTrue(isSavedLater, "nobody tried again")
         stored = await note.stored
         XCTAssertEqual(stored.map(\.id), session.ids)
+    }
+
+    /// A save can fail after the ink has reached the disk.
+    func testAfterAFailedSaveTheOldInkIsWrittenAgain() async throws {
+        let bench = try await Bench()
+        let note = TestNote()
+        let session = await bench.open(note)
+        session.saveTiming.retry = .seconds(60)
+        XCTAssertTrue(session.draw(wave(y: 100)))
+        await note.fail(with: .storage("disk full"), afterStoring: true)
+        let isSaved = await session.flush()
+        XCTAssertFalse(isSaved)
+        var stored = await note.stored
+        XCTAssertEqual(stored.count, 1)
+
+        session.undo()
+        XCTAssertEqual(session.ids, [], "the same ink as at the last good save")
+        await note.fail(with: nil)
+        let isSavedLater = await session.flush()
+        XCTAssertTrue(isSavedLater)
+        stored = await note.stored
+        XCTAssertEqual(stored.count, 0, "the removed stroke is still on disk")
+
+        let attempts = await note.saveAttempts
+        await session.flush()
+        let attemptsAfterwards = await note.saveAttempts
+        XCTAssertEqual(attemptsAfterwards, attempts, "nothing changed, so nothing to save")
     }
 
     func testNeverTwoSavesAtOnce() async throws {
@@ -777,23 +854,32 @@ private func metalDevice() throws -> any MTLDevice {
     return device
 }
 
-/// One page in memory. Failures and waiting apply to loading and saving alike.
+/// Pages in memory. Failures and waiting apply to loading and saving alike.
 private actor TestNote: NoteDocument {
     static let pageSize = CGSize(width: 400, height: 300)
 
     nonisolated let id = "note"
-    nonisolated let pages = [NotePage(id: "page", size: TestNote.pageSize)]
+    nonisolated let pages: [NotePage]
 
-    private(set) var stored: [StoredStroke] = []
+    /// By page ID.
+    private(set) var strokes: [String: [StoredStroke]] = [:]
+    /// The ink of the first page.
+    var stored: [StoredStroke] { strokes[pages[0].id] ?? [] }
     private(set) var saveAttempts = 0
     private(set) var mostSavesAtOnce = 0
     private var savesRunning = 0
     private var failure: NoteLibraryError?
+    private var failsAfterStoring = false
     private var isHeld = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    func fail(with error: NoteLibraryError?) {
+    init(pageCount: Int = 1) {
+        pages = (1...pageCount).map { NotePage(id: "page \($0)", size: TestNote.pageSize) }
+    }
+
+    func fail(with error: NoteLibraryError?, afterStoring: Bool = false) {
         failure = error
+        failsAfterStoring = afterStoring
     }
 
     func hold() {
@@ -812,7 +898,7 @@ private actor TestNote: NoteDocument {
     func strokes(onPage pageID: String) async throws -> [StoredStroke] {
         await waitUntilReleased()
         if let failure { throw failure }
-        return stored
+        return strokes[pageID] ?? []
     }
 
     func save(_ strokes: [StoredStroke], onPage pageID: String) async throws {
@@ -821,8 +907,9 @@ private actor TestNote: NoteDocument {
         mostSavesAtOnce = max(mostSavesAtOnce, savesRunning)
         defer { savesRunning -= 1 }
         await waitUntilReleased()
+        if let failure, !failsAfterStoring { throw failure }
+        self.strokes[pageID] = strokes
         if let failure { throw failure }
-        stored = strokes
     }
 
     private func waitUntilReleased() async {
@@ -853,6 +940,12 @@ private final class Bench {
 
     func makeSession(_ note: TestNote) -> EditorSession {
         EditorSession(document: note, page: note.pages[0], resources: resources)
+    }
+
+    func makePages(
+        of note: TestNote, contactFilter: PencilFirstFilter = PencilFirstFilter()
+    ) -> EditorPages {
+        EditorPages(document: note, resources: resources, contactFilter: contactFilter)
     }
 
     func open(_ note: TestNote) async -> EditorSession {

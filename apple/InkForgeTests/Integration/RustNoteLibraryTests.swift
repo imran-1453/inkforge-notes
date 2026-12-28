@@ -1,5 +1,6 @@
 import CoreGraphics
 import InkCoreFFI
+import SwiftUI
 import XCTest
 @testable import InkForgeApp
 
@@ -54,6 +55,40 @@ final class RustNoteLibraryTests: XCTestCase {
         try await note.save([strokes[0], strokes[2]], onPage: page.id)
         let remaining = try await note.strokes(onPage: page.id)
         XCTAssertEqual(remaining.map(\.id), [strokes[0].id, strokes[2].id])
+    }
+
+    /// After "Discard Changes" the note must open with the ink that is on disk.
+    func testInkOfAFailedSaveDoesNotComeBack() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let noteID = try await library.createNote(title: "Full Disk", folderID: nil).id
+        let note = try await library.openNote(id: noteID)
+        let page = try XCTUnwrap(note.pages.first)
+        let first = stroke(1, brush: .defaultPen)
+        let second = stroke(2, brush: .defaultPen)
+        try await note.save([first], onPage: page.id)
+
+        // Reading still works, but no new file can be added.
+        let chunks = folder.appending(path: "\(noteID).lnote/chunks").path(percentEncoded: false)
+        try setPermissions(0o555, of: chunks)
+        defer { try? setPermissions(0o755, of: chunks) }
+        do {
+            try await note.save([first, second], onPage: page.id)
+            XCTFail("The save must fail")
+        } catch {
+            guard case .storage? = error as? NoteLibraryError else {
+                return XCTFail("\(error)")
+            }
+        }
+        let afterFailure = try await note.strokes(onPage: page.id)
+        XCTAssertEqual(afterFailure.map(\.id), [first.id])
+        let reopened = try await library.openNote(id: noteID)
+        let afterReopening = try await reopened.strokes(onPage: page.id)
+        XCTAssertEqual(afterReopening.map(\.id), [first.id])
+
+        try setPermissions(0o755, of: chunks)
+        try await reopened.save([first, second], onPage: page.id)
+        let saved = try await reopened.strokes(onPage: page.id)
+        XCTAssertEqual(saved.map(contents), [first, second].map(contents))
     }
 
     func testBrushBlobHasTheContractLayout() throws {
@@ -143,7 +178,38 @@ final class RustNoteLibraryTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(notes["Third"]).trashedAtMs)
     }
 
+    // MARK: - Appearance
+
+    @MainActor
+    func testAppearanceIsSharedAndSurvivesReopening() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let storage = try AppearanceStorage(folder: folder)
+        let settings = AppearanceSettings(config: await storage.load(), storage: storage)
+        let window = WorkspaceViewModel(library: library, appearance: settings)
+        let otherWindow = WorkspaceViewModel(library: library, appearance: settings)
+        XCTAssertNil(window.preferredColorScheme)
+
+        window.appearanceConfig.color_scheme = "light"
+        window.persistAppearanceConfig()
+        window.appearanceConfig.color_scheme = "dark"
+        window.persistAppearanceConfig()
+        XCTAssertEqual(otherWindow.preferredColorScheme, .dark)
+        otherWindow.appearanceConfig.accent_theme_id = InkAccentTheme.forestGreen.rawValue
+        otherWindow.persistAppearanceConfig()
+        await settings.waitForSaves()
+        XCTAssertNil(window.alertMessage)
+
+        let reopenedStorage = try AppearanceStorage(folder: folder)
+        let reopened = await reopenedStorage.load()
+        XCTAssertEqual(reopened.color_scheme, "dark")
+        XCTAssertEqual(reopened.accent_theme_id, InkAccentTheme.forestGreen.rawValue)
+    }
+
     // MARK: - Helpers
+
+    private func setPermissions(_ permissions: Int, of path: String) throws {
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: path)
+    }
 
     private static let unusualBrush = BrushConfigC(
         brush_kind: 5, width_source: 1, nib_rule: 2, rotation_mode: 1, base_width: 12,

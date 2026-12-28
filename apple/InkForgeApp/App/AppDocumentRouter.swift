@@ -18,10 +18,10 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
     private let library: any NoteLibrary
     @ObservationIgnored private var isOpening = false
 
-    init(environment: AppEnvironment, library: any NoteLibrary) {
+    init(environment: AppEnvironment, services: AppServices) {
         self.environment = environment
-        self.library = library
-        workspace = WorkspaceViewModel(library: library)
+        library = services.library
+        workspace = WorkspaceViewModel(library: services.library, appearance: services.appearance)
         workspace.documentRouter = self
     }
 

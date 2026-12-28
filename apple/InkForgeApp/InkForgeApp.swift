@@ -50,7 +50,9 @@ private struct WindowRootView: View {
         Group {
             if let router {
                 if let note = router.openedNote {
-                    EditorScreen(note: note, resources: services.resources) { router.close() }
+                    EditorScreen(note: note, services: services) { router.close() }
+                        .tint(router.workspace.activeAccentTheme.override.primaryColor)
+                        .preferredColorScheme(router.workspace.preferredColorScheme)
                 } else {
                     WorkspaceRootView(viewModel: router.workspace)
                 }
@@ -60,7 +62,7 @@ private struct WindowRootView: View {
         }
         .task {
             if router == nil {
-                router = AppDocumentRouter(environment: environment, library: services.library)
+                router = AppDocumentRouter(environment: environment, services: services)
             }
         }
     }

@@ -88,7 +88,8 @@ public protocol NoteDocument: Sendable {
     func strokes(onPage pageID: String) async throws -> [StoredStroke]
 
     /// Replaces the strokes of the page and writes the note to disk. When it returns, the note
-    /// survives a crash; when it throws, the previous version is still on disk.
+    /// survives a crash; when it throws, either the previous or the new version is on disk, and
+    /// `strokes(onPage:)` returns that one.
     func save(_ strokes: [StoredStroke], onPage pageID: String) async throws
 }
 

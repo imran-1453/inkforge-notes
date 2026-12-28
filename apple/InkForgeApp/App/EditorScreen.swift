@@ -14,12 +14,15 @@ struct EditorScreen: View {
 
     init(
         note: AppDocumentRouter.OpenedNote,
-        resources: CanvasResources,
+        services: AppServices,
         onClose: @escaping () -> Void
     ) {
         title = note.title
         self.onClose = onClose
-        _pages = StateObject(wrappedValue: EditorPages(document: note.document, resources: resources))
+        _pages = StateObject(wrappedValue: EditorPages(
+            document: note.document, resources: services.resources,
+            contactFilter: services.contactFilter
+        ))
     }
 
     var body: some View {
@@ -51,6 +54,25 @@ struct EditorScreen: View {
                                 .foregroundStyle(InkTheme.statusWarning)
                         }
                     }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            pages.undo()
+                        } label: {
+                            Label("Undo", systemImage: "arrow.uturn.backward").inkMinimumTapTarget()
+                        }
+                        .disabled(isLeaving || !pages.canUndo)
+                        .keyboardShortcut("z", modifiers: .command)
+                        .accessibilityIdentifier("editor.undo")
+
+                        Button {
+                            pages.redo()
+                        } label: {
+                            Label("Redo", systemImage: "arrow.uturn.forward").inkMinimumTapTarget()
+                        }
+                        .disabled(isLeaving || !pages.canRedo)
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .accessibilityIdentifier("editor.redo")
+                    }
                 }
                 .alert("The Latest Changes Are Not Saved", isPresented: $isAskingToDiscard) {
                     Button("Keep Editing", role: .cancel) { isLeaving = false }
@@ -60,7 +82,8 @@ struct EditorScreen: View {
                 }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
+            // Nothing guarantees that the app gets as far as the background.
+            if phase != .active {
                 saveBeforeSuspension()
             }
         }
@@ -120,24 +143,29 @@ final class EditorPage {
     }
 }
 
-/// The alive pages of one note: those on screen, and those that still have to be saved.
+/// The alive pages of one note: those on screen, those that still have to be saved, and the one
+/// that undo works on.
 @MainActor
 final class EditorPages: ObservableObject {
     let notePages: [NotePage]
 
     /// Counts the changes of the sessions, so that the screen follows them.
     @Published private var sessionChanges = 0
+    /// Undo works on this page.
+    @Published private var lastEditedID: String?
 
     private let document: any NoteDocument
     private let resources: CanvasResources
-    /// Shared, so that once a pencil was seen, fingers draw on no page.
-    private let contactFilter = PencilFirstFilter()
+    private let contactFilter: any ContactFilter
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
 
-    init(document: any NoteDocument, resources: CanvasResources) {
+    init(
+        document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter
+    ) {
         self.document = document
         self.resources = resources
+        self.contactFilter = contactFilter
         notePages = document.pages
     }
 
@@ -154,6 +182,35 @@ final class EditorPages: ObservableObject {
         }
         return nil
     }
+
+    // MARK: - Undo
+
+    var canUndo: Bool { lastEditedPage?.session.canUndo ?? false }
+    var canRedo: Bool { lastEditedPage?.session.canRedo ?? false }
+
+    func undo() {
+        lastEditedPage?.session.undo()
+    }
+
+    func redo() {
+        lastEditedPage?.session.redo()
+    }
+
+    private var lastEditedPage: EditorPage? {
+        lastEditedID.flatMap { alive[$0] }
+    }
+
+    private func didEdit(_ id: String) {
+        guard lastEditedID != id else { return }
+        let previous = lastEditedID
+        lastEditedID = id
+        // It stayed alive only for undo.
+        if let previous, !onScreen.contains(previous) {
+            release(previous)
+        }
+    }
+
+    // MARK: - Pages
 
     func retryLoading() {
         for page in alive.values {
@@ -173,6 +230,9 @@ final class EditorPages: ObservableObject {
         let page = EditorPage(session: session, canvas: canvas)
         page.touchView.handler = session
         page.touchView.contactFilter = contactFilter
+        // A resting hand would erase ink. T-020 can tell it from a pen and turns this on again.
+        page.touchView.options.isHoldToEraseEnabled = false
+        session.onEdit = { [weak self] in self?.didEdit(notePage.id) }
         session.attach(to: canvas)
         session.open()
         // Only now: the call may come from inside a view update, which must not publish.
@@ -183,14 +243,15 @@ final class EditorPages: ObservableObject {
         return page
     }
 
-    /// Saves a page that left the screen and lets go of it. One that cannot be saved is kept.
+    /// Saves a page that left the screen and lets go of it. One that cannot be saved is kept, and
+    /// so is the last edited one, or scrolling away would end undo.
     func release(_ id: String) {
         onScreen.remove(id)
         guard let page = alive[id] else { return }
         Task {
-            guard await page.session.flush(), !onScreen.contains(id), alive[id] === page else {
-                return
-            }
+            guard await page.session.flush(), !onScreen.contains(id), id != lastEditedID,
+                  alive[id] === page
+            else { return }
             page.session.close()
             alive[id] = nil
         }

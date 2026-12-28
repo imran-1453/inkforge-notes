@@ -900,7 +900,10 @@ public final class WorkspaceViewModel {
 
     // MARK: - Cold-Path Synced Preferences (`CONTRACTS.md` §8)
 
-    public var appearanceConfig: AppearanceEyeCarePayload
+    public var appearanceConfig: AppearanceEyeCarePayload {
+        get { appearance.config }
+        set { appearance.config = newValue }
+    }
     public var eraserPrefs: EraserPreferencesPayload
     public var toolbarLayout: ToolbarLayoutPayload
     public var penCase: CustomPenCasePayload
@@ -919,6 +922,7 @@ public final class WorkspaceViewModel {
 
     // MARK: - Dependencies
 
+    private let appearance: AppearanceSettings
     private let preferencesClient: (any WorkspacePreferencesClient)?
     private let iconApplicator: any AlternateIconApplying
     public weak var documentRouter: (any WorkspaceDocumentRouter)?
@@ -944,11 +948,13 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private var isReloadQueued = false
 
     /// With a `library` the workspace shows what is stored there and `folders` and `notes` are
-    /// ignored. Without one it keeps them in memory only (previews and tests).
+    /// ignored. Without one it keeps them in memory only (previews and tests). `appearance` is
+    /// shared by all windows and stores itself.
     public init(
         preferencesClient: (any WorkspacePreferencesClient)? = nil,
         iconApplicator: (any AlternateIconApplying)? = nil,
         library: (any NoteLibrary)? = nil,
+        appearance: AppearanceSettings? = nil,
         folders: [WorkspaceFolder] = WorkspaceViewModel.defaultFolders(),
         notes: [WorkspaceNote] = WorkspaceViewModel.defaultNotes()
     ) {
@@ -957,7 +963,7 @@ public final class WorkspaceViewModel {
         self.library = library
         self.folders = library == nil ? folders : []
         self.notes = library == nil ? notes : []
-        self.appearanceConfig = AppearanceEyeCarePayload()
+        self.appearance = appearance ?? AppearanceSettings()
         self.eraserPrefs = EraserPreferencesPayload()
         self.toolbarLayout = ToolbarLayoutPayload()
         self.penCase = CustomPenCasePayload()
@@ -975,6 +981,12 @@ public final class WorkspaceViewModel {
     public var canUseVault: Bool { library == nil }
     /// Paper templates and defaults arrive with T-028.
     public var canChooseTemplate: Bool { library == nil }
+    /// The editor has one pen until the pen case and the eraser settings arrive with T-020.
+    public var canCustomizeTools: Bool { library == nil }
+    /// Paper tones and Smart Dark Paper arrive with T-016.
+    public var canAdjustPaperTone: Bool { library == nil }
+    /// The app contains no alternate icons yet.
+    public var canChangeAppIcon: Bool { library == nil }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
     public var canSync: Bool { library == nil }
     /// `NoteLibrary` has no call for it yet.
@@ -985,6 +997,16 @@ public final class WorkspaceViewModel {
         guard library != nil else { return WorkspaceBatchAction.allCases }
         let missing: Set<WorkspaceBatchAction> = [.merge, .export, .duplicate]
         return WorkspaceBatchAction.allCases.filter { !missing.contains($0) }
+    }
+
+    public var availableSettingsCategories: [WorkspaceSettingsCategory] {
+        WorkspaceSettingsCategory.allCases.filter { category in
+            switch category {
+            case .penCaseAndPencil: canCustomizeTools
+            case .paperAndDefaults: canChooseTemplate
+            case .appearanceAndIcons, .cloudAndSync, .privacyAndVault: true
+            }
+        }
     }
 
     // MARK: - Loading
@@ -1231,6 +1253,9 @@ public final class WorkspaceViewModel {
 
     public func persistAppearanceConfig() {
         appearanceConfig.paper_warmth = min(max(appearanceConfig.paper_warmth, 0.0), 1.0)
+        appearance.save { [weak self] error in
+            self?.alertMessage = "Could not save the appearance. (\(error))"
+        }
         persistCodable(
             appearanceConfig,
             key: InkPreferenceKey.appearanceEyeCare,
@@ -1283,6 +1308,7 @@ public final class WorkspaceViewModel {
         eraserPrefs = EraserPreferencesPayload()
         toolbarLayout = ToolbarLayoutPayload()
         penCase = CustomPenCasePayload()
+        persistAppearanceConfig()
     }
 
     private func persistCodable<T: Encodable>(_ value: T, key: String, schemaVersion: UInt16) {

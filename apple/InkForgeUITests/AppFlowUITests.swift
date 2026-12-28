@@ -6,24 +6,21 @@ import XCTest
 final class AppFlowUITests: XCTestCase {
     private let storageFolder = "UITests-\(UUID().uuidString)"
 
-    func testCreateDrawCloseReopenKeepsInk() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-InkStorageFolder", storageFolder]
-        app.launch()
+    func testCreateDrawUndoCloseReopenKeepsInk() throws {
+        let app = launchApp()
 
         let newNote = app.buttons["Create new note"].firstMatch
         XCTAssertTrue(newNote.waitForExistence(timeout: 30), "The workspace did not appear")
         attach(XCUIScreen.main.screenshot(), named: "01-workspace")
 
-        newNote.tap()
-        let create = app.buttons["Create"].firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 10))
-        create.tap()
-
-        let page = app.descendants(matching: .any)["editor.page.1"]
-        XCTAssertTrue(page.waitForExistence(timeout: 20), "The editor did not open")
+        let page = createNote(in: app)
         settle()
+        let undo = app.buttons["editor.undo"]
+        let redo = app.buttons["editor.redo"]
+        for button in [undo, redo] {
+            XCTAssertFalse(button.isEnabled, "There is nothing to undo or redo yet")
+            XCTAssertGreaterThan(min(button.frame.width, button.frame.height), 43.5)
+        }
         let blank = try pixels(of: page)
 
         drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.45))
@@ -33,6 +30,31 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "02-drawing")
         let inkPixels = try XCTUnwrap(drawn.differingPixels(from: blank))
         XCTAssertGreaterThan(inkPixels, 300, "Drawing changed nothing on the page")
+
+        undo.tap()
+        undo.tap()
+        try assertPage(page, looksLike: blank, within: inkPixels / 10, "Undo left ink on the page")
+        attach(XCUIScreen.main.screenshot(), named: "03-undone")
+        XCTAssertFalse(undo.isEnabled)
+        redo.tap()
+        redo.tap()
+        try assertPage(page, looksLike: drawn, within: inkPixels / 10, "Redo did not bring back the ink")
+        attach(XCUIScreen.main.screenshot(), named: "04-redone")
+        XCTAssertFalse(redo.isEnabled)
+
+        for _ in 0..<2 { app.typeKey("z", modifierFlags: .command) }
+        try assertPage(page, looksLike: blank, within: inkPixels / 10, "Command-Z does not undo")
+        for _ in 0..<2 { app.typeKey("z", modifierFlags: [.command, .shift]) }
+        try assertPage(page, looksLike: drawn, within: inkPixels / 10, "Shift-Command-Z does not redo")
+
+        // A finger or pencil that rests on the ink must not erase it.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.325)).press(forDuration: 1.5)
+        settle()
+        let held = try pixels(of: page)
+        attach(XCUIScreen.main.screenshot(), named: "05-held-still")
+        XCTAssertLessThanOrEqual(
+            try XCTUnwrap(held.differingPixels(from: drawn)), inkPixels / 10, "Holding still erased ink"
+        )
 
         app.buttons["editor.back"].tap()
         XCTAssertTrue(newNote.waitForExistence(timeout: 20), "The editor did not close")
@@ -44,24 +66,85 @@ final class AppFlowUITests: XCTestCase {
         note.tap()
         XCTAssertTrue(page.waitForExistence(timeout: 20))
 
-        // Tiles are drawn in the background, so give them some time.
-        var differing = Int.max
-        for _ in 0..<5 where differing > inkPixels / 10 {
-            settle()
-            let reopened = try pixels(of: page)
-            differing = try XCTUnwrap(reopened.differingPixels(from: drawn))
+        try assertPage(page, looksLike: held, within: inkPixels / 10, "The reopened page is different")
+        attach(XCUIScreen.main.screenshot(), named: "06-reopened")
+    }
+
+    func testDarkAppearanceReachesTheEditorAndIsKept() throws {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertGreaterThan(try brightnessOfTheBackground(), 200)
+
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        if !settings.exists || !settings.isHittable {
+            // In portrait the sidebar is hidden.
+            app.buttons.matching(
+                NSPredicate(format: "identifier == 'ToggleSidebar' OR label CONTAINS[c] 'sidebar'")
+            ).firstMatch.tap()
         }
-        attach(XCUIScreen.main.screenshot(), named: "03-reopened")
-        XCTAssertLessThanOrEqual(
-            differing, inkPixels / 10,
-            "The reopened page differs in \(differing) pixels; the ink covers \(inkPixels)"
-        )
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        if !dark.waitForExistence(timeout: 5) {
+            app.staticTexts["Appearance & Icons"].firstMatch.tap()
+            XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        }
+        dark.tap()
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "07-settings-dark")
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        settle()
+        XCTAssertLessThan(try brightnessOfTheBackground(), 80, "The workspace is light again")
+        _ = createNote(in: app)
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "08-editor-dark")
+        XCTAssertLessThan(try brightnessOfTheBackground(), 80, "The editor is light")
     }
 
     // MARK: - Helpers
 
+    private func launchApp() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkStorageFolder", storageFolder]
+        app.launch()
+        return app
+    }
+
+    /// - Returns: the first page of the new note.
+    private func createNote(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["Create new note"].firstMatch.tap()
+        let create = app.buttons["Create"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        let page = app.descendants(matching: .any)["editor.page.1"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20), "The editor did not open")
+        return page
+    }
+
+    /// Tiles are drawn in the background, so this waits some time for them.
+    private func assertPage(
+        _ page: XCUIElement, looksLike expected: Pixels, within limit: Int, _ message: String,
+        line: UInt = #line
+    ) throws {
+        var differing = Int.max
+        for _ in 0..<15 where differing > limit {
+            Thread.sleep(forTimeInterval: 1)
+            differing = try XCTUnwrap(pixels(of: page).differingPixels(from: expected))
+        }
+        XCTAssertLessThanOrEqual(differing, limit, message, line: line)
+    }
+
+    /// 0...255, at the left edge of the screen, where neither the page nor a control lies.
+    private func brightnessOfTheBackground() throws -> Int {
+        let screen = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        return try XCTUnwrap(Pixels(screen)).brightness(atX: 0.01, y: 0.6)
+    }
+
     private func drag(on element: XCUIElement, from start: CGVector, to end: CGVector) {
-        // A longer press would turn the pen into the temporary eraser.
         element.coordinate(withNormalizedOffset: start).press(
             forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: end)
         )
@@ -106,6 +189,12 @@ private struct Pixels {
             return true
         }
         if !isDrawn { return nil }
+    }
+
+    /// 0...255. Both coordinates are 0...1.
+    func brightness(atX x: Double, y: Double) -> Int {
+        let index = 4 * (Int(y * Double(height)) * width + Int(x * Double(width)))
+        return bytes[index..<index + 3].reduce(0) { $0 + Int($1) } / 3
     }
 
     /// Pixels that differ clearly, so that anti-aliasing does not count. `nil` for another size.

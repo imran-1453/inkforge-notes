@@ -78,6 +78,9 @@ public final class EditorSession: ObservableObject {
     public let page: NotePage
     public let telemetry = LatencyTelemetryTracker()
 
+    /// Called after each change the user can undo, and after each undo and redo.
+    var onEdit: (() -> Void)?
+
     let store: PageInkStore
     var saveTiming = SaveTiming()
 
@@ -112,7 +115,8 @@ public final class EditorSession: ObservableObject {
     private var runningSave: Task<Bool, Never>?
     private var firstUnsavedChange: ContinuousClock.Instant?
     /// Points never change under the same ID, so this tells whether there is anything to save.
-    private var savedIDs: [StrokeID] = []
+    /// `nil` after a failed save: it may have reached the disk or not.
+    private var savedIDs: [StrokeID]? = []
 
     public init(document: any NoteDocument, page: NotePage, resources: CanvasResources) {
         self.document = document
@@ -225,6 +229,7 @@ public final class EditorSession: ObservableObject {
         updatePictureAfterEdit()
         inkDidChange()
         scheduleSave(after: saveTiming.pause)
+        onEdit?()
     }
 
     private func updateUndoState() {
@@ -262,6 +267,7 @@ public final class EditorSession: ObservableObject {
             }
             redoSteps = []
             updateUndoState()
+            onEdit?()
         }
         didEndGesture()
     }
@@ -612,6 +618,7 @@ public final class EditorSession: ObservableObject {
             return true
         } catch {
             log.error("Cannot save the page: \(String(describing: error), privacy: .public)")
+            savedIDs = nil
             firstUnsavedChange = ContinuousClock.now
             saveState = .failed(error)
             // Otherwise the end of the stroke does it.

@@ -119,11 +119,16 @@ actor RustNoteLibrary: NoteLibrary {
     }
 
     fileprivate func save(_ strokes: [StoredStroke], noteID: String, pageID: String) throws {
-        try mappingErrors {
+        do {
             try documents.writePageStrokes(
                 docId: noteID, pageId: pageID, strokes: strokes.map(PageStrokeRecord.init)
             )
             _ = try documents.saveDocumentAtomic(docId: noteID)
+        } catch {
+            // The caller still has the ink. A second copy here would come back when the user
+            // discards the changes and opens the note again.
+            try? documents.discardPendingChanges(docId: noteID)
+            throw NoteLibraryError(error)
         }
     }
 }

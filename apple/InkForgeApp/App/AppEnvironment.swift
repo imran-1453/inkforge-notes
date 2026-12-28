@@ -5,6 +5,9 @@ import Observation
 struct AppServices {
     let resources: CanvasResources
     let library: any NoteLibrary
+    let appearance: AppearanceSettings
+    /// One for all notes and windows: once a pencil was seen, fingers draw nowhere.
+    let contactFilter: PencilFirstFilter
 }
 
 /// Creates the shared objects once and knows which notes are open in which window.
@@ -22,6 +25,7 @@ final class AppEnvironment {
     @ObservationIgnored private let editors = NSMapTable<NSString, AnyObject>.strongToWeakObjects()
     @ObservationIgnored private var isStarting = false
     private let frames = FrameSynchronizer()
+    private let contactFilter = PencilFirstFilter()
 
     init() {
         // Before everything else, so that no trip to the background is missed.
@@ -37,10 +41,11 @@ final class AppEnvironment {
         phase = .starting
 
         let frames = frames
+        let contactFilter = contactFilter
         do {
             // Compiling pipelines and opening the storage must not block the main thread.
             let services = try await Task.detached(priority: .userInitiated) {
-                try Self.makeServices(frames: frames)
+                try await Self.makeServices(frames: frames, contactFilter: contactFilter)
             }.value
             phase = .ready(services)
         } catch NoteLibraryError.storage(let reason) {
@@ -67,7 +72,9 @@ final class AppEnvironment {
         editors.removeObject(forKey: id as NSString)
     }
 
-    private nonisolated static func makeServices(frames: FrameSynchronizer) throws -> AppServices {
+    private nonisolated static func makeServices(
+        frames: FrameSynchronizer, contactFilter: PencilFirstFilter
+    ) async throws -> AppServices {
         let context = try MetalDeviceContext.shared()
         let tips = try BrushTipAtlas(device: context.device)
         let resources = try CanvasResources(
@@ -79,7 +86,21 @@ final class AppEnvironment {
 
         let folder = storageFolder()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return AppServices(resources: resources, library: try makeLibrary(in: folder))
+        let library = try makeLibrary(in: folder)
+        let appearanceStorage: AppearanceStorage
+        do {
+            appearanceStorage = try AppearanceStorage(folder: folder)
+        } catch {
+            throw NoteLibraryError.storage("The settings could not be opened. (\(error))")
+        }
+        // Read before the first screen appears, so that it never flashes in the wrong colors.
+        let config = await appearanceStorage.load()
+        return AppServices(
+            resources: resources,
+            library: library,
+            appearance: await AppearanceSettings(config: config, storage: appearanceStorage),
+            contactFilter: contactFilter
+        )
     }
 
     /// UI tests pass `-InkStorageFolder <name>` to start with a clean, separate library.

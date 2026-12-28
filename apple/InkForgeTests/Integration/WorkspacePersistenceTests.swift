@@ -281,6 +281,11 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertFalse(viewModel.canRecordVoice)
         XCTAssertFalse(viewModel.canUseVault)
         XCTAssertFalse(viewModel.canDeletePermanently)
+        XCTAssertFalse(viewModel.canAdjustPaperTone)
+        XCTAssertFalse(viewModel.canChangeAppIcon)
+        XCTAssertEqual(
+            viewModel.availableSettingsCategories, [.appearanceAndIcons, .cloudAndSync, .privacyAndVault]
+        )
 
         viewModel.selectedSection = .trash
         viewModel.enterSelectionMode(selecting: "n-1")
@@ -296,6 +301,7 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(viewModel.notes.count, 3)
         XCTAssertEqual(viewModel.availableBatchActions, WorkspaceBatchAction.allCases)
         XCTAssertTrue(viewModel.canRecordVoice)
+        XCTAssertEqual(viewModel.availableSettingsCategories, WorkspaceSettingsCategory.allCases)
 
         let created = await viewModel.createNote(title: "  ")
 
