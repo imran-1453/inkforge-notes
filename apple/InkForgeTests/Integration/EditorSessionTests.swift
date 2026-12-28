@@ -645,7 +645,19 @@ final class EditorSessionTests: XCTestCase {
         }
         XCTAssertTrue(isLive, "no live frame")
         await bench.settle(page)
-        let live = bench.snapshot(of: page)
+        // A slow computer shows the frame late. Nothing draws another one, so a live stroke that
+        // was wiped off the screen stays away and still fails the comparison below.
+        var live = bench.snapshot(of: page)
+        var waits = 0
+        while try inkPixels(of: live, darkerThan: 60).count < 3_000, waits < 20 {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(250))
+            live = bench.snapshot(of: page)
+        }
+        if waits > 0 {
+            let base = String(describing: page.canvas?.showsBase)
+            print("LIVE-FRAME-LATE waits=\(waits) showsBase=\(base) settled=\(page.isSettled)")
+        }
 
         session.end()
         let isDrawn = await eventually { session.picture.count == 4 }
@@ -722,7 +734,7 @@ final class EditorSessionTests: XCTestCase {
     }
 
     /// Indices of all pixels that are darker than the white paper.
-    private func inkPixels(of image: UIImage) throws -> Set<Int> {
+    private func inkPixels(of image: UIImage, darkerThan limit: UInt8 = 230) throws -> Set<Int> {
         let picture = try XCTUnwrap(image.cgImage)
         let width = picture.width
         let height = picture.height
@@ -736,7 +748,7 @@ final class EditorSessionTests: XCTestCase {
             XCTAssertNotNil(context)
             context?.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        return Set(bytes.indices.filter { bytes[$0] < 230 })
+        return Set(bytes.indices.filter { bytes[$0] < limit })
     }
 }
 
