@@ -65,7 +65,7 @@ public struct ToolbarCustomizationSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Toolbar Style").font(.subheadline.weight(.semibold)).foregroundStyle(InkTheme.textSecondary).accessibilityAddTraits(.isHeader)
             HStack(spacing: 10) {
-                ForEach(ToolbarStyle.allCases) { option in
+                preparedToolItems(ToolbarStyle.allCases, id: \.id) { option in
                     let selected = model.style == option
                     let accent = accentTheme.override.primaryColor
                     Button { withAnimation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion)) { model.setStyle(option) } } label: {
@@ -118,7 +118,7 @@ public struct ToolbarCustomizationSheet: View {
                         .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget, alignment: .leading)
                         .padding(.horizontal, 12).background(cardShape.fill(InkTheme.surfaceElevated.opacity(0.65)))
                 } else {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in itemRow(item: item, index: index, count: items.count, block: block) }
+                    preparedToolItems(Array(items.enumerated()), id: \.element.id) { index, item in itemRow(item: item, index: index, count: items.count, block: block) }
                 }
             }
             .padding(6).background(sectionShape.fill(isTarget ? accentTheme.override.tintFillColor : Color.clear))

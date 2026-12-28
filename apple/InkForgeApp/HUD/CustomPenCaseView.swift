@@ -108,7 +108,7 @@ public struct CustomPenCaseView: View {
 
     private var slotItems: some View {
         let shown = visibleSlots
-        return ForEach(Array(shown.enumerated()), id: \.element.slot_id) { idx, slot in
+        return preparedToolItems(Array(shown.enumerated()), id: \.element.slot_id) { idx, slot in
             slotButton(slot: slot, visibleIndex: idx, visibleSlots: shown)
         }
     }

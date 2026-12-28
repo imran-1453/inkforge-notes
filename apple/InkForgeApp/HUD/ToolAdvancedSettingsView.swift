@@ -94,7 +94,7 @@ public struct ToolAdvancedSettingsView: View {
         let accent = accentTheme.override.primaryColor
         return VStack(alignment: .leading, spacing: 8) {
             Text("Calligraphy Presets").font(.subheadline.weight(.semibold)).foregroundStyle(InkTheme.textSecondary).accessibilityAddTraits(.isHeader)
-            ForEach(CalligraphyFeelPreset.allCases) { preset in
+            preparedToolItems(CalligraphyFeelPreset.allCases, id: \.id) { preset in
                 let selected = preset.matches(slot)
                 Button {
                     _ = model.applyFeelPreset(tipSharpness: preset.tipSharpness, streamline: preset.streamline, nibAngleDeg: preset.nibAngleDeg, forSlot: slot.slot_id)

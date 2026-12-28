@@ -67,7 +67,7 @@ public struct AddToolSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(InkTheme.textSecondary).accessibilityAddTraits(.isHeader)
             VStack(spacing: 6) {
-                ForEach(kinds) { kind in toolRow(kind) }
+                preparedToolItems(kinds, id: \.id) { kind in toolRow(kind) }
             }
         }
     }

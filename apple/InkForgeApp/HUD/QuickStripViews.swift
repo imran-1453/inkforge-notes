@@ -60,7 +60,7 @@ public struct QuickThicknessStripView: View {
         let dotSizes: [CGFloat] = [6, 10, 15], accent = accentTheme.override.primaryColor
 
         HStack(spacing: 2) {
-            ForEach(Array(presets.enumerated()), id: \.offset) { idx, widthPt in
+            preparedToolItems(Array(presets.enumerated()), id: \.offset) { idx, widthPt in
                 let selected = abs(current - widthPt) < 0.05
                 let dot = idx < dotSizes.count ? dotSizes[idx] : 10
                 Button {
@@ -112,7 +112,7 @@ public struct QuickColorStripView: View {
     private var swatchRow: some View {
         let activePacked = model.activeSlot.rgba_packed, accent = accentTheme.override.primaryColor
         return HStack(spacing: 2) {
-            ForEach(Array(model.activeQuickColors.enumerated()), id: \.offset) { idx, packed in
+            preparedToolItems(Array(model.activeQuickColors.enumerated()), id: \.offset) { idx, packed in
                 let selected = packed == activePacked
                 Button { model.setColor(rgbaPacked: packed) } label: {
                     ZStack {
@@ -181,7 +181,7 @@ public struct QuickEraserModeStripView: View {
     private var modeRow: some View {
         let active = model.activeEraserMode, accent = accentTheme.override.primaryColor
         return HStack(spacing: 6) {
-            ForEach(allowedModes) { mode in
+            preparedToolItems(allowedModes, id: \.id) { mode in
                 let selected = mode == active
                 Button { model.setEraserMode(mode) } label: {
                     HStack(spacing: 5) {
