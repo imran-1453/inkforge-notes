@@ -3,6 +3,7 @@
 //! Owned by Dev B (Süleyman). See `docs/CONTRACTS.md` §4 & §8.6 and `docs/specs/05..08`.
 //! Never invoke functions in this module from the 240 Hz drawing/render thread.
 
+mod template;
 mod vault;
 use ink_doc::SealedPackage;
 use ink_storage::vault::VaultSession;
@@ -12,6 +13,7 @@ use std::fs;
 use std::hash::BuildHasher;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+pub use template::{template_presets, template_shapes, TemplateShape};
 use vault::{Sessions, WorkspaceVault, PLACEHOLDER};
 pub use vault::{VaultCredential, VaultStatus};
 
