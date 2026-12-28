@@ -64,8 +64,7 @@ public struct EditorToolbarHostView<Content: View>: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets) }
-                    .ignoresSafeArea()
+                GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: EdgeInsets()) }
             }
             .sheet(isPresented: $showingCustomizationSheet) {
                 ToolbarCustomizationSheet(model: toolbarModel, availableItems: availableItems, accentTheme: accentTheme, onDismiss: { showingCustomizationSheet = false })
