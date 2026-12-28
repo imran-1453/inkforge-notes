@@ -3,6 +3,7 @@
 mod aead;
 mod header;
 mod kdf;
+mod package;
 mod session;
 
 pub use aead::ContentKind;

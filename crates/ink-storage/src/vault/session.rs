@@ -158,7 +158,7 @@ impl VaultSession {
         Ok(())
     }
 
-    fn mek(&mut self) -> Result<&Key> {
+    pub(super) fn mek(&mut self) -> Result<&Key> {
         self.status();
         self.unlocked
             .as_ref()
