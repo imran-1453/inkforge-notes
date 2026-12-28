@@ -8,22 +8,14 @@ import XCTest
 
 @MainActor
 final class EditorToolsTests: XCTestCase {
-    private var folder = URL.temporaryDirectory
-
-    override func setUpWithError() throws {
-        folder = .temporaryDirectory.appending(
-            path: "EditorTools \(UUID().uuidString)", directoryHint: .isDirectory
-        )
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws {
-        try FileManager.default.removeItem(at: folder)
-    }
-
     // MARK: - Load & Save
 
     func testLoadAndSaveThroughSharedSQLiteStore() async throws {
+        let folder = URL.temporaryDirectory.appending(
+            path: "EditorTools \(UUID().uuidString)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         let storage = try AppearanceStorage(folder: folder)
         let appearance = AppearanceSettings(config: await storage.load(), storage: storage)
         let tools = EditorTools(loaded: await EditorTools.load(from: storage), storage: storage)

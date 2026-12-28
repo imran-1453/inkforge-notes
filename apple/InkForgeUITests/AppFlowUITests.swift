@@ -251,9 +251,7 @@ final class AppFlowUITests: XCTestCase {
     }
 
     func testToolSettingsPopoverAndColorPickerInDarkAndLandscape() throws {
-        addTeardownBlock {
-            XCUIDevice.shared.orientation = .portrait
-        }
+        defer { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         let newNote = app.buttons["Create new note"].firstMatch
