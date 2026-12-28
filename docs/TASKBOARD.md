@@ -64,7 +64,7 @@
 | `T-015` | **Faz 1** | Metal 3 Shader Paketi (Şerit AA, Instanced Damga `half4`, Çift-Doku Porter-Duff, Lazer) | S4 | `T-014` | `apple/InkForgeApp/Metal/` | `fwidth` AA şerit, `[[instance_id]]` `half4`, `texBase+texActiveStroke` (0 alfa yığılması + `is_null_texture`) | `Done` | `feat/imran-T015-metal3-shaders` |
 | `T-016` | **Faz 2** | 0-CPU OKLab / HSV Akıllı Gece Modu Shader'ı & Prosedürel Kağıt Shader'ı | S4 | `T-015` | `apple/InkForgeApp/Metal/` | Ton-koruyucu OKLab ters çevirme (`isBitmapAllBlack` koruması) + keskin GPU prosedürel ızgara/çizgi/porte | `Todo` | — |
 | `T-017` | **Faz 1** | Tembel (`Lazy`) `MetalCanvasView`, Çift-Katman Karo & `VectorTemporaryLayer` | S5 | `T-015` | `apple/InkForgeApp/Canvas/` | Yalnızca aktif/dokulu sayfada Metal tahsisi, `fadeDuration=0`, `16384 px / 100 MP` tavan, boş parlama yok | `Done` | `feat/imran-T017c-page-canvas` |
-| `T-018` | **Faz 1** | Deterministik Bellek Zırhı (`avail/4`), `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi | S5 | `T-017` | `apple/InkForgeApp/Metal/` *(ön-PR: `contract/T018-render-backend`)* | `increased-memory-limit`, `RenderCensus`/`MemoryCensus` HUD, `CanvasRenderBackend` trait paritesi | `Todo` | — |
+| `T-018` | **Faz 1** | Deterministik Bellek Zırhı (`avail/4`), `Watchdog 0.4s`, `MainThreadTripwire` & Android GLES3 Paritesi | S5 | `T-017` | `apple/InkForgeApp/Metal/` *(ön-PR: `contract/T018-render-backend`)* | `increased-memory-limit`, `RenderCensus`/`MemoryCensus` HUD, `CanvasRenderBackend` trait paritesi | `Done` | `integration/T018-memory-watchdog` |
 
 ### Spec 04 — iPadOS Dokunma, Pencil Pro, Görünümler & Çoklu Pencere ([`04_ipad_touch_ui_and_multiwindow.md`](./specs/04_ipad_touch_ui_and_multiwindow.md))
 
