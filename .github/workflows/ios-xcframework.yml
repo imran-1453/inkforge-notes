@@ -24,11 +24,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Use Xcode 27.3 and its separate Metal toolchain
+      - name: Use Xcode 27.3, on purpose without the Metal toolchain
         if: matrix.xcode != ''
         run: |
           echo "DEVELOPER_DIR=${{ matrix.xcode }}" >> "$GITHUB_ENV"
-          DEVELOPER_DIR=${{ matrix.xcode }} xcodebuild -downloadComponent MetalToolchain | tail -1
+          DEVELOPER_DIR=${{ matrix.xcode }} xcodebuild -showComponent MetalToolchain
 
       - name: Fetch the tested core
         env:
@@ -39,6 +39,11 @@ jobs:
           mkdir -p apple/Frameworks apple/Generated
           cp -R core/InkCore.xcframework apple/Frameworks/
           cp core/uniffi/ink_ffi.swift apple/Generated/
+          # The shaders are already compiled in the final main build, so Xcode needs no Metal toolchain.
+          gh run download 52317855108 -R "$GITHUB_REPOSITORY" -n InkForgeApp-unsigned-ipa -D ipa
+          unzip -p ipa/*.ipa Payload/InkForgeApp.app/default.metallib > apple/InkForgeApp/Metal/default.metallib
+          rm apple/InkForgeApp/Metal/Shaders.metal
+          shasum -a 256 apple/InkForgeApp/Metal/default.metallib
 
       - name: Prepare the project for a free Apple account
         run: |
@@ -55,6 +60,8 @@ jobs:
           del base["CODE_SIGN_ENTITLEMENTS"]
           base["PRODUCT_BUNDLE_IDENTIFIER"] = "com.inkforge.notes.trial1453"
           base["CODE_SIGN_STYLE"] = "Automatic"
+          app["sources"][0]["excludes"].append("Metal/default.metallib")
+          app["sources"].append({"path": "InkForgeApp/Metal/default.metallib", "buildPhase": "resources"})
           spec["schemes"] = {"InkForgeApp": {
               "build": {"targets": {"InkForgeApp": "all"}},
               # Release, because a debug build is much slower to draw.
@@ -76,7 +83,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E ' error: |FAILED' "$RUNNER_TEMP/build.log" | sort -u | cut -c1-400 | head -60; exit 1; }
           xcodebuild -version; tail -2 "$RUNNER_TEMP/build.log"
           grep ' warning: ' "$RUNNER_TEMP/build.log" | sort -u | cut -c1-300 | head -30 || true
-          ls -la
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/InkForgeApp.app"
+          ls -la "$APP"; shasum -a 256 "$APP/default.metallib"
+          plutil -p "$APP/Info.plist" | grep -E 'DTXcode|MinimumOS|Identifier'
           cd "$RUNNER_TEMP" && ditto -c -k --keepParent InkForge InkForge-Xcode.zip && ls -la InkForge-Xcode.zip
 
       - uses: actions/upload-artifact@v4
