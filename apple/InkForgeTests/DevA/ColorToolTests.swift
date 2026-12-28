@@ -172,7 +172,7 @@ final class ColorToolTests: XCTestCase {
         capture(ColorPickerSheet(model: model, tool: .highlighter, color: .constant(color)),
                 size: CGSize(width: 340, height: 440), name: "color-swatches")
         capture(ColorPickerSheet(model: model, tool: .highlighter, color: .constant(color), initialMode: .custom),
-                size: CGSize(width: 340, height: 560), name: "color-square-dark", dark: true)
+                size: CGSize(width: 340, height: 640), name: "color-square-dark", dark: true)
         _ = model.createPalette(name: "Study notes")
         capture(PaletteManagerView(model: model, tool: .highlighter).environment(\.dynamicTypeSize, .accessibility2),
                 size: CGSize(width: 350, height: 660), name: "palette-manager-accessibility")
@@ -207,7 +207,7 @@ final class ColorToolTests: XCTestCase {
     private func capture<V: View>(_ view: V, size: CGSize, name: String, dark: Bool = false) {
         let scheme: ColorScheme = dark ? .dark : .light
         let wrapped = view.frame(width: size.width, height: size.height)
-            .background(InkTheme.surfaceElevated).environment(\.colorScheme, scheme)
+            .background(InkTheme.surfaceElevated).environment(\.colorScheme, scheme).ignoresSafeArea()
         let host = UIHostingController(rootView: wrapped)
         host.overrideUserInterfaceStyle = dark ? .dark : .light
         host.view.frame = CGRect(origin: .zero, size: size)
