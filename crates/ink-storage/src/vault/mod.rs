@@ -10,6 +10,8 @@ pub use aead::ContentKind;
 pub use header::{DeviceEnvelope, NoteDekHeader, VaultKeyHeader};
 pub use session::{Credential, RecoveryKey, VaultSession, VaultStatus};
 
+/// Owned bytes crossing the bridge are erased even on early returns.
+pub type SecretBytes = zeroize::Zeroizing<Vec<u8>>;
 use zeroize::Zeroizing;
 
 type Key = Zeroizing<[u8; 32]>;

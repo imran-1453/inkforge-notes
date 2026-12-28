@@ -33,6 +33,16 @@ pub(crate) fn is_temp_file_name(file_name: &str) -> bool {
 /// 6. Synchronizes the parent directory via [`sync_dir`].
 /// 7. On any failure, removes the temporary file so `target` is never half-written.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), DocError> {
+    publish(target, bytes, true)
+}
+
+/// Publish a fully synced file without replacing an existing one. Where the system offers hard
+/// links, this holds even against another process that creates the file at the same time.
+pub fn create_atomic(target: &Path, bytes: &[u8]) -> Result<(), DocError> {
+    publish(target, bytes, false)
+}
+
+fn publish(target: &Path, bytes: &[u8], replace: bool) -> Result<(), DocError> {
     let parent_dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -70,7 +80,18 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), DocError> {
         return Err(DocError::Io(err));
     }
 
-    if let Err(err) = rename_atomic_replace(&tmp_path, target) {
+    if !replace {
+        let linked = fs::hard_link(&tmp_path, target);
+        let exists = fs::symlink_metadata(target).is_ok();
+        // Android and some file systems refuse hard links.
+        let result = if linked.is_err() && !exists {
+            rename_atomic_replace(&tmp_path, target)
+        } else {
+            linked
+        };
+        let _ = fs::remove_file(&tmp_path);
+        result?;
+    } else if let Err(err) = rename_atomic_replace(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(DocError::Io(err));
     }
