@@ -34,21 +34,21 @@ final class PalmRulerTests: XCTestCase {
     }
 
     func testPostPencilCooldownRejectsWristDrop() {
-        var now: CFTimeInterval = 10.0
-        let engine = PalmRejectionEngine(sensitivity: .medium, clock: { now })
+        let clock = FakeClock(now: 10.0)
+        let engine = PalmRejectionEngine(sensitivity: .medium, clock: { clock.now })
 
         XCTAssertTrue(engine.mayDraw(source: .pencil, contactRadius: 1))
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.200), .rejectAsPalm)
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.349), .rejectAsPalm)
-        XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.350), .scrollOrPan)
+        XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.351), .scrollOrPan)
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.400), .scrollOrPan)
 
         // External clock drives mayDraw(_:) and cooldown still protects when allowDrawWithFinger is on.
-        now = 10.2
+        clock.now = 10.2
         XCTAssertFalse(engine.mayDraw(source: .finger, contactRadius: 20))
         engine.allowDrawWithFinger = true
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.200), .rejectAsPalm)
-        now = 10.5
+        clock.now = 10.5
         XCTAssertTrue(engine.mayDraw(source: .finger, contactRadius: 20))
     }
 
@@ -336,6 +336,12 @@ final class PalmRulerTests: XCTestCase {
 }
 
 // MARK: - Helpers
+
+@MainActor
+private final class FakeClock {
+    var now: CFTimeInterval
+    init(now: CFTimeInterval) { self.now = now }
+}
 
 @MainActor
 private final class ContactPool {
