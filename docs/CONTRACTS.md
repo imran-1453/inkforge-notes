@@ -1187,3 +1187,28 @@ pub struct AppearanceEyeCareConfig {
 2. `contract/TXXX-kisa-ad` dalında yalnızca `docs/CONTRACTS.md` ve `crates/ink-contracts/` güncellenir; `size_of`/`align_of` testleri eklenir.
 3. PR açılır; hem **Dev A (İmran / `@imran-1453`)** hem **Dev B (Süleyman / `@Suleyman-k`)** `.agents/skills/pr-review/SKILL.md` ile inceleyip `APPROVE` verir.
 4. `main`'e merge sonrası yeni `docs/handoff/T-XXX.md` kaydı eklenir ve her iki taraf kendi çalışma dalını `main` üzerine rebase eder.
+
+---
+
+## 10. Platform-Bağımsız Render Backend Sözleşmesi (`crates/ink-contracts/src/render_backend.rs` — `T-018`)
+
+Bu sözleşme iPadOS Metal 3, gelecekteki Android GLES 3.2 (`GLFrontBufferedRenderer`) ve Windows `ink-sandbox` katmanlarının aynı GPU tampon yerleşimlerini (`InkRibbonVertex` `24 B`, `InkVertex` `56 B`, `StampInstance` `32 B`) paylaşmasını sağlar; mevcut `#[repr(C)]` tipleri ve `ABI_VERSION = 1` değerini değiştirmez.
+
+- **`DrawBlendMode` (`4 bytes`, `align(4)`, `#[repr(u32)]`):** Geometri çizimi için sabit işlevli harmanlama modları (Swift `InkBlend` değerleriyle birebir aynı): `SourceOver = 0`, `Maximum = 1`, `DestinationOut = 2`.
+- **`CompositeMode` (`4 bytes`, `align(4)`, `#[repr(u32)]`):** Doku birleştirme modları (Swift `InkCompositeMode` ve Metal `ShaderTypes.h` değerleriyle birebir aynı): `SourceOver = 0`, `Multiply = 1`, `Erase = 2`, `Screen = 3`.
+- **`ViewportCamera` (`24 bytes`, `align(4)`, `#[repr(C)]`):**
+  - `pan_x: f32`, `pan_y: f32` — görünen alanın sol üst köşesi, sayfa puntosu cinsinden, Y ekseni aşağı yönlüdür.
+  - `zoom_scale: f32` — sayfa puntosu başına çizim pikseli (ekran ölçeği dahil).
+  - `viewport_w_px: u32`, `viewport_h_px: u32` — çizim yüzeyi piksel boyutları.
+  - `display_rotation_deg: u16` — Android `SurfaceFlinger` ön-döndürme / iPad yönelimi (`0`, `90`, `180`, `270`).
+  - `reserved: u16` — 4 bayt hizalama ve deterministik C-ABI yerleşimi için açık dolgu alanı (daima `0` olmalı, örtük dolgu `0`).
+- **`CanvasRenderBackend` trait'i:** `BufferHandle: Copy`, `TextureHandle: Copy` ve çağıran tarafından belirlenen `Error` ilişkili tipleriyle sıcak yolda heap tahsisi gerektirmeden şu işlemleri tanımlar:
+  - `begin_frame(&mut self, camera: &ViewportCamera)`
+  - `upload_ribbon_vertices(&mut self, slot: usize, verts: &[InkRibbonVertex])`
+  - `upload_full_vertices(&mut self, slot: usize, verts: &[InkVertex])`
+  - `upload_stamp_instances(&mut self, slot: usize, stamps: &[StampInstance])`
+  - `draw_ribbon(&mut self, buf, offset: u32, count: u32, blend: DrawBlendMode)`
+  - `draw_full(&mut self, buf, offset: u32, count: u32, blend: DrawBlendMode)`
+  - `draw_stamps(&mut self, buf, offset: u32, count: u32, largest_radii: [f32; 2], tex: Option<Self::TextureHandle>, blend: DrawBlendMode)` (`largest_radii`, Metal `InkShader.stamp` ile aynı şekilde nokta/quad yolu seçimi içindir)
+  - `composite_dual_layer(&mut self, base, active: Option<Self::TextureHandle>, blend: CompositeMode, active_opacity: f32)` (`active_opacity` aktif vuruş katmanının ek opaklığıdır, normalde `1.0`; koyu mod T-016 kâğıt/mürekkep shader'ına aittir ve bu sözleşmede yer almaz)
+  - `present_low_latency(&mut self)` (iPadOS `UIUpdateLink` / Android `ASurfaceTransaction` ön-tampon).
