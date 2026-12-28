@@ -54,8 +54,29 @@ impl PaperTemplateSpec {
         serde_json::from_str(json).map_err(|_| TemplateError::InvalidSpec)
     }
 
+    /// Legacy packages use null, empty strings and empty objects for inheritance.
+    pub fn stored(value: Option<&Value>) -> Result<Option<&Value>, TemplateError> {
+        use serde::Deserialize;
+        let Some(value) = value else { return Ok(None) };
+        if value.is_null()
+            || value.as_object().is_some_and(serde_json::Map::is_empty)
+            || value.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Ok(None);
+        }
+        Self::deserialize(value)
+            .map_err(|_| TemplateError::InvalidSpec)?
+            .validate()?;
+        Ok(Some(value))
+    }
+
     /// Validate the dimensions before using this spec for creation or a page edit.
     pub fn validated_value(&self) -> Result<Value, TemplateError> {
+        self.validate()?;
+        serde_json::to_value(self).map_err(|_| TemplateError::InvalidSpec)
+    }
+
+    fn validate(&self) -> Result<(), TemplateError> {
         let [left, top, right, bottom] = self.margins_pt;
         let (w, h) = self.paper_size.dimensions_pt(self.orientation);
         if self.schema_version != 1
@@ -71,7 +92,7 @@ impl PaperTemplateSpec {
         {
             return Err(TemplateError::InvalidSpec);
         }
-        serde_json::to_value(self).map_err(|_| TemplateError::InvalidSpec)
+        Ok(())
     }
 }
 

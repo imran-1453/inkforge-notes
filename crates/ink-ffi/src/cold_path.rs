@@ -444,7 +444,7 @@ impl DocumentSession {
         title: String,
         folder_id: Option<String>,
     ) -> Result<DocumentMetaRecord, ColdCoreError> {
-        self.create_note(title, folder_id, None)
+        self.create_note(&title, folder_id, None)
     }
 
     pub fn create_document_with_template(
@@ -462,7 +462,7 @@ impl DocumentSession {
             .validated_value()
             .map_err(|_| invalid_arg("invalid template"))?;
         self.create_note(
-            title,
+            &title,
             folder_id,
             Some((spec.paper_size.dimensions_pt(spec.orientation), value)),
         )
@@ -476,7 +476,7 @@ fn parse_template(json: &str) -> Result<PaperTemplateSpec, ColdCoreError> {
 impl DocumentSession {
     fn create_note(
         &self,
-        title: String,
+        title: &str,
         folder_id: Option<String>,
         template: Option<((f32, f32), TemplateValue)>,
     ) -> Result<DocumentMetaRecord, ColdCoreError> {
@@ -496,7 +496,7 @@ impl DocumentSession {
         let page_id = generate_ulid();
         let now_ms = MetaDatabase::now_unix_ms();
         let (mut first_page, mut basenote) =
-            make_initial_page_and_base(&doc_id, &page_id, &title, folder_id.clone(), now_ms);
+            make_initial_page_and_base(&doc_id, &page_id, title, folder_id.clone(), now_ms);
         if let Some(((width, height), value)) = template {
             first_page.width_pt = width;
             first_page.height_pt = height;
@@ -505,7 +505,7 @@ impl DocumentSession {
         let persist_res: Result<_, ColdCoreError> = (|| {
             let manifest = LnotePackager::create_empty(&pkg_dir, &basenote, &first_page)?;
             let row = lock_or_err(&self.storage)?.create_document_with_page(
-                &NewDocument::new(&doc_id, folder_id, &title, &rel_path),
+                &NewDocument::new(&doc_id, folder_id, title, &rel_path),
                 &page_to_storage_row(&doc_id, &first_page, LEXO_INITIAL.to_owned(), now_ms),
             )?;
             Ok((manifest, row))
@@ -563,7 +563,7 @@ impl DocumentSession {
         if !needs_storage_reconcile {
             doc_row = self.document_row(&doc_id)?;
         }
-        let new_state = OpenDocumentState {
+        let mut new_state = OpenDocumentState {
             package_dir: pkg_dir,
             active_generation,
             basenote,
@@ -579,13 +579,10 @@ impl DocumentSession {
             drop(sessions);
             let mut state = lock_or_err(&existing)?;
             if state.pending_strokes.is_empty() && state.pending_templates.is_empty() {
-                if state.active_generation != active_generation {
-                    *state = new_state;
-                } else {
-                    let history = std::mem::take(&mut state.template_history);
-                    *state = new_state;
-                    state.template_history = history;
+                if state.active_generation == active_generation {
+                    new_state.template_history = std::mem::take(&mut state.template_history);
                 }
+                *state = new_state;
             } else if state.active_generation != active_generation {
                 return Err(ColdCoreError::SyncConflict {
                     doc_id,
@@ -841,18 +838,7 @@ impl DocumentSession {
             updated_base.updated_hlc.logical = updated_base.updated_hlc.logical.saturating_add(1);
         }
 
-        // Migrate SQLite-only overrides before any page row can be replaced.
-        for row in lock_or_err(&self.storage)?.list_pages(&doc_id)? {
-            if let Some(page) = state.pages.get(&row.id) {
-                if !state.pending_templates.contains_key(&row.id)
-                    && stored_template(page.template_override.as_ref())?.is_none()
-                {
-                    if let Some(value) = legacy_template(&row)? {
-                        state.pending_templates.insert(row.id, Some(value));
-                    }
-                }
-            }
-        }
+        state.stage_legacy_templates(lock_or_err(&self.storage)?.list_pages(&doc_id)?)?;
         let (dirty_pages, new_chunks) = build_dirty_pages_and_chunks(&state, now_ms)?;
         let dirty_by_id: HashMap<&str, &PageRecord> =
             dirty_pages.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -927,8 +913,11 @@ impl DocumentSession {
         }
         let doc_lock = self.get_open_doc_lock(doc_id)?;
         let mut state = lock_or_err(&doc_lock)?;
-        if !state.template_history.contains_key(actor_id) {
+        let Some(history) = state.template_history.get(actor_id) else {
             return Ok(UndoSummaryRecord::default());
+        };
+        if (redo && !history.engine.can_redo()) || (!redo && !history.engine.can_undo()) {
+            return Ok(history.summary(false));
         }
         // Project only metadata into the undo engine. Neither chunks nor pending strokes are read.
         let mut doc = InMemoryDocument {
@@ -1402,17 +1391,7 @@ fn load_and_validate_pages(
 }
 
 fn stored_template(value: Option<&TemplateValue>) -> Result<Option<&TemplateValue>, ColdCoreError> {
-    let Some(value) = value else { return Ok(None) };
-    if value.is_null()
-        || value.as_object().is_some_and(|m| m.is_empty())
-        || value.as_str().is_some_and(|s| s.trim().is_empty())
-    {
-        return Ok(None);
-    }
-    PaperTemplateSpec::from_json(&value.to_string())
-        .and_then(|spec| spec.validated_value())
-        .map_err(|_| corrupt_pkg("invalid stored template"))?;
-    Ok(Some(value))
+    PaperTemplateSpec::stored(value).map_err(|_| corrupt_pkg("invalid stored template"))
 }
 
 fn legacy_template(row: &PageRow) -> Result<Option<TemplateValue>, ColdCoreError> {
@@ -1430,6 +1409,26 @@ fn legacy_template(row: &PageRow) -> Result<Option<TemplateValue>, ColdCoreError
 }
 
 impl OpenDocumentState {
+    // Validate the whole batch before staging any SQLite-only overrides.
+    fn stage_legacy_templates(&mut self, rows: Vec<PageRow>) -> Result<(), ColdCoreError> {
+        let mut legacy = Vec::new();
+        for row in rows {
+            let Some(page) = self.pages.get(&row.id) else {
+                continue;
+            };
+            if self.pending_templates.contains_key(&row.id)
+                || stored_template(page.template_override.as_ref())?.is_some()
+            {
+                continue;
+            }
+            if let Some(value) = legacy_template(&row)? {
+                legacy.push((row.id, Some(value)));
+            }
+        }
+        self.pending_templates.extend(legacy);
+        Ok(())
+    }
+
     fn default_template(&self) -> &TemplateValue {
         self.pending_default
             .as_ref()
