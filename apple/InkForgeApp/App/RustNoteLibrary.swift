@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import InkColdBridge
 import InkCoreFFI
+import os
 
 /// The note library on disk: folders and notes in `meta.sqlite`, one `.lnote` package per note.
 ///
@@ -20,6 +21,12 @@ actor RustNoteLibrary: NoteLibrary {
         let path = folder.path(percentEncoded: false)
         workspace = try mappingErrors { try WorkspaceStore.open(workspaceDir: path) }
         documents = try mappingErrors { try DocumentSession.open(workspaceDir: path) }
+        do {
+            try workspace.purgeExpiredTrash()
+        } catch {
+            Logger(subsystem: "com.inkforge.notes", category: "Trash")
+                .error("Could not clean up expired notes: \(String(describing: error), privacy: .private)")
+        }
     }
 
     // MARK: - Workspace
@@ -61,6 +68,10 @@ actor RustNoteLibrary: NoteLibrary {
 
     func trashNote(id: String) throws {
         try mappingErrors { try workspace.softDeleteDocument(docId: id) }
+    }
+
+    func deletePermanently(ids: [String]) throws {
+        try mappingErrors { try workspace.deleteTrashedDocuments(docIds: ids) }
     }
 
     func restoreNote(id: String) throws {

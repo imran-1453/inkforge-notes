@@ -31,6 +31,8 @@ public protocol NoteLibrary: Sendable {
     func setFavorite(id: String, _ isFavorite: Bool) async throws
     func trashNote(id: String) async throws
     func restoreNote(id: String) async throws
+    /// Deletes the entire batch or leaves it unchanged if any note is no longer in the Trash.
+    func deletePermanently(ids: [String]) async throws
 
     func createFolder(name: String, parentID: String?, colorHex: String) async throws -> WorkspaceFolder
     /// - Returns: the new order key.

@@ -9,7 +9,7 @@ import Foundation
 actor InMemoryNoteLibrary: NoteLibrary {
     enum Call: Hashable, Sendable {
         case contents, openNote
-        case createNote, renameNote, moveNotes, reorderNote, setFavorite, trashNote, restoreNote
+        case createNote, renameNote, moveNotes, reorderNote, setFavorite, trashNote, restoreNote, deletePermanently
         case createFolder, reorderFolder, trashFolder, restoreFolder
         case strokes, save
     }
@@ -124,6 +124,17 @@ actor InMemoryNoteLibrary: NoteLibrary {
         try await begin(.trashNote)
         let now = Self.nowMs()
         try updateNote(id) { $0.trashedAtMs = now }
+    }
+
+    func deletePermanently(ids: [String]) async throws {
+        try await begin(.deletePermanently)
+        let selected = Set(ids)
+        let eligible = notes.filter { selected.contains($0.id) && $0.trashedAtMs != nil && !$0.isLocked }
+        guard eligible.count == ids.count else {
+            throw NoteLibraryError.storage("Only notes in the Trash can be deleted.")
+        }
+        notes.removeAll { selected.contains($0.id) }
+        for id in ids { pageStrokes[id] = nil }
     }
 
     func restoreNote(id: String) async throws {

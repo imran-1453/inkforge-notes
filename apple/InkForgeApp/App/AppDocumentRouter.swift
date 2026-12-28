@@ -27,6 +27,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
         workspace = WorkspaceViewModel(library: services.library, appearance: services.appearance)
         workspace.vault = services.vault
         workspace.documentRouter = self
+        workspace.isNoteOpen = { [weak environment] id in environment?.isNoteOpen(id) == true }
     }
 
     func openDocument(note: WorkspaceNote) {

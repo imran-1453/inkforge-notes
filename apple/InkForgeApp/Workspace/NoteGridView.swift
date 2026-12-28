@@ -87,6 +87,10 @@ public struct NoteGridView: View {
                                     viewModel.toggleFavorite(noteID: note.id)
                                 } onEnterSelection: {
                                     viewModel.enterSelectionMode(selecting: note.id)
+                                } onRecover: {
+                                    viewModel.recoverNotes([note.id])
+                                } onDeletePermanently: {
+                                    viewModel.requestDeletion(of: [note.id])
                                 }
                                 .draggable(note.id)
                                 .dropDestination(for: String.self) { items, _ in
@@ -287,6 +291,8 @@ private struct NoteGridCard: View {
     let onTap: () -> Void
     let onToggleFavorite: () -> Void
     let onEnterSelection: () -> Void
+    let onRecover: () -> Void
+    let onDeletePermanently: () -> Void
 
     @State private var thumbnailImage: UIImage?
 
@@ -363,8 +369,17 @@ private struct NoteGridCard: View {
                 )
         )
         .contextMenu {
-            Button(action: onToggleFavorite) {
-                Label(note.isFavorite ? "Unfavorite" : "Favorite", systemImage: note.isFavorite ? "star.slash" : "star")
+            if note.trashedAtMs != nil {
+                Button(action: onRecover) {
+                    Label("Recover", systemImage: "arrow.uturn.backward")
+                }
+                Button(role: .destructive, action: onDeletePermanently) {
+                    Label("Delete Permanently", systemImage: "trash")
+                }
+            } else {
+                Button(action: onToggleFavorite) {
+                    Label(note.isFavorite ? "Unfavorite" : "Favorite", systemImage: note.isFavorite ? "star.slash" : "star")
+                }
             }
             Button(action: onEnterSelection) {
                 Label("Select", systemImage: "checkmark.circle")

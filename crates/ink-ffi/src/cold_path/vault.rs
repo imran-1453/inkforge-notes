@@ -13,7 +13,7 @@ use ink_storage::vault::{
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Weak,
+    RwLock, Weak,
 };
 use std::time::Instant;
 
@@ -106,6 +106,7 @@ impl VaultCredential {
 
 pub(super) struct WorkspaceVault {
     pub(super) state: Mutex<State>,
+    plain_documents: RwLock<()>,
     locking: AtomicUsize,
     root: PathBuf,
 }
@@ -144,6 +145,7 @@ impl WorkspaceVault {
             .map_err(|_| io_error())?;
         let vault = Arc::new(Self {
             root: root.clone(),
+            plain_documents: RwLock::new(()),
             locking: AtomicUsize::new(0),
             state: Mutex::new(State {
                 members,
@@ -212,6 +214,29 @@ impl WorkspaceVault {
         result.map_err(redacted)
     }
 
+    // Plain notes normally run in parallel. Wait for in-flight operations, then close
+    // deleted notes in every window before accepting more writes, including pending ink.
+    pub(super) fn delete_from_trash(
+        &self,
+        remove: impl FnOnce() -> Result<ink_storage::TrashPurgeReport>,
+    ) -> Result<()> {
+        let state = lock_or_err(&self.state)?;
+        let _exclusive = self
+            .plain_documents
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let report = remove()?;
+        for map in state.windows.iter().filter_map(Weak::upgrade) {
+            let mut sessions = map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in &report.deleted_ids {
+                sessions.remove(id);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn document<T>(
         &self,
         id: &str,
@@ -219,6 +244,10 @@ impl WorkspaceVault {
     ) -> Result<T> {
         // Trouble with the vault must not reach a plain note.
         if !lock_or_err(&self.state)?.members.contains(id) {
+            let _access = self
+                .plain_documents
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             return f(None);
         }
         let mut state = self.enter()?;

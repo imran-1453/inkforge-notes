@@ -271,6 +271,81 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(viewModel.notes.map(\.title), ["Once"])
     }
 
+    func testPermanentDeleteWaitsForConfirmationAndUsesTheConfirmedIDs() async {
+        let library = InMemoryNoteLibrary(contents: WorkspaceContents(notes: [
+            note("one", trashedAtMs: 1), note("two", trashedAtMs: 2), note("active")
+        ]))
+        let model = await loadedViewModel(library)
+        model.selectedSection = .trash
+        model.enterSelectionMode(selecting: "one")
+        model.performBatchAction(.delete)
+        XCTAssertEqual(model.pendingDeletion, ["one"])
+        model.pendingDeletion = nil // Cancel
+        await model.waitForLibrary()
+        XCTAssertEqual(model.notes.count, 3)
+        let calls = await library.calls
+        XCTAssertFalse(calls.contains(.deletePermanently))
+
+        model.performBatchAction(.delete)
+        model.toggleNoteSelection("two")
+        model.confirmDeletion(model.pendingDeletion ?? [])
+        await model.waitForLibrary()
+        XCTAssertEqual(model.notes.map(\.id), ["two", "active"])
+        let reopened = await loadedViewModel(library)
+        XCTAssertEqual(reopened.notes, model.notes)
+    }
+
+    func testEmptyTrashIncludesSearchResultsAndHiddenTrashAndRollsBackOnFailure() async {
+        let library = InMemoryNoteLibrary(contents: WorkspaceContents(notes: [
+            note("one", trashedAtMs: 1), note("two", trashedAtMs: 2), note("active")
+        ]))
+        let model = await loadedViewModel(library)
+        model.selectedSection = .trash
+        model.searchText = "nothing matches"
+        model.requestEmptyTrash()
+        XCTAssertEqual(model.pendingDeletion, ["one", "two"])
+        await library.fail(.deletePermanently)
+        model.confirmDeletion(model.pendingDeletion ?? [])
+        await model.waitForLibrary()
+        XCTAssertEqual(model.notes.count, 3)
+        XCTAssertTrue(model.alertMessage?.contains("The disk is full.") == true)
+
+        await library.stopFailing()
+        model.requestEmptyTrash()
+        model.confirmDeletion(model.pendingDeletion ?? [])
+        await model.waitForLibrary()
+        XCTAssertEqual(model.notes.map(\.id), ["active"])
+        XCTAssertFalse(model.hasTrashedNotes)
+    }
+
+    func testEmptyTrashRefusesTheBatchIfAnotherWindowIsEditingANote() async {
+        let library = InMemoryNoteLibrary(contents: WorkspaceContents(notes: [
+            note("one", trashedAtMs: 1), note("two", trashedAtMs: 2)
+        ]))
+        let model = await loadedViewModel(library)
+        model.selectedSection = .trash
+        model.requestEmptyTrash()
+        model.isNoteOpen = { $0 == "two" }
+        model.confirmDeletion(model.pendingDeletion ?? [])
+        await model.waitForLibrary()
+        XCTAssertEqual(model.notes.count, 2)
+        XCTAssertNotNil(model.alertMessage)
+        let calls = await library.calls
+        XCTAssertFalse(calls.contains(.deletePermanently))
+    }
+
+    func testContextMenuRecoverActsOnOneNoteOnly() async {
+        let library = InMemoryNoteLibrary(contents: WorkspaceContents(notes: [
+            note("one", trashedAtMs: 1), note("two", trashedAtMs: 2)
+        ]))
+        let model = await loadedViewModel(library)
+        model.selectedSection = .trash
+        model.enterSelectionMode(selecting: "two")
+        model.recoverNotes(["one"])
+        await model.waitForLibrary()
+        XCTAssertEqual(model.visibleNotes.map(\.id), ["two"])
+    }
+
     // MARK: - Actions Without an Implementation
 
     func testActionsNothingImplementsAreNotOffered() async {
@@ -280,7 +355,6 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(viewModel.availableBatchActions, [.selectAll, .move, .recover, .delete, .close])
         XCTAssertFalse(viewModel.canRecordVoice)
         XCTAssertFalse(viewModel.canUseVault)
-        XCTAssertFalse(viewModel.canDeletePermanently)
         XCTAssertFalse(viewModel.canAdjustPaperTone)
         XCTAssertFalse(viewModel.canChangeAppIcon)
         XCTAssertEqual(
@@ -289,9 +363,7 @@ final class WorkspacePersistenceTests: XCTestCase {
 
         viewModel.selectedSection = .trash
         viewModel.enterSelectionMode(selecting: "n-1")
-        viewModel.performBatchAction(.delete)
-
-        XCTAssertEqual(viewModel.notes.map(\.id), ["n-1"])
+        XCTAssertTrue(viewModel.canDeletePermanently)
     }
 
     func testWithoutALibraryTheWorkspaceWorksAsBefore() async {
