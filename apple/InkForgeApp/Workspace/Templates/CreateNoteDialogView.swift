@@ -81,12 +81,11 @@ public struct CreateNoteDialogView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Note title", text: $title, prompt: Text("Untitled Note")).inkMinimumTapTarget(alignment: .leading)
+            TextField("Note title", text: $title, prompt: Text("Untitled Note"))
+                .textFieldStyle(.roundedBorder).inkMinimumTapTarget(alignment: .leading)
             if !folders.isEmpty {
-                Picker("Folder", selection: $folderID) {
-                    Text("All Notes").tag(String?.none)
-                    ForEach(folders) { Text($0.name).tag(Optional($0.id)) }
-                }.inkMinimumTapTarget(alignment: .leading)
+                ChoiceRow("Folder", selection: $folderID, options: [(value: String?.none, name: "All Notes")]
+                    + folders.map { (value: Optional($0.id), name: $0.name) })
             }
             if allowsVault { Toggle("Save in Vault", isOn: $inVault).inkMinimumTapTarget() }
             PaperSettings(template: $template, source: source)
@@ -121,23 +120,17 @@ struct PaperSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Template", selection: Binding(get: { template.id }, set: { select($0) })) {
-                if !presets.contains(where: { $0.id == template.id }) { Text(template.style.name).tag(template.id) }
-                ForEach(presets, id: \.id) { Text($0.style.name).tag($0.id) }
-            }.inkMinimumTapTarget(alignment: .leading)
+            ChoiceRow("Template", selection: Binding(get: { template.id }, set: { select($0) }), options: papers)
             if failed { Text("Templates could not be loaded.").foregroundStyle(InkTheme.statusDestructive) }
-            Picker("Page size", selection: Binding(get: { template.paperSize.kind }, set: {
+            ChoiceRow("Page size", selection: Binding(get: { template.paperSize.kind }, set: {
                 template.paperSize = .init($0)
-            })) {
-                ForEach(PaperTemplate.Size.Kind.allCases, id: \.self) { Text($0.name).tag($0) }
-            }.inkMinimumTapTarget(alignment: .leading)
+            }), options: PaperTemplate.Size.Kind.allCases.map { (value: $0, name: $0.name) })
             if template.paperSize.kind == .custom {
                 dimension("Width (pt)", width: true)
                 dimension("Height (pt)", width: false)
             }
-            Picker("Orientation", selection: $template.orientation) {
-                ForEach(PaperTemplate.Orientation.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-            }.inkMinimumTapTarget(alignment: .leading)
+            ChoiceRow("Orientation", selection: $template.orientation,
+                      options: PaperTemplate.Orientation.allCases.map { (value: $0, name: $0.rawValue.capitalized) })
             ColorPicker("Paper color", selection: color($template.backgroundRgba), supportsOpacity: false)
                 .inkMinimumTapTarget()
             Button("Use Warm Cream") { template.backgroundRgba = 0xFFFEEAFF }.inkMinimumTapTarget()
@@ -155,6 +148,12 @@ struct PaperSettings: View {
             do { presets = try await source.presets() }
             catch { if !Task.isCancelled { failed = true } }
         }
+    }
+
+    /// A paper that is not in the catalog, such as an older one, stays selectable.
+    private var papers: [(value: String, name: String)] {
+        let known = presets.contains { $0.id == template.id } ? presets : [template] + presets
+        return known.map { (value: $0.id, name: $0.style.name) }
     }
 
     private func select(_ id: String) {

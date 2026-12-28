@@ -55,10 +55,9 @@ public struct VaultSetupSheet: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: 16) {
             if mode == .changePassphrase {
-                Picker("Verify with", selection: Binding(get: { controller.method }, set: { controller.select($0) })) {
-                    Text("Current Passphrase").tag(VaultUnlockMethod.passphrase)
-                    Text("Recovery Key").tag(VaultUnlockMethod.recovery)
-                }.inkMinimumTapTarget(alignment: .leading)
+                ChoiceRow("Verify with", selection: Binding(get: { controller.method }, set: { controller.select($0) }),
+                          options: [(value: VaultUnlockMethod.passphrase, name: "Current Passphrase"),
+                                    (value: .recovery, name: "Recovery Key")])
                 if controller.method == .recovery {
                     vaultSecretField("Recovery key", text: $controller.recoveryInput)
                 } else {
@@ -121,7 +120,9 @@ func vaultSecretField(_ label: String, text: Binding<String>) -> some View {
 @MainActor
 func vaultButton(_ title: String, action: @escaping @MainActor () -> Void) -> some View {
     Button(action: action) {
-        Text(title).frame(minHeight: InkTheme.HIG.minimumTapTarget).frame(maxWidth: .infinity)
+        // The screens set a text colour, which would win over the white of the button.
+        Text(title).foregroundStyle(.white)
+            .frame(minHeight: InkTheme.HIG.minimumTapTarget).frame(maxWidth: .infinity)
     }
     .buttonStyle(.borderedProminent).tint(InkTheme.accentPrimary())
 }

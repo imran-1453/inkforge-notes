@@ -20,9 +20,8 @@ public struct VaultUnlockSheet: View {
                         vaultButton("Lock Vault") { Task { await controller.lock() } }
                     case .locked:
                         Text("Choose how to unlock your private notes.")
-                        Picker("Unlock with", selection: Binding(get: { controller.method }, set: { controller.select($0) })) {
-                            ForEach(VaultUnlockMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.inkMinimumTapTarget(alignment: .leading)
+                        ChoiceRow("Unlock with", selection: Binding(get: { controller.method }, set: { controller.select($0) }),
+                                  options: VaultUnlockMethod.allCases.map { (value: $0, name: $0.rawValue) })
                         switch controller.method {
                         case .passphrase: vaultSecretField("Passphrase", text: $controller.passphrase)
                         case .recovery: vaultSecretField("Recovery key", text: $controller.recoveryInput)

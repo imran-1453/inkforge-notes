@@ -116,7 +116,7 @@ enum SheetScreenshot {
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: .milliseconds(900))
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
         }

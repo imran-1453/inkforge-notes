@@ -37,7 +37,7 @@ public struct TemplateSwitcherSheet: View {
                     action("Current Page", scope: .currentPage)
                     action("All Pages", scope: .allPages)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(InkTheme.surfaceGrouped)
             }
             .disabled(busy)
