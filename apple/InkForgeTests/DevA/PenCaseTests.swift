@@ -50,7 +50,7 @@ final class PenCaseTests: XCTestCase {
         XCTAssertEqual(model.activeSlot.slot_id, "slot-fountain-black")
         XCTAssertEqual(model.eraserPreferences.radius_pt, 18.0, accuracy: 1e-4)
         XCTAssertEqual(model.eraserPreferences.mode, "stroke")
-        XCTAssertEqual(model.displayTitle(for: model.activeSlot), "0.4mm Siyah Dolma Kalem")
+        XCTAssertEqual(model.displayTitle(for: model.activeSlot), "Black Fountain Pen")
 
         let brokenSlots = (0..<20).map { i in
             PenSlotPayload(

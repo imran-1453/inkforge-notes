@@ -216,7 +216,7 @@ impl Default for CustomPenCaseConfig {
         let mut fountain = default_pen_slot(
             "slot-fountain-black",
             "fountain",
-            "0.4mm Siyah Dolma Kalem",
+            "Black Fountain Pen",
             1.4,
             [0.8, 1.4, 2.4],
             1.0,
@@ -231,7 +231,7 @@ impl Default for CustomPenCaseConfig {
         let ballpoint = default_pen_slot(
             "slot-ballpoint-blue",
             "ballpoint",
-            "0.6mm Mavi Tükenmez",
+            "Blue Ballpoint Pen",
             1.8,
             [1.0, 1.8, 3.0],
             1.0,
@@ -241,7 +241,7 @@ impl Default for CustomPenCaseConfig {
         let mut highlighter = default_pen_slot(
             "slot-highlighter-yellow",
             "highlighter",
-            "Pastel Sarı Fosforlu",
+            "Yellow Highlighter",
             14.0,
             [8.0, 14.0, 22.0],
             0.5,
@@ -254,7 +254,7 @@ impl Default for CustomPenCaseConfig {
         let mut eraser = default_pen_slot(
             "slot-eraser",
             "eraser",
-            "Silgi",
+            "Eraser",
             18.0,
             [8.0, 18.0, 36.0],
             1.0,
@@ -269,7 +269,7 @@ impl Default for CustomPenCaseConfig {
         let mut lasso = default_pen_slot(
             "slot-lasso",
             "lasso",
-            "Kement",
+            "Lasso",
             2.0,
             [1.0, 2.0, 3.0],
             1.0,
@@ -374,7 +374,7 @@ impl Default for ToolPaletteLibrary {
     fn default() -> Self {
         let classic_ink = NamedColorPalette {
             palette_id: "builtin-classic-ink".to_owned(),
-            name: "Klasik Mürekkep".to_owned(),
+            name: "Classic Ink".to_owned(),
             is_builtin: true,
             swatches_rgba_packed: vec![
                 pack_premul_rgba8(18, 22, 31, 255),
@@ -387,7 +387,7 @@ impl Default for ToolPaletteLibrary {
         };
         let pastel_highlighter = NamedColorPalette {
             palette_id: "builtin-pastel-highlighter".to_owned(),
-            name: "Pastel Fosforlu".to_owned(),
+            name: "Pastel Highlighter".to_owned(),
             is_builtin: true,
             swatches_rgba_packed: vec![
                 pack_premul_rgba8(254, 240, 138, 128),
@@ -400,7 +400,7 @@ impl Default for ToolPaletteLibrary {
         };
         let study_tape = NamedColorPalette {
             palette_id: "builtin-study-tape".to_owned(),
-            name: "Çalışma Bandı".to_owned(),
+            name: "Study Tape".to_owned(),
             is_builtin: true,
             swatches_rgba_packed: vec![
                 pack_premul_rgba8(59, 130, 246, 255),
@@ -411,7 +411,7 @@ impl Default for ToolPaletteLibrary {
         };
         let laser_pointer = NamedColorPalette {
             palette_id: "builtin-laser-glow".to_owned(),
-            name: "Lazer İşaretçi".to_owned(),
+            name: "Laser Pointer".to_owned(),
             is_builtin: true,
             swatches_rgba_packed: vec![
                 pack_premul_rgba8(239, 68, 68, 255),
