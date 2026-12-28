@@ -263,7 +263,7 @@ impl WorkspaceStore {
         let mut out = Vec::with_capacity(rows.len());
         for mut row in rows {
             if seen.insert(row.id.clone()) {
-                self.vault.title(&mut vault, &mut row)?;
+                self.vault.title(&mut vault, &mut row);
                 let strokes = sum_storage_stroke_count(&guard, &row.id)?;
                 let pages = u32::try_from(row.page_count).unwrap_or(0);
                 out.push(make_doc_meta(row, pages, strokes));
@@ -1844,8 +1844,12 @@ fn load_prior_stroke_meta(
         let Some(ref hash) = layer.stroke_chunk else {
             continue;
         };
+        // Damaged old ink must not keep new ink off the disk.
         let raw = if let Some(p) = package {
-            p.read_chunk(hash)?
+            let Ok(raw) = p.read_chunk(hash) else {
+                continue;
+            };
+            raw
         } else {
             match chunk_store::read_chunk(pkg_dir, hash) {
                 Ok(raw) => raw,

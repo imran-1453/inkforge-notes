@@ -36,7 +36,8 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), DocError> {
     publish(target, bytes, true)
 }
 
-/// Publish a fully synced file without replacing even a concurrent creator.
+/// Publish a fully synced file without replacing an existing one. Where the system offers hard
+/// links, this holds even against another process that creates the file at the same time.
 pub fn create_atomic(target: &Path, bytes: &[u8]) -> Result<(), DocError> {
     publish(target, bytes, false)
 }
@@ -80,7 +81,14 @@ fn publish(target: &Path, bytes: &[u8], replace: bool) -> Result<(), DocError> {
     }
 
     if !replace {
-        let result = fs::hard_link(&tmp_path, target);
+        let linked = fs::hard_link(&tmp_path, target);
+        let exists = fs::symlink_metadata(target).is_ok();
+        // Android and some file systems refuse hard links.
+        let result = if linked.is_err() && !exists {
+            rename_atomic_replace(&tmp_path, target)
+        } else {
+            linked
+        };
         let _ = fs::remove_file(&tmp_path);
         result?;
     } else if let Err(err) = rename_atomic_replace(&tmp_path, target) {

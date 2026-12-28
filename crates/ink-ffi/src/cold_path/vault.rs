@@ -217,11 +217,11 @@ impl WorkspaceVault {
         id: &str,
         f: impl FnOnce(Option<&mut VaultSession>) -> Result<T>,
     ) -> Result<T> {
-        let mut state = self.enter()?;
-        if !state.members.contains(id) {
-            drop(state);
+        // Trouble with the vault must not reach a plain note.
+        if !lock_or_err(&self.state)?.members.contains(id) {
             return f(None);
         }
+        let mut state = self.enter()?;
         if state.deadline.is_none() || self.locking.load(Ordering::Acquire) > 0 {
             return Err(ColdCoreError::CryptoAuthFailed);
         }
@@ -361,7 +361,8 @@ impl DocumentSession {
             .to_bytes();
         if let Some(key) = device {
             let envelope = keys.device_envelope(&key)?;
-            atomic_io::create_atomic(&vault.root.join(DEVICE), &envelope.to_bytes())
+            // Without a vault header, an old envelope is left from a creation that was cut short.
+            atomic_io::write_atomic(&vault.root.join(DEVICE), &envelope.to_bytes())
                 .map_err(|_| io_error())?;
         }
         vault.start(&mut state, &keys)?;
@@ -452,28 +453,28 @@ pub(super) fn base(package: &mut Option<SealedPackage<'_>>, root: &Path) -> Resu
 }
 
 impl WorkspaceVault {
-    pub(super) fn title(&self, state: &mut State, row: &mut DocumentRow) -> Result<()> {
+    /// Shows the real title of a vault note while the vault is open. A note that cannot be read
+    /// keeps the placeholder, so that one damaged note never hides all the others.
+    pub(super) fn title(&self, state: &mut State, row: &mut DocumentRow) {
         if !row.is_locked {
-            return Ok(());
+            return;
         }
         row.title = PLACEHOLDER.into();
-        if state.deadline.is_some() {
-            let cached = state.titles.entry(row.id.clone());
-            row.title = match cached {
-                std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let title = state
-                        .keys
-                        .finish_io(|keys| -> Result<_> {
-                            let dir = resolve_package_dir(&self.root, &row.package_rel_path)?;
-                            Ok(keys.open_package(&dir, &row.id)?.base()?.title)
-                        })
-                        .map_err(redacted)?;
-                    e.insert(title).clone()
-                }
-            };
+        if state.deadline.is_none() {
+            return;
         }
-        Ok(())
+        if let Some(title) = state.titles.get(&row.id) {
+            row.title.clone_from(title);
+            return;
+        }
+        let read = state.keys.finish_io(|keys| -> Result<_> {
+            let dir = resolve_package_dir(&self.root, &row.package_rel_path)?;
+            Ok(keys.open_package(&dir, &row.id)?.base()?.title)
+        });
+        if let Ok(title) = read {
+            row.title.clone_from(&title);
+            state.titles.insert(row.id.clone(), title);
+        }
     }
 }
 

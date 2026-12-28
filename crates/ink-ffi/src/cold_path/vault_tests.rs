@@ -246,3 +246,69 @@ fn vault_bridge_lifecycle() {
         lo
     );
 }
+
+#[test]
+fn vault_damage_stays_with_the_damaged_note() {
+    let dir = TestDir::new("vault_damage");
+    // Left over from a creation that stopped before the header was written.
+    fs::write(dir.0.join(".device-envelope"), b"old").unwrap();
+    let s = DocumentSession::open(dir.path_str()).unwrap();
+    let store = WorkspaceStore::open(dir.path_str()).unwrap();
+    s.create_vault(PASS.as_bytes().to_vec(), Some(vec![42; 32]))
+        .unwrap();
+    s.lock_vault().unwrap();
+    s.unlock_vault(biometric()).unwrap();
+
+    let make = |title: &str| {
+        s.create_document_with_template(title.into(), None, template_json("grid"), true)
+            .unwrap()
+            .doc_id
+    };
+    let (good, bad) = (make("Good"), make("Bad"));
+    let page = s.list_pages(good.clone()).unwrap()[0].page_id.clone();
+    let draw = |lo: u64| {
+        let stroke = mk_stroke((lo, 1), 1, fountain_blob(), 5000, 0, sample_pts(0.));
+        s.write_page_strokes(good.clone(), page.clone(), vec![stroke])
+    };
+    draw(1).unwrap();
+    s.save_document_atomic(good.clone()).unwrap();
+
+    // New ink is saved although the old ink of the page is damaged.
+    for entry in fs::read_dir(dir.0.join(format!("{good}.lnote/chunks"))).unwrap() {
+        fs::write(entry.unwrap().path(), b"INKE damaged").unwrap();
+    }
+    draw(2).unwrap();
+    s.save_document_atomic(good.clone()).unwrap();
+    let read = s.read_page_strokes(good.clone(), page.clone()).unwrap();
+    assert_eq!(read[0].stroke_id_lo, 2);
+
+    // One unreadable note does not hide the others.
+    for entry in fs::read_dir(dir.0.join(format!("{bad}.lnote"))).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_string_lossy().starts_with("basenote") {
+            fs::write(path, b"INKE damaged").unwrap();
+        }
+    }
+    s.lock_vault().unwrap();
+    s.unlock_vault(biometric()).unwrap();
+    let mut titles: Vec<_> = store
+        .list_documents(false)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Good", PLACEHOLDER]);
+
+    // A lock that cannot save its recovery copy is no trouble of a plain note.
+    let plain = s.create_document("Plain".into(), None).unwrap().doc_id;
+    s.open_document(good.clone()).unwrap();
+    draw(3).unwrap();
+    let recovery = dir.0.join(".recovery");
+    let _ = fs::remove_dir_all(&recovery);
+    fs::write(&recovery, b"blocked").unwrap();
+    s.vault.state.lock().unwrap().deadline = Some(std::time::Instant::now());
+    s.save_document_atomic(plain).unwrap();
+    assert!(s.vault_status().is_err());
+    assert_eq!(s.vault_status().unwrap(), VaultStatus::Locked);
+}
