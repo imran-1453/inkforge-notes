@@ -531,7 +531,7 @@ fn write_generation_and_swap_manifest(
     }
 
     for (page, _) in serialized_dirty_pages {
-        if read_page_raw(package_dir, &page.id, Some(options.new_gen))? != *page {
+        if read_page_raw(package_dir, &page.id, Some(options.new_gen))? != as_read_back(page)? {
             return Err(DocError::MalformedPage(
                 page.id.clone(),
                 "staged page differs".into(),
@@ -900,6 +900,14 @@ pub(crate) fn read_page_raw(
     Ok(page)
 }
 
+/// `page` as it comes back from its file. JSON may change the last digit of a decimal, as in the
+/// line spacing of a paper template, so comparing with `page` itself would refuse a good save.
+fn as_read_back(page: &PageRecord) -> Result<PageRecord, DocError> {
+    serde_json::to_vec(page)
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|err| DocError::MalformedPage(page.id.clone(), err.to_string()))
+}
+
 fn validate_page_id_safe(page_id: &str) -> Result<(), DocError> {
     if !is_safe_id(page_id) {
         return Err(DocError::MalformedPage(
@@ -1208,8 +1216,10 @@ fn verify_pages(
             None => None,
         };
         let page = read_counted_page(package_dir, base, id).map_err(|e| e.to_string())?;
-        if expected.is_some_and(|expected| *expected != page) {
-            return Err(format!("dirty page {id} differs on disk"));
+        if let Some(expected) = expected {
+            if as_read_back(expected).map_err(|e| e.to_string())? != page {
+                return Err(format!("dirty page {id} differs on disk"));
+            }
         }
         total += u64::from(page.stroke_count_before_saving);
         for hash in page
