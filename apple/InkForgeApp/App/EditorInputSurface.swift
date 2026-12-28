@@ -1,4 +1,4 @@
-﻿import Combine
+import Combine
 import InkCoreFFI
 import SwiftUI
 import UIKit

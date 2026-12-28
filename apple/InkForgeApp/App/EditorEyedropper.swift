@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
 
 /// A single bounded snapshot of the editor, paired with the pen the picker opened for.
