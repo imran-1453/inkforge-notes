@@ -173,14 +173,16 @@ public protocol BitmapBudget: Sendable {
     var maxSingleBitmapBytes: Int { get }
 }
 
-/// A quarter of the memory the process may still allocate.
+/// A quarter of the memory the process may still allocate, backed by `MemoryBudgetGuard`.
 public struct SystemBitmapBudget: BitmapBudget {
-    public init() {}
+    private let provider: any MemoryBudgetProvider
+
+    public init(provider: any MemoryBudgetProvider = MemoryBudgetGuard.shared) {
+        self.provider = provider
+    }
 
     public var maxSingleBitmapBytes: Int {
-        let available = os_proc_available_memory()
-        // The simulator reports 0.
-        return available > 0 ? available / 4 : 256 << 20
+        provider.maxSingleBitmapBytes
     }
 }
 

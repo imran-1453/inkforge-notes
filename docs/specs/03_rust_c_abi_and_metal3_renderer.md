@@ -1283,29 +1283,39 @@ public enum MainThreadTripwire {
 #### C. Platform-Bağımsız Render Backend Trait'i (`crates/ink-contracts/src/render_backend.rs`)
 
 ```rust
-use crate::hot_path::{InkRibbonVertex, InkVertex, StampInstance};
+use crate::{InkRibbonVertex, InkVertex, StampInstance};
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlendMode {
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DrawBlendMode {
     SourceOver = 0,
-    Multiply = 1,
+    Maximum = 1,
     DestinationOut = 2,
 }
 
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompositeMode {
+    SourceOver = 0,
+    Multiply = 1,
+    Erase = 2,
+    Screen = 3,
+}
+
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ViewportCamera {
-    pub pan_x: f32,
-    pub pan_y: f32,
-    pub zoom_scale: f32,
+    pub pan_x: f32,               // Visible area top-left X in page points (Y down)
+    pub pan_y: f32,               // Visible area top-left Y in page points (Y down)
+    pub zoom_scale: f32,          // Drawable pixels per page point (display scale included)
     pub viewport_w_px: u32,
     pub viewport_h_px: u32,
     pub display_rotation_deg: u16, // Android SurfaceFlinger pre-rotation / iPad orientation
+    pub reserved: u16,             // Explicit C-ABI trailing padding (must be 0)
 }
 
 /// Rust çekirdeğinin hem iPadOS Metal 3 hem gelecek Android GLES 3.2 (GLFrontBufferedRenderer)
-/// hem de Windows ink-sandbox (egui/wgpu) ile aynı tampon sözleşmesini paylaşmasını sağlar.
+/// hem de Windows ink-sandbox ile aynı tampon sözleşmesini paylaşmasını sağlar.
 pub trait CanvasRenderBackend {
     type BufferHandle: Copy;
     type TextureHandle: Copy;
@@ -1315,9 +1325,10 @@ pub trait CanvasRenderBackend {
     fn upload_ribbon_vertices(&mut self, slot: usize, verts: &[InkRibbonVertex]) -> Result<Self::BufferHandle, Self::Error>;
     fn upload_full_vertices(&mut self, slot: usize, verts: &[InkVertex]) -> Result<Self::BufferHandle, Self::Error>;
     fn upload_stamp_instances(&mut self, slot: usize, stamps: &[StampInstance]) -> Result<Self::BufferHandle, Self::Error>;
-    fn draw_ribbon(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: BlendMode) -> Result<(), Self::Error>;
-    fn draw_stamps(&mut self, buf: Self::BufferHandle, count: u32, tex: Option<Self::TextureHandle>, blend: BlendMode) -> Result<(), Self::Error>;
-    fn composite_dual_layer(&mut self, base: Self::TextureHandle, active: Option<Self::TextureHandle>, blend: BlendMode, dark_mode_strength: f32) -> Result<(), Self::Error>;
+    fn draw_ribbon(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn draw_full(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn draw_stamps(&mut self, buf: Self::BufferHandle, offset: u32, count: u32, largest_radii: [f32; 2], tex: Option<Self::TextureHandle>, blend: DrawBlendMode) -> Result<(), Self::Error>;
+    fn composite_dual_layer(&mut self, base: Self::TextureHandle, active: Option<Self::TextureHandle>, blend: CompositeMode, active_opacity: f32) -> Result<(), Self::Error>;
     fn present_low_latency(&mut self) -> Result<(), Self::Error>; // iPad: UIUpdateLink | Android: ASurfaceTransaction front-buffer
 }
 ```
