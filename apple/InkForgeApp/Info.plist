@@ -49,6 +49,8 @@
     </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>InkForge Notes uses your local Wi-Fi network for peer-to-peer document transfer.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>InkForge Notes uses Face ID to unlock your encrypted note vault.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>InkForge Notes records lecture audio synchronized with your handwritten notes.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

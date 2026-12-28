@@ -100,29 +100,66 @@ actor RustNoteLibrary: NoteLibrary {
         } catch {
             throw NoteLibraryError(error)
         }
-        let pages = try mappingErrors { try documents.listPages(docId: id) }
         return RustNoteDocument(
-            id: id,
-            pages: pages.map {
-                NotePage(
-                    id: $0.pageId,
-                    size: CGSize(width: CGFloat($0.widthPt), height: CGFloat($0.heightPt))
-                )
-            },
-            library: self
+            id: id, pages: try mappingErrors { try pages(ofNote: id) }, library: self
         )
     }
 
+    private func pages(ofNote id: String) throws -> [NotePage] {
+        try documents.listPages(docId: id).map {
+            NotePage(
+                id: $0.pageId,
+                size: CGSize(width: CGFloat($0.widthPt), height: CGFloat($0.heightPt)),
+                // Paper that cannot be read is shown blank. The note itself must open.
+                paper: try? PaperTemplate(json: $0.templateSpecJson)
+            )
+        }
+    }
+
+    /// Locking the vault closes its notes in Rust. Once the vault is open again, the first call
+    /// for a note that is still on screen opens it there again.
+    private func reopening<Result>(_ noteID: String, _ body: () throws -> Result) throws -> Result {
+        do {
+            return try body()
+        } catch ColdCoreError.InvalidArgument {
+            _ = try documents.openDocument(docId: noteID)
+            return try body()
+        }
+    }
+
     fileprivate func strokes(noteID: String, pageID: String) throws -> [StoredStroke] {
-        try mappingErrors { try documents.readPageStrokes(docId: noteID, pageId: pageID) }
-            .map(StoredStroke.init)
+        try mappingErrors {
+            try reopening(noteID) { try documents.readPageStrokes(docId: noteID, pageId: pageID) }
+        }
+        .map(StoredStroke.init)
+    }
+
+    fileprivate func setPaper(
+        _ paper: PaperTemplate, scope: PaperTemplateScope, noteID: String, pageID: String
+    ) throws -> [NotePage] {
+        do {
+            let json = try paper.json()
+            try reopening(noteID) {
+                _ = try documents.applyTemplate(
+                    docId: noteID, pageId: pageID,
+                    scope: scope == .allPages ? .allPages : .currentPage,
+                    templateSpecJson: json, actorId: "editor"
+                )
+            }
+            _ = try documents.saveDocumentAtomic(docId: noteID)
+            return try pages(ofNote: noteID)
+        } catch {
+            try? documents.discardPendingChanges(docId: noteID)
+            throw NoteLibraryError(error)
+        }
     }
 
     fileprivate func save(_ strokes: [StoredStroke], noteID: String, pageID: String) throws {
         do {
-            try documents.writePageStrokes(
-                docId: noteID, pageId: pageID, strokes: strokes.map(PageStrokeRecord.init)
-            )
+            let records = strokes.map(PageStrokeRecord.init)
+            try reopening(noteID) {
+                try documents.writePageStrokes(docId: noteID, pageId: pageID, strokes: records)
+            }
             _ = try documents.saveDocumentAtomic(docId: noteID)
         } catch {
             // The caller still has the ink. A second copy here would come back when the user
@@ -133,7 +170,19 @@ actor RustNoteLibrary: NoteLibrary {
     }
 }
 
-private struct RustNoteDocument: NoteDocument {
+extension RustNoteLibrary: TemplatedNoteCreating {
+    func createNote(
+        title: String, folderID: String?, template: PaperTemplate, inVault: Bool
+    ) throws -> WorkspaceNote {
+        try mappingErrors {
+            WorkspaceNote(try documents.createDocumentWithTemplate(
+                title: title, folderId: folderID, templateSpecJson: template.json(), inVault: inVault
+            ))
+        }
+    }
+}
+
+private struct RustNoteDocument: PaperNoteDocument {
     let id: String
     let pages: [NotePage]
     let library: RustNoteLibrary
@@ -144,6 +193,12 @@ private struct RustNoteDocument: NoteDocument {
 
     func save(_ strokes: [StoredStroke], onPage pageID: String) async throws {
         try await library.save(strokes, noteID: id, pageID: pageID)
+    }
+
+    func setPaper(
+        _ paper: PaperTemplate, scope: PaperTemplateScope, onPage pageID: String
+    ) async throws -> [NotePage] {
+        try await library.setPaper(paper, scope: scope, noteID: id, pageID: pageID)
     }
 }
 
@@ -162,6 +217,7 @@ private extension NoteLibraryError {
         self = switch error {
         case let error as NoteLibraryError: error
         case ColdCoreError.UnsupportedMinReader: .needsNewerApp
+        case ColdCoreError.CryptoAuthFailed: .locked
         case ColdCoreError.CorruptPackage, ColdCoreError.IntegrityMismatch: .damaged
         case ColdCoreError.StorageIo(let detail), ColdCoreError.InvalidArgument(let detail):
             .storage(detail)

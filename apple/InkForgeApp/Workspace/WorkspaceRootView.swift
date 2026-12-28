@@ -29,8 +29,29 @@ public struct WorkspaceRootView: View {
             WorkspaceSettingsSplitView(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.isQuickCreatePresented) {
-            QuickCreateNoteSheet(viewModel: viewModel)
+            if viewModel.canChooseTemplate, let vault = viewModel.vault {
+                CreateNoteDialogView(
+                    creator: viewModel, folders: viewModel.activeFolders,
+                    initialFolderID: viewModel.selectedFolderID,
+                    allowsVault: vault.status == .unlocked,
+                    startsInVault: viewModel.selectedSection == .vault
+                ) { viewModel.openNote($0) }
+                .inkPageSizedSheet()
+            } else {
+                QuickCreateNoteSheet(viewModel: viewModel)
+            }
         }
+        .sheet(item: $viewModel.vaultSheet, onDismiss: { viewModel.vaultSheetWasClosed() }) { sheet in
+            if let vault = viewModel.vault {
+                switch sheet {
+                case .setUp: VaultSetupSheet(controller: vault)
+                case .changePassphrase: VaultSetupSheet(controller: vault, mode: .changePassphrase)
+                case .unlock: VaultUnlockSheet(controller: vault) { viewModel.vaultWasUnlocked() }
+                }
+            }
+        }
+        // Titles of vault notes are readable only while the vault is open.
+        .onChange(of: viewModel.vault?.status) { viewModel.reload() }
         .sheet(isPresented: $viewModel.isMoveSheetPresented) {
             MoveSelectedNotesSheet(viewModel: viewModel)
         }
@@ -85,6 +106,11 @@ public struct WorkspaceRootView: View {
         ZStack(alignment: .bottom) {
             NoteGridView(viewModel: viewModel)
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if viewModel.selectedSection == .vault, let vault = viewModel.vault {
+                        VaultBar(vault: vault) { viewModel.vaultSheet = $0 }
+                    }
+                }
 
             if viewModel.isSelectionMode {
                 BatchActionBar(viewModel: viewModel)
@@ -255,6 +281,17 @@ private struct MoveSelectedNotesSheet: View {
                     .inkMinimumTapTarget()
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// More room than the small form sheet, where the system offers it.
+    @ViewBuilder func inkPageSizedSheet() -> some View {
+        if #available(iOS 18.0, *) {
+            presentationSizing(.page)
+        } else {
+            self
         }
     }
 }

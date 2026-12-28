@@ -20,6 +20,64 @@ final class RustNoteLibraryTests: XCTestCase {
         try FileManager.default.removeItem(at: folder)
     }
 
+    // MARK: - Paper
+
+    func testPaperIsKeptAndChanged() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let presets = try await RustPaperTemplateSource().presets()
+        let grid = try XCTUnwrap(presets.first { $0.style == .grid })
+        let ruled = try XCTUnwrap(presets.first { $0.style == .ruled })
+        let id = try await library.createNote(title: "Maths", folderID: nil, template: grid, inVault: false).id
+        let opened = try await library.openNote(id: id)
+        let note = try XCTUnwrap(opened as? any PaperNoteDocument)
+        let page = try XCTUnwrap(note.pages.first)
+        XCTAssertEqual(page.paper, grid)
+        try await note.save([stroke(1, brush: .defaultPen)], onPage: page.id)
+
+        let changed = try await note.setPaper(ruled, scope: .currentPage, onPage: page.id)
+        XCTAssertEqual(changed.map(\.paper), [ruled])
+        let reopened = try await RustNoteLibrary(folder: folder).openNote(id: id)
+        XCTAssertEqual(reopened.pages.map(\.paper), [ruled])
+        XCTAssertEqual(reopened.pages.map(\.size), [page.size])
+        let ink = try await reopened.strokes(onPage: page.id)
+        XCTAssertEqual(ink.count, 1)
+    }
+
+    // MARK: - Vault
+
+    /// The vault can lock itself while a note is on screen. The newest ink is then still in memory
+    /// and has to reach the disk once the vault is open again.
+    func testVaultNoteGoesOnAfterLockAndUnlock() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let vault = RustNoteVault(workspaceFolder: folder)
+        let passphrase = Data("Sample1234".utf8)
+        let before = try await vault.status()
+        XCTAssertEqual(before, .notCreated)
+        let recovery = try await vault.create(passphrase: passphrase, deviceKey: nil)
+        XCTAssertEqual(recovery.count, 24)
+
+        let created = try await library.createNote(title: "Diary", folderID: nil, template: .blank, inVault: true)
+        XCTAssertTrue(created.isLocked)
+        let note = try await library.openNote(id: created.id)
+        let page = try XCTUnwrap(note.pages.first)
+        try await note.save([stroke(1, brush: .defaultPen)], onPage: page.id)
+
+        try await vault.lock()
+        await assertThrows(.locked) { _ = try await library.openNote(id: created.id) }
+        await assertThrows(.locked) { _ = try await note.strokes(onPage: page.id) }
+        let ink = [stroke(1, brush: .defaultPen), stroke(2, brush: .defaultPen)]
+        await assertThrows(.locked) { try await note.save(ink, onPage: page.id) }
+        let hidden = try await library.contents().notes
+        XCTAssertFalse(hidden.contains { $0.title == "Diary" })
+
+        try await vault.unlock(method: .recovery, secret: recovery)
+        try await note.save(ink, onPage: page.id)
+        let saved = try await note.strokes(onPage: page.id)
+        XCTAssertEqual(saved.map(\.id), ink.map(\.id))
+        let shown = try await library.contents().notes
+        XCTAssertEqual(shown.map(\.title), ["Diary"])
+    }
+
     // MARK: - Ink
 
     func testInkIsUnchangedAfterReopening() async throws {

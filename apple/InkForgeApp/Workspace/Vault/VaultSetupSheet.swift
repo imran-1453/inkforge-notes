@@ -99,11 +99,11 @@ struct VaultSheetLifecycle: ViewModifier {
         content
             .onChange(of: phase) { _, phase in
                 guard phase == .background else { return }
+                // The app itself locks the vault, after the open notes have been saved.
                 if !controller.mustStayOpen {
                     controller.close()
                     dismiss()
                 }
-                Task { await controller.background() }
             }
             .onDisappear { controller.close() }
     }
@@ -113,6 +113,8 @@ struct VaultSheetLifecycle: ViewModifier {
 func vaultSecretField(_ label: String, text: Binding<String>) -> some View {
     SecureField(label, text: text)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
+        // Keeps the system from offering to store the passphrase with the web passwords.
+        .textContentType(.oneTimeCode)
         .textFieldStyle(.roundedBorder).accessibilityLabel(label)
         .inkMinimumTapTarget(alignment: .leading).privacySensitive()
 }

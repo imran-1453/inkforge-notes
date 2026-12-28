@@ -405,7 +405,7 @@ public struct WorkspaceSettingsSplitView: View {
                 Toggle("Horizontal Page Scrolling", isOn: $viewModel.defaultScrollDirectionHorizontal)
                     .frame(minHeight: InkTheme.HIG.minimumTapTarget)
             }
-            .disabled(!viewModel.canChooseTemplate)
+            .disabled(!viewModel.canChooseNoteDefaults)
 
             Section("Export Defaults") {
                 Toggle(
@@ -475,7 +475,7 @@ public struct WorkspaceSettingsSplitView: View {
             } footer: {
                 Text("Locked notes are encrypted locally and excluded from full-text search indexes unless explicitly enabled.")
             }
-            .disabled(!viewModel.canUseVault)
+            .disabled(!viewModel.canAdjustVaultPreferences)
 
             Section("Network Privacy") {
                 Toggle("Local Wi-Fi Transfer", isOn: $viewModel.localWiFiTransferEnabled)

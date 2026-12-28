@@ -78,6 +78,12 @@ public final class VaultController {
     /// close the screen: people keep such keys in a password manager.
     var mustStayOpen: Bool { isCreating || !recovery.isEmpty }
 
+    /// Asks for the state without touching what the user is typing. The vault can lock itself.
+    public func syncStatus() async {
+        guard !busy, let state = try? await vault.status(), !busy, state != status else { return }
+        status = state
+    }
+
     func create() async {
         guard !busy else { return }
         isCreating = true
@@ -129,11 +135,10 @@ public final class VaultController {
         close()
         do {
             try await vault.lock()
-            status = .locked
         } catch {
-            status = .locked
             issue = error as? VaultIssue ?? .unavailable
         }
+        status = (try? await vault.status()) ?? .locked
     }
 
     /// Locks the vault and forgets all secrets, except a recovery key that nobody has written down.
@@ -144,7 +149,7 @@ public final class VaultController {
         }
         eraseInputs()
         try? await vault.lock()
-        status = .locked
+        status = (try? await vault.status()) ?? .locked
     }
 
     public func close() {
@@ -271,7 +276,13 @@ public actor RustNoteVault: NoteVault {
     }
 
     public func create(passphrase: Data, deviceKey: Data?) throws -> Data {
-        try call { try $0.createVault(passphraseUtf8: passphrase, deviceKey: deviceKey) }
+        let recovery = try call { try $0.createVault(passphraseUtf8: passphrase, deviceKey: deviceKey) }
+        // Only this device can use the envelope, so it does not belong in a backup.
+        var envelope = folder.appending(path: ".device-envelope")
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? envelope.setResourceValues(values)
+        return recovery
     }
 
     public func unlock(method: VaultUnlockMethod, secret: Data) throws {
