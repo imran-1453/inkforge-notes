@@ -895,6 +895,7 @@ public final class WorkspaceViewModel {
     public var isQuickCreatePresented: Bool = false
     public var isMoveSheetPresented: Bool = false
     public var selectedSettingsCategory: WorkspaceSettingsCategory = .appearanceAndIcons
+    var pendingDeletion: [String]?
     public var alertMessage: String?
     public var iconStatusMessage: String?
 
@@ -925,6 +926,7 @@ public final class WorkspaceViewModel {
     private let appearance: AppearanceSettings
     private let preferencesClient: (any WorkspacePreferencesClient)?
     private let iconApplicator: any AlternateIconApplying
+    @ObservationIgnored var isNoteOpen: @MainActor (String) -> Bool = { _ in false }
     public weak var documentRouter: (any WorkspaceDocumentRouter)?
 
     private let encoder = JSONEncoder()
@@ -995,8 +997,10 @@ public final class WorkspaceViewModel {
     public var canChangeAppIcon: Bool { library == nil }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
     public var canSync: Bool { library == nil }
-    /// `NoteLibrary` has no call for it yet.
-    public var canDeletePermanently: Bool { library == nil }
+    var hasTrashedNotes: Bool { notes.contains { $0.trashedAtMs != nil } }
+    public var canDeletePermanently: Bool {
+        isInTrashSection && notes.contains { $0.trashedAtMs != nil && selectedNoteIDs.contains($0.id) }
+    }
 
     /// Export arrives with T-032; `NoteLibrary` cannot merge or copy notes yet.
     public var availableBatchActions: [WorkspaceBatchAction] {
@@ -1701,7 +1705,7 @@ public final class WorkspaceViewModel {
                 isMoveSheetPresented = true
             }
         case .recover:
-            recoverSelectedNotes()
+            recoverNotes(selectedNoteIDs)
         case .delete:
             deleteSelectedNotes()
         case .close:
@@ -1799,9 +1803,9 @@ public final class WorkspaceViewModel {
         exitSelectionMode()
     }
 
-    private func recoverSelectedNotes() {
+    func recoverNotes(_ selection: Set<String>) {
         let now = Self.nowUnixMs()
-        let ids = notes.filter { selectedNoteIDs.contains($0.id) && $0.trashedAtMs != nil }.map(\.id)
+        let ids = notes.filter { selection.contains($0.id) && $0.trashedAtMs != nil }.map(\.id)
         for id in ids {
             commit("Could not restore the note.") { contents in
                 // A note whose folder is still in the trash comes back to the root.
@@ -1821,10 +1825,37 @@ public final class WorkspaceViewModel {
         exitSelectionMode()
     }
 
+    func requestEmptyTrash() {
+        requestDeletion(of: Set(notes.map(\.id)))
+    }
+
+    func requestDeletion(of selection: Set<String>) {
+        guard isInTrashSection else { return }
+        let ids = notes.filter { $0.trashedAtMs != nil && selection.contains($0.id) }.map(\.id)
+        if !ids.isEmpty { pendingDeletion = ids }
+    }
+
+    func confirmDeletion(_ ids: [String]) {
+        pendingDeletion = nil
+        guard !ids.isEmpty else { return }
+        guard !ids.contains(where: { isNoteOpen($0) }) else {
+            alertMessage = "Close the open notes before deleting them permanently."
+            return
+        }
+        let selected = Set(ids)
+        commit("Could not delete the selected notes.") { contents in
+            contents.notes.removeAll { selected.contains($0.id) && $0.trashedAtMs != nil }
+        } write: { library in
+            try await library.deletePermanently(ids: ids)
+            return nil
+        }
+        exitSelectionMode()
+    }
+
     private func deleteSelectedNotes() {
         if isInTrashSection {
-            guard canDeletePermanently else { return }
-            notes.removeAll { selectedNoteIDs.contains($0.id) }
+            requestDeletion(of: selectedNoteIDs)
+            return
         } else {
             let now = Self.nowUnixMs()
             let ids = notes.filter { selectedNoteIDs.contains($0.id) && $0.trashedAtMs == nil }.map(\.id)

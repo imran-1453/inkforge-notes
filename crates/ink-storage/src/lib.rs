@@ -376,6 +376,13 @@ impl StorageEngine {
         trash_repo::list_trashed_documents(self.db.conn())
     }
 
+    pub fn delete_trashed_documents(
+        &mut self,
+        ids: &[String],
+    ) -> Result<TrashPurgeReport, StorageError> {
+        trash_repo::delete_trashed_items(self.db.conn_mut(), ids, &[])
+    }
+
     pub fn purge_expired_trash(&mut self, now_ms: i64) -> Result<TrashPurgeReport, StorageError> {
         trash_repo::purge_expired_trash(self.db.conn_mut(), now_ms)
     }

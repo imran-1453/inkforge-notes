@@ -202,6 +202,31 @@ final class RustNoteLibraryTests: XCTestCase {
 
     // MARK: - Workspace
 
+    func testPermanentDeleteRequiresTrashAndRemovesThePackageAcrossReopens() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let id = try await library.createNote(title: "Remove", folderID: nil).id
+        let active = try await library.createNote(title: "Keep", folderID: nil).id
+        let stale = try await library.openNote(id: id)
+        let page = try XCTUnwrap(stale.pages.first)
+        let path = folder.appending(path: "\(id).lnote").path(percentEncoded: false)
+        try await library.trashNote(id: id)
+        do {
+            try await library.deletePermanently(ids: [id, active])
+            XCTFail("A batch containing an active note must fail.")
+        } catch NoteLibraryError.storage { }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        try await library.deletePermanently(ids: [id])
+        do {
+            try await stale.save([], onPage: page.id)
+            XCTFail("A stale editor must not recreate a deleted note.")
+        } catch NoteLibraryError.storage { }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        let reopened = try RustNoteLibrary(folder: folder)
+        let contents = try await reopened.contents()
+        XCTAssertEqual(contents.notes.map(\.id), [active])
+        await assertThrows(.notFound) { _ = try await reopened.openNote(id: id) }
+    }
+
     func testWorkspaceChangesSurviveReopening() async throws {
         do {
             let library = try RustNoteLibrary(folder: folder)
