@@ -3,9 +3,7 @@ import SwiftUI
 /// Five writing-feel presets aligned with Rust `BrushFeelPreset` (`crates/ink-brushes/src/descriptor.rs`).
 public enum CalligraphyFeelPreset: String, CaseIterable, Identifiable, Sendable {
     case classic, expressive, softRounded, creamyFlow, fineNib
-
     public var id: String { rawValue }
-
     public var title: String {
         switch self {
         case .classic: "Classic Balanced"
@@ -15,42 +13,22 @@ public enum CalligraphyFeelPreset: String, CaseIterable, Identifiable, Sendable 
         case .fineNib: "Fine Nib"
         }
     }
-
-    public var tipSharpness: Int8 {
+    private var spec: (tip: Int8, stream: Float, angle: Float) {
         switch self {
-        case .classic: 35
-        case .expressive: 70
-        case .softRounded: -40
-        case .creamyFlow: 0
-        case .fineNib: 55
+        case .classic: (35, 0.25, 45)
+        case .expressive: (70, 0.15, 40)
+        case .softRounded: (-40, 0.35, 90)
+        case .creamyFlow: (0, 0.50, 90)
+        case .fineNib: (55, 0.20, 60)
         }
     }
-
-    public var streamline: Float {
-        switch self {
-        case .classic: 0.25
-        case .expressive: 0.15
-        case .softRounded: 0.35
-        case .creamyFlow: 0.50
-        case .fineNib: 0.20
-        }
-    }
-
-    public var nibAngleDeg: Float {
-        switch self {
-        case .classic: 45
-        case .expressive: 40
-        case .softRounded: 90
-        case .creamyFlow: 90
-        case .fineNib: 60
-        }
-    }
-
+    public var tipSharpness: Int8 { spec.tip }
+    public var streamline: Float { spec.stream }
+    public var nibAngleDeg: Float { spec.angle }
     public var summary: String {
         let sign = tipSharpness > 0 ? "+" : ""
         return "Tip \(sign)\(tipSharpness) · Stream \(Int((streamline * 100).rounded()))% · \(Int(nibAngleDeg))°"
     }
-
     public func matches(_ slot: PenSlotPayload) -> Bool {
         slot.tip_sharpness == tipSharpness && abs(slot.streamline - streamline) < 0.01 && abs(slot.nib_angle_deg - nibAngleDeg) < 0.5
     }
@@ -59,7 +37,6 @@ public enum CalligraphyFeelPreset: String, CaseIterable, Identifiable, Sendable 
 /// In-place Advanced page: global stability (0...10), per-slot streamline (0...1), and calligraphy presets.
 public struct ToolAdvancedSettingsView: View {
     public static let recommendedStability: UInt8 = 4
-
     public let model: PenCaseModel
     public let slotID: String?
     public var accentTheme: InkAccentTheme

@@ -10,13 +10,11 @@ public struct BrushPreviewRequest: Equatable, Sendable {
     public let brush: BrushConfigC
     public let size: CGSize
     public let scale: CGFloat
-
     public init(brush: BrushConfigC, size: CGSize, scale: CGFloat) {
         self.brush = brush
         self.size = size
         self.scale = scale
     }
-
     public static func == (lhs: Self, rhs: Self) -> Bool {
         let a = lhs.brush
         let b = rhs.brush
@@ -37,7 +35,6 @@ public actor BrushPreviewEngine {
     private static let scratchLimit = 1 << 18
     private static let strokeIDLo: UInt64 = 0x494E_4B5F_5052_4556
     private static let strokeIDHi: UInt64 = 1
-
     private let queue = DispatchSerialQueue(label: "com.inkforge.hud.brushPreview", qos: .userInitiated)
     private let injectedResources: CanvasResources?
     private var context: MetalDeviceContext?
@@ -47,10 +44,7 @@ public actor BrushPreviewEngine {
     private var stamps: [StampInstance] = Array(repeating: StampInstance(), count: 2048)
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-
-    public init(resources: CanvasResources? = nil) {
-        self.injectedResources = resources
-    }
+    public init(resources: CanvasResources? = nil) { self.injectedResources = resources }
 
     /// Renders a deterministic S-curve stroke through the Rust engine and Metal renderer.
     public func render(_ request: BrushPreviewRequest) -> CGImage? {
@@ -64,9 +58,7 @@ public actor BrushPreviewEngine {
             guard let geometry = try makeGeometry(for: request.brush, engine: inkEngine, device: device) else { return nil }
             let region = RenderRegion(covering: CGRect(origin: .zero, size: request.size), scale: request.scale)
             return try strokeRenderer.image(of: [geometry], in: region)
-        } catch {
-            return nil
-        }
+        } catch { return nil }
     }
 
     private func ensurePipeline() throws -> (any MTLDevice, any StrokeRendering, InkEngineHandle) {
@@ -134,7 +126,6 @@ public actor BrushPreviewEngine {
         let spanX = max(width - 2.0 * marginX, 1.0)
         let ampY = min(height * 0.28, max(2.0, (height - Double(brush.base_width)) * 0.34))
         let zoom = Float(max(scale, 1.0))
-
         return (0..<count).map { index in
             let t = Double(index) / Double(count - 1)
             let altitude: Float = brush.brush_kind == 4 ? Float(0.82 + 0.25 * cos(.pi * t)) : Float(.pi / 3.0)
@@ -142,8 +133,7 @@ public actor BrushPreviewEngine {
             return RawTouchSample(
                 x: Float(marginX + spanX * t), y: Float(height * 0.5 - ampY * sin(2.0 * .pi * t)),
                 force: Float(0.25 + 0.70 * sin(.pi * t)), altitude: altitude, azimuth: 0.4, roll_angle: 0,
-                timestamp_sec: Double(index) / 120.0, estimation_update_index: 0, phase: phase,
-                input_kind: 0, flags: 0, zoom_scale: zoom
+                timestamp_sec: Double(index) / 120.0, estimation_update_index: 0, phase: phase, input_kind: 0, flags: 0, zoom_scale: zoom
             )
         }
     }
@@ -157,26 +147,19 @@ public final class BrushPreviewController {
     @ObservationIgnored private var activeTask: Task<Void, Never>?
     @ObservationIgnored private let renderWork: @Sendable (BrushPreviewRequest) async -> CGImage?
 
-    public init(engine: BrushPreviewEngine = .shared) {
-        self.renderWork = { await engine.render($0) }
-    }
-
-    init(renderWork: @escaping @Sendable (BrushPreviewRequest) async -> CGImage?) {
-        self.renderWork = renderWork
-    }
+    public init(engine: BrushPreviewEngine = .shared) { self.renderWork = { await engine.render($0) } }
+    init(renderWork: @escaping @Sendable (BrushPreviewRequest) async -> CGImage?) { self.renderWork = renderWork }
 
     public func request(_ request: BrushPreviewRequest) {
         pendingRequest = request
         guard activeTask == nil else { return }
         activeTask = Task { [weak self] in await self?.drainLoop() }
     }
-
     public func cancel() {
         pendingRequest = nil
         activeTask?.cancel()
         activeTask = nil
     }
-
     private func drainLoop() async {
         while let next = pendingRequest {
             pendingRequest = nil
@@ -191,11 +174,9 @@ public final class BrushPreviewController {
 /// Live `268x72 pt` brush preview drawn by the real Rust engine and Metal 3 `StrokeRenderer`.
 public struct BrushPreviewCanvas: View {
     public static let defaultSize = CGSize(width: 268, height: 72)
-
     public let brush: BrushConfigC
     public let previewSize: CGSize
     public let accessibilityDescription: String
-
     @Environment(\.displayScale) private var displayScale
     @State private var controller: BrushPreviewController
 
@@ -205,13 +186,11 @@ public struct BrushPreviewCanvas: View {
         self.accessibilityDescription = accessibilityDescription
         self._controller = State(initialValue: BrushPreviewController(engine: engine))
     }
-
     public init(slot: PenSlotPayload, globalStability: UInt8, size: CGSize = BrushPreviewCanvas.defaultSize, engine: BrushPreviewEngine = .shared, accessibilityDescription: String? = nil) {
         let resolved = SlotBrush.brushConfig(for: slot, globalStability: globalStability) ?? .defaultPen
         let label = accessibilityDescription ?? "Live stroke preview, \(InkPackedColor.accessibleName(for: slot.rgba_packed))"
         self.init(brush: resolved, size: size, engine: engine, accessibilityDescription: label)
     }
-
     public var body: some View {
         let scale = max(displayScale, 2.0)
         let request = BrushPreviewRequest(brush: brush, size: previewSize, scale: scale)
@@ -227,11 +206,8 @@ public struct BrushPreviewCanvas: View {
         .onAppear { controller.request(request) }
         .onChange(of: request) { _, updated in controller.request(updated) }
         .onDisappear { controller.cancel() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityDescription)
-        .accessibilityIdentifier("brushPreview.canvas")
+        .accessibilityElement(children: .ignore).accessibilityLabel(accessibilityDescription).accessibilityIdentifier("brushPreview.canvas")
     }
-
     private var backdropColor: Color {
         let c = InkPackedColor.unpack(brush.rgba_packed)
         let luma = 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue

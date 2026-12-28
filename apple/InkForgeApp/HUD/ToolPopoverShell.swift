@@ -1,14 +1,11 @@
 import SwiftUI
 
 /// Active page inside `ToolPopoverShell`, switched in place without stacking a second modal.
-public enum ToolPopoverPage: Equatable, Hashable, Sendable {
-    case main, advanced
-}
+public enum ToolPopoverPage: Equatable, Hashable, Sendable { case main, advanced }
 
 /// Shared ~300 pt Liquid Glass tool popover shell with header and in-place page switching.
 public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
     public static let cardWidth: CGFloat = 300
-
     public let title: String
     public let showsAdvanced: Bool
     @Binding public var page: ToolPopoverPage
@@ -16,7 +13,6 @@ public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
     public var onReset: (() -> Void)?
     private let mainContent: MainContent
     private let advancedContent: AdvancedContent
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -49,33 +45,33 @@ public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
                 .padding(16)
             }
         }
-        .frame(width: Self.cardWidth)
-        .inkGlassPanelSurface(cornerRadius: InkTheme.Radius.popover)
+        .frame(width: Self.cardWidth).inkGlassPanelSurface(cornerRadius: InkTheme.Radius.popover)
         .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: 6)
         .animation(InkTheme.interactiveAnimation(reduceMotion: reduceMotion), value: page)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("toolPopover.shell")
+        .accessibilityElement(children: .contain).accessibilityIdentifier("toolPopover.shell")
     }
 
-    @ViewBuilder
     private var headerBar: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
+        let isA11y = dynamicTypeSize.isAccessibilitySize
+        return Group {
+            if isA11y {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        leadingAction
+                        Spacer(minLength: 8)
+                        trailingAction
+                    }
+                    headerTitle.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                }
+                .padding(8)
+            } else {
+                HStack(spacing: 4) {
                     leadingAction
-                    Spacer(minLength: 8)
+                    headerTitle.frame(maxWidth: .infinity)
                     trailingAction
                 }
-                headerTitle.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                .frame(minHeight: 48).padding(.horizontal, 8).padding(.vertical, 2)
             }
-            .padding(8)
-        } else {
-            HStack(spacing: 4) {
-                leadingAction
-                headerTitle.frame(maxWidth: .infinity)
-                trailingAction
-            }
-            .frame(minHeight: 48).padding(.horizontal, 8).padding(.vertical, 2)
         }
     }
 
@@ -84,6 +80,10 @@ public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
             .font(.headline).foregroundStyle(InkTheme.textPrimary)
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.85)
             .accessibilityAddTraits(.isHeader).accessibilityIdentifier("toolPopover.title")
+    }
+
+    private var headerPlaceholder: some View {
+        Color.clear.frame(width: InkTheme.HIG.minimumTapTarget, height: InkTheme.HIG.minimumTapTarget).accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -103,9 +103,7 @@ public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
                     .padding(.horizontal, 6).inkMinimumTapTarget(alignment: .leading)
             }
             .buttonStyle(.plain).accessibilityLabel("Reset \(title) to defaults").accessibilityIdentifier("toolPopover.reset")
-        } else {
-            Color.clear.frame(width: InkTheme.HIG.minimumTapTarget, height: InkTheme.HIG.minimumTapTarget).accessibilityHidden(true)
-        }
+        } else { headerPlaceholder }
     }
 
     @ViewBuilder
@@ -116,9 +114,7 @@ public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
                     .padding(.horizontal, 6).inkMinimumTapTarget(alignment: .trailing)
             }
             .buttonStyle(.plain).accessibilityLabel("Open Advanced settings").accessibilityIdentifier("toolPopover.advanced")
-        } else {
-            Color.clear.frame(width: InkTheme.HIG.minimumTapTarget, height: InkTheme.HIG.minimumTapTarget).accessibilityHidden(true)
-        }
+        } else { headerPlaceholder }
     }
 }
 

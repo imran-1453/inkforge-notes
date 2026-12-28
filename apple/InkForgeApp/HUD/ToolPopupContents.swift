@@ -55,7 +55,6 @@ public struct ToolSettingsPopoverView: View {
 /// Eraser popover page: Stroke/Precision modes, size (4...120 pt), and canvas-wired toggles.
 struct EraserToolSettingsContent: View {
     private static let supportedModes: [EraserMode] = [.stroke, .precision]
-
     let model: PenCaseModel
     let slot: PenSlotPayload
     let accentTheme: InkAccentTheme
@@ -66,7 +65,6 @@ struct EraserToolSettingsContent: View {
     var body: some View {
         let prefs = model.eraserPreferences
         let radiusText = prefs.radius_pt.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(prefs.radius_pt))" : String(format: "%.1f", prefs.radius_pt)
-
         VStack(alignment: .leading, spacing: 14) {
             modeSelector
             Divider().overlay(InkTheme.dividerSubtle)
@@ -113,8 +111,7 @@ struct EraserToolSettingsContent: View {
                         Text(mode.title).font(.caption.weight(selected ? .bold : .medium))
                     }
                     .foregroundStyle(selected ? accent : InkTheme.textPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .toolChoiceSurface(selected: selected, accentTheme: accentTheme)
+                    .frame(maxWidth: .infinity, minHeight: 52).toolChoiceSurface(selected: selected, accentTheme: accentTheme)
                 }
                 .buttonStyle(.plain).accessibilityLabel("\(mode.title) eraser mode")
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
@@ -157,14 +154,10 @@ struct ToolNoSettingsContent: View {
     let model: PenCaseModel
     let slot: PenSlotPayload
     let onSlotRemoved: (() -> Void)?
-
     var body: some View {
         VStack(spacing: 14) {
-            VStack(spacing: 6) {
-                Image(systemName: "slider.horizontal.3").font(.title3).foregroundStyle(InkTheme.textTertiary)
-                Text("No settings yet").font(.subheadline).foregroundStyle(InkTheme.textSecondary)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 20)
+            Label("No settings yet", systemImage: "slider.horizontal.3").font(.subheadline).foregroundStyle(InkTheme.textSecondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 22)
             Divider().overlay(InkTheme.dividerSubtle)
             ToolRemoveButton(model: model, slot: slot, onSlotRemoved: onSlotRemoved)
         }
@@ -177,20 +170,15 @@ struct ToolRemoveButton: View {
     let model: PenCaseModel
     let slot: PenSlotPayload
     let onSlotRemoved: (() -> Void)?
-
     var body: some View {
         let canRemove = model.canRemoveSlot(id: slot.slot_id)
-        Button(role: .destructive) {
-            if model.removeSlot(id: slot.slot_id) { onSlotRemoved?() }
-        } label: {
+        Button(role: .destructive) { if model.removeSlot(id: slot.slot_id) { onSlotRemoved?() } } label: {
             Label("Remove Tool", systemImage: "trash").font(.subheadline.weight(.medium))
                 .foregroundStyle(canRemove ? InkTheme.statusDestructive : InkTheme.textTertiary)
                 .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget)
                 .background(RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous).fill(InkTheme.surfaceElevated))
         }
-        .buttonStyle(.plain)
-        .disabled(!canRemove)
-        .accessibilityLabel("Remove \(model.displayTitle(for: slot))")
+        .buttonStyle(.plain).disabled(!canRemove).accessibilityLabel("Remove \(model.displayTitle(for: slot))")
         .accessibilityHint(canRemove ? "Removes this slot from the pen case" : "Cannot remove the last writing pen")
         .accessibilityIdentifier("toolPopup.remove")
     }

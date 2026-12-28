@@ -30,11 +30,7 @@ public enum SlotBrush: Sendable {
     /// Maps bipolar `tip_sharpness` (`-100...100`) using the `docs/CONTRACTS.md` section 2.5 formulas.
     public static func mapTipSharpness(_ sharpness: Int8) -> TipSharpnessMapping {
         let s = clamp(Float(sharpness) / 100.0, -1.0...1.0)
-        return TipSharpnessMapping(
-            nibThin: clamp(0.60 - 0.35 * s, 0.25...0.95),
-            minWidthMul: clamp(0.40 - 0.20 * s, 0.20...0.60),
-            maxWidthMul: clamp(2.02 + 0.38 * s, 1.64...2.40)
-        )
+        return TipSharpnessMapping(nibThin: clamp(0.60 - 0.35 * s, 0.25...0.95), minWidthMul: clamp(0.40 - 0.20 * s, 0.20...0.60), maxWidthMul: clamp(2.02 + 0.38 * s, 1.64...2.40))
     }
 
     /// Combines slot `streamline` (`0...1`) with `globalStability` (`0...10`); stability 0 keeps `streamline`.
@@ -54,55 +50,33 @@ public enum SlotBrush: Sendable {
     }
 
     /// Returns `BrushConfigC` for a brush slot, or `nil` for non-brush tools (`eraser`, `lasso`, `ruler`).
-    public static func brushConfig(
-        for slot: PenSlotPayload,
-        globalStability: UInt8 = 0,
-        autoDeselectHint: Bool = false
-    ) -> BrushConfigC? {
+    public static func brushConfig(for slot: PenSlotPayload, globalStability: UInt8 = 0, autoDeselectHint: Bool = false) -> BrushConfigC? {
         guard let kind = PenSlotKind(rawValue: slot.tool_kind), let p = profile(for: kind) else { return nil }
         let mapped = mapTipSharpness(slot.tip_sharpness)
         let nibAngleRad = sanitize(slot.nib_angle_deg, fallback: 90.0, range: 0.0...180.0) * (.pi / 180.0)
         let flags = encodeFlags(for: slot, kind: kind, profile: p, autoDeselectHint: autoDeselectHint)
         return BrushConfigC(
-            brush_kind: p.brushKind,
-            width_source: p.widthSource,
-            nib_rule: p.nibRule,
-            rotation_mode: p.rotationMode,
+            brush_kind: p.brushKind, width_source: p.widthSource, nib_rule: p.nibRule, rotation_mode: p.rotationMode,
             base_width: sanitize(slot.base_width_pt, fallback: 2.5, range: minEngineWidthPt...maxEngineWidthPt),
-            min_width_mul: p.isDynamic ? mapped.minWidthMul : 1.0,
-            max_width_mul: p.isDynamic ? mapped.maxWidthMul : 1.0,
-            nib_angle_rad: nibAngleRad,
-            nib_thin: mapped.nibThin,
+            min_width_mul: p.isDynamic ? mapped.minWidthMul : 1.0, max_width_mul: p.isDynamic ? mapped.maxWidthMul : 1.0,
+            nib_angle_rad: nibAngleRad, nib_thin: mapped.nibThin,
             streamline: effectiveStreamline(slotStreamline: slot.streamline, globalStability: globalStability),
             opacity: sanitize(slot.opacity, fallback: 1.0, range: 0.0...1.0),
             rgba_packed: opaqueColorPacked(from: slot.rgba_packed),
-            stamp_spacing: p.stampSpacing,
-            flags: flags & FlagBit.definedMask,
-            reserved: 0
+            stamp_spacing: p.stampSpacing, flags: flags & FlagBit.definedMask, reserved: 0
         )
     }
 
     /// Maps `EraserPreferencesPayload` to the live editor's `InkEraser` config.
     public static func eraser(from prefs: EraserPreferencesPayload) -> InkEraser {
-        let mode: InkEraser.Mode
-        if prefs.erase_highlighter_only {
-            mode = .wholeHighlighterStrokes
-        } else if prefs.mode == EraserMode.precision.rawValue {
-            mode = .partsOfStrokes
-        } else {
-            mode = .wholeStrokes
-        }
+        let mode: InkEraser.Mode = prefs.erase_highlighter_only ? .wholeHighlighterStrokes
+            : (prefs.mode == EraserMode.precision.rawValue ? .partsOfStrokes : .wholeStrokes)
         return InkEraser(mode: mode, radius: sanitize(prefs.radius_pt, fallback: 18.0, range: PenCaseModel.eraserRadiusRange))
     }
 
     private struct KindProfile {
-        let brushKind: UInt8
-        let widthSource: UInt8
-        let nibRule: UInt8
-        let rotationMode: UInt8
-        let isDynamic: Bool
-        let nonBuildup: Bool
-        let pressureCone: Bool
+        let brushKind, widthSource, nibRule, rotationMode: UInt8
+        let isDynamic, nonBuildup, pressureCone: Bool
         let stampSpacing: Float
     }
 
