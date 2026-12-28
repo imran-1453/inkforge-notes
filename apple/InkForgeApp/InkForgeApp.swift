@@ -60,10 +60,14 @@ private struct WindowRootView: View {
                         .preferredColorScheme(router.workspace.preferredColorScheme)
                 } else {
                     WorkspaceRootView(viewModel: router.workspace)
+                        .environment(\.notePictureEnvironment, environment)
                 }
             } else {
                 ProgressView()
             }
+        }
+        .onChange(of: environment.workspaceRevision) {
+            router?.workspace.reload()
         }
         .task {
             if router == nil {

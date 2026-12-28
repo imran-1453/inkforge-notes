@@ -12,15 +12,24 @@ actor RustNoteLibrary: NoteLibrary {
     private let queue = DispatchSerialQueue(label: "com.inkforge.notes.library", qos: .userInitiated)
     private let workspace: WorkspaceStore
     private let documents: DocumentSession
+    nonisolated let folder: URL
+    nonisolated let pictures: NotePictures?
+    private let forPictures: Bool
+    private var pictureRevision: UInt64 = 0
 
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     /// Opens the library in `folder`, or starts an empty one. Never call it on the main thread.
-    init(folder: URL) throws {
+    init(folder: URL, pictures: NotePictures? = nil, forPictures: Bool = false) throws {
         // Not percent-encoded: the path contains "Application Support".
         let path = folder.path(percentEncoded: false)
+        self.folder = folder
+        self.pictures = pictures
+        self.forPictures = forPictures
         workspace = try mappingErrors { try WorkspaceStore.open(workspaceDir: path) }
         documents = try mappingErrors { try DocumentSession.open(workspaceDir: path) }
+        // Once per app start, not each time a note is read for its picture.
+        guard !forPictures else { return }
         do {
             try workspace.purgeExpiredTrash()
         } catch {
@@ -31,13 +40,15 @@ actor RustNoteLibrary: NoteLibrary {
 
     // MARK: - Workspace
 
-    func contents() throws -> WorkspaceContents {
-        try mappingErrors {
+    func contents() async throws -> WorkspaceContents {
+        let contents = try mappingErrors {
             WorkspaceContents(
                 folders: try workspace.listFolders(includeTrashed: true).map(WorkspaceFolder.init),
                 notes: try workspace.listDocuments(includeTrashed: true).map(WorkspaceNote.init)
             )
         }
+        await reconcilePictures(contents.notes)
+        return contents
     }
 
     func createNote(title: String, folderID: String?) throws -> WorkspaceNote {
@@ -66,16 +77,18 @@ actor RustNoteLibrary: NoteLibrary {
         try mappingErrors { try workspace.setFavorite(docId: id, isFavorite: isFavorite) }
     }
 
-    func trashNote(id: String) throws {
+    func trashNote(id: String) async throws {
         try mappingErrors { try workspace.softDeleteDocument(docId: id) }
+        await refreshPictureEligibility()
     }
 
     func deletePermanently(ids: [String]) throws {
         try mappingErrors { try workspace.deleteTrashedDocuments(docIds: ids) }
     }
 
-    func restoreNote(id: String) throws {
+    func restoreNote(id: String) async throws {
         try mappingErrors { try workspace.restoreDocument(docId: id) }
+        await refreshPictureEligibility()
     }
 
     func createFolder(name: String, parentID: String?, colorHex: String) throws -> WorkspaceFolder {
@@ -92,19 +105,24 @@ actor RustNoteLibrary: NoteLibrary {
         }
     }
 
-    func trashFolder(id: String) throws {
+    func trashFolder(id: String) async throws {
         try mappingErrors { try workspace.softDeleteFolder(folderId: id) }
+        await refreshPictureEligibility()
     }
 
-    func restoreFolder(id: String) throws {
+    func restoreFolder(id: String) async throws {
         try mappingErrors { try workspace.restoreFolder(folderId: id) }
+        await refreshPictureEligibility()
     }
 
     // MARK: - Notes
 
     func openNote(id: String) throws -> any NoteDocument {
         do {
-            _ = try documents.openDocument(docId: id)
+            let record = try documents.openDocument(docId: id)
+            if forPictures, record.isVaultEncrypted || record.trashedAtMs != nil {
+                throw NoteLibraryError.notFound
+            }
         } catch ColdCoreError.InvalidArgument {
             // The ID is the only argument.
             throw NoteLibraryError.notFound
@@ -125,6 +143,22 @@ actor RustNoteLibrary: NoteLibrary {
                 paper: try? PaperTemplate(json: $0.templateSpecJson)
             )
         }
+    }
+
+    private func reconcilePictures(_ notes: [WorkspaceNote]) async {
+        guard let pictures else { return }
+        pictureRevision += 1
+        await pictures.reconcile(notes, revision: pictureRevision)
+    }
+
+    private func refreshPictureEligibility() async {
+        guard pictures != nil else { return }
+        let notes = try? workspace.listDocuments(includeTrashed: false).map(WorkspaceNote.init)
+        if notes == nil {
+            Logger(subsystem: "com.inkforge.notes", category: "NotePictures")
+                .error("Could not refresh the list of notes allowed to have pictures")
+        }
+        await reconcilePictures(notes ?? [])
     }
 
     /// Locking the vault closes its notes in Rust. Once the vault is open again, the first call

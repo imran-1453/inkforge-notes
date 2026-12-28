@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -26,8 +27,10 @@ final class AppEnvironment {
     }
 
     private(set) var phase = Phase.starting
+    private(set) var workspaceRevision: UInt64 = 0
     /// Note ID to the window that edits it. A window that goes away drops out by itself.
     @ObservationIgnored private let editors = NSMapTable<NSString, AnyObject>.strongToWeakObjects()
+    @ObservationIgnored private var pictureRead: (id: String, task: Task<NotePicturePage, any Error>)?
     @ObservationIgnored private var isStarting = false
     private let frames = FrameSynchronizer()
     private let contactFilter = PalmRejectionEngine()
@@ -60,7 +63,7 @@ final class AppEnvironment {
                 try await Self.makeServices(
                     frames: frames, contactFilter: contactFilter, telemetry: telemetry,
                     openEditors: openEditors
-                )
+                ) { [weak self] in self?.workspaceDidChange() }
             }.value
             openEditors.lockWhenInBackground(services.vault)
             await services.vault.syncStatus()
@@ -93,22 +96,64 @@ final class AppEnvironment {
         editors.removeObject(forKey: id as NSString)
     }
 
+    func workspaceDidChange() {
+        workspaceRevision += 1
+    }
+
+    func waitForPictureRead(_ id: String) async {
+        if let pictureRead, pictureRead.id == id {
+            _ = await pictureRead.task.result
+        }
+    }
+
+    func notePicture(_ key: NotePictureKey) async -> CGImage? {
+        guard case .ready(let services) = phase, let library = services.library as? RustNoteLibrary,
+              let pictures = library.pictures
+        else { return nil }
+        return await pictures.image(for: key) { [weak self] in
+            try await self?.readPicturePage(key.noteID, library: library)
+        }
+    }
+
+    private func readPicturePage(_ id: String, library: RustNoteLibrary) async throws -> NotePicturePage? {
+        guard editors.object(forKey: id as NSString) == nil else { return nil }
+        // A window claims the note before waiting for this read and opening its own document.
+        let read = Task.detached(priority: .utility) {
+            try await NotePicturePage.read(noteID: id, in: library.folder)
+        }
+        pictureRead = (id, read)
+        defer { pictureRead = nil }
+        return try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+    }
+
     private nonisolated static func makeServices(
         frames: FrameSynchronizer, contactFilter: PalmRejectionEngine, telemetry: TelemetryHUDModel,
-        openEditors: OpenEditors
+        openEditors: OpenEditors, picturesRemoved: @escaping @MainActor @Sendable () -> Void
     ) async throws -> AppServices {
         let context = try MetalDeviceContext.shared()
         let tips = try BrushTipAtlas(device: context.device)
+        let renderer = try StrokeRenderer(context: context, tips: tips)
         let resources = try CanvasResources(
             context: context,
-            renderer: StrokeRenderer(context: context, tips: tips),
+            renderer: renderer,
             tips: tips,
             frames: frames
         )
 
         let folder = storageFolder()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let library = try makeLibrary(in: folder)
+        let pictureDirectory = URL.cachesDirectory.appending(path: "Note Pictures", directoryHint: .isDirectory)
+            .appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
+        let pictureRenderer = NotePictureRenderer(context: context, renderer: renderer, budget: resources.budget)
+        let pictures = NotePictures(
+            directory: pictureDirectory, budget: resources.budget,
+            render: { try await pictureRenderer.render($0) }, picturesRemoved: picturesRemoved
+        )
+        let library = try RustNoteLibrary(folder: folder, pictures: pictures)
         let appearanceStorage: AppearanceStorage
         do {
             appearanceStorage = try AppearanceStorage(folder: folder)
@@ -137,10 +182,5 @@ final class AppEnvironment {
     private nonisolated static func storageFolder() -> URL {
         let name = UserDefaults.standard.string(forKey: "InkStorageFolder") ?? "Library"
         return URL.applicationSupportDirectory.appending(path: name, directoryHint: .isDirectory)
-    }
-
-    /// The only place that creates the note library.
-    private nonisolated static func makeLibrary(in folder: URL) throws -> any NoteLibrary {
-        try RustNoteLibrary(folder: folder)
     }
 }
