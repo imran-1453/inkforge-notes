@@ -21,6 +21,7 @@ use ink_doc::{
     PageRecord, StrokeRecord, BRUSH_FLAGS_RESERVED_MASK, MAX_POINTS_PER_STROKE,
     MAX_STROKES_PER_BLOB,
 };
+use ink_storage::template::{PaperTemplateSpec, TemplateValue};
 use ink_storage::{
     DocumentRow, FolderRow, LexoRank, MetaDatabase, NewDocument, NewFolder, PageRow, SortBy,
     StorageEngine, StorageError, ISO_A4_PT, LEXO_INITIAL,
@@ -399,6 +400,42 @@ impl DocumentSession {
         title: String,
         folder_id: Option<String>,
     ) -> Result<DocumentMetaRecord, ColdCoreError> {
+        self.create_note(title, folder_id, None)
+    }
+
+    pub fn create_document_with_template(
+        &self,
+        title: String,
+        folder_id: Option<String>,
+        template_spec_json: String,
+        in_vault: bool,
+    ) -> Result<DocumentMetaRecord, ColdCoreError> {
+        if in_vault {
+            return Err(invalid_arg("vault creation is unavailable"));
+        }
+        let spec = parse_template(&template_spec_json)?;
+        let value = spec
+            .validated_value()
+            .map_err(|_| invalid_arg("invalid template"))?;
+        self.create_note(
+            title,
+            folder_id,
+            Some((spec.paper_size.dimensions_pt(spec.orientation), value)),
+        )
+    }
+}
+
+fn parse_template(json: &str) -> Result<PaperTemplateSpec, ColdCoreError> {
+    PaperTemplateSpec::from_json(json).map_err(|_| invalid_arg("invalid template JSON"))
+}
+
+impl DocumentSession {
+    fn create_note(
+        &self,
+        title: String,
+        folder_id: Option<String>,
+        template: Option<((f32, f32), TemplateValue)>,
+    ) -> Result<DocumentMetaRecord, ColdCoreError> {
         if title.trim().is_empty() {
             return Err(invalid_arg("document title must not be empty"));
         }
@@ -414,8 +451,13 @@ impl DocumentSession {
 
         let page_id = generate_ulid();
         let now_ms = MetaDatabase::now_unix_ms();
-        let (first_page, mut basenote) =
+        let (mut first_page, mut basenote) =
             make_initial_page_and_base(&doc_id, &page_id, &title, folder_id.clone(), now_ms);
+        if let Some(((width, height), value)) = template {
+            first_page.width_pt = width;
+            first_page.height_pt = height;
+            basenote.default_template = value;
+        }
         let persist_res: Result<_, ColdCoreError> = (|| {
             let manifest = LnotePackager::create_empty(&pkg_dir, &basenote, &first_page)?;
             let row = lock_or_err(&self.storage)?.create_document_with_page(
@@ -446,7 +488,11 @@ impl DocumentSession {
         let page_count = u32::try_from(doc_row.page_count).unwrap_or(1);
         Ok(make_doc_meta(doc_row, page_count, 0))
     }
+}
 
+#[uniffi::export]
+#[allow(clippy::needless_pass_by_value)]
+impl DocumentSession {
     pub fn open_document(&self, doc_id: String) -> Result<DocumentMetaRecord, ColdCoreError> {
         if doc_id.trim().is_empty() {
             return Err(invalid_arg("doc_id must not be empty"));
@@ -2044,6 +2090,82 @@ mod tests {
             .find(|d| d.doc_id == d2.doc_id)
             .expect("r2");
         assert_eq!(r2.folder_id, Some(fb.folder_id));
+    }
+
+    fn template_json(style: &str) -> String {
+        r#"{"schemaVersion":1,"id":"test","style":"STYLE","paperSize":{"kind":"custom","width_pt":400,"height_pt":600},"orientation":"landscape","backgroundRgba":4294967295,"primaryLineRgba":3520453631,"accentLineRgba":4014220441,"spacingPt":22.68,"lineWidthPt":0.5,"marginsPt":[24,24,24,24]}"#.replace("STYLE",style)
+    }
+
+    #[test]
+    fn template_create_all_styles() {
+        let dir = TestDir::new("templates");
+        let s = DocumentSession::open(dir.path_str()).unwrap();
+        for style in [
+            "blank",
+            "ruled",
+            "collegeRule",
+            "grid",
+            "dotGrid",
+            "cornellRuled",
+            "cornellGrid",
+            "mcKinsey",
+            "singleColumnMargin",
+            "twoColumnEqual",
+            "twoColumnLeft",
+            "threeColumn",
+            "musicStaff",
+            "isometricGrid",
+            "hexGrid",
+            "ebbinghausReview",
+        ] {
+            let json = template_json(style);
+            let id = s
+                .create_document_with_template("Paper".into(), None, json.clone(), false)
+                .unwrap()
+                .doc_id;
+            s.save_document_atomic(id.clone()).unwrap();
+            let reopened = DocumentSession::open(dir.path_str()).unwrap();
+            reopened.open_document(id.clone()).unwrap();
+            let p = &reopened.list_pages(id.clone()).unwrap()[0];
+            assert_eq!((p.width_pt, p.height_pt), (600., 400.));
+            let pkg = dir.0.join(format!("{id}.lnote"));
+            assert!(LnotePackager::load_page(&pkg, &p.page_id)
+                .unwrap()
+                .template_override
+                .is_none());
+            let base = LnotePackager::open_basenote(&pkg).unwrap();
+            assert_eq!(base.default_template["style"], style);
+            assert_eq!(p.template_spec_json, base.default_template.to_string());
+        }
+    }
+
+    #[test]
+    fn template_create_rejects_bad_input_before_reserving_a_package() {
+        let dir = TestDir::new("bad_paper");
+        let s = DocumentSession::open(dir.path_str()).unwrap();
+        let json = template_json("grid");
+        for bad in [
+            "{".into(),
+            "{}".into(),
+            template_json("unknown"),
+            json.replace("400", "0"),
+            json.replace("22.68", "-1"),
+            json.replace("24,24", "400,400"),
+            json.replace("Version\":1", "Version\":2"),
+        ] {
+            assert!(
+                matches!(
+                    s.create_document_with_template("Bad".into(), None, bad.clone(), false),
+                    Err(ColdCoreError::InvalidArgument { .. })
+                ),
+                "accepted {bad}"
+            );
+        }
+        assert!(matches!(
+            s.create_document_with_template("Vault".into(), None, json, true),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+        assert!(s.sessions.lock().unwrap().is_empty());
     }
 
     fn pending_note(dir: &TestDir) -> (Arc<DocumentSession>, String, String, PageStrokeRecord) {
