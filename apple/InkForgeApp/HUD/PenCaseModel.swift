@@ -305,6 +305,91 @@ public final class PenCaseModel {
     }
     @discardableResult public func setColor(_ color: Color, forSlot id: String? = nil) -> Bool { setColor(rgbaPacked: InkPackedColor.pack(color), forSlot: id) }
 
+    @discardableResult public func setOpacity(_ opacity: Float, forSlot id: String? = nil) -> Bool {
+        guard opacity.isFinite else { return false }
+        return mutateSlot(id: id) { slot in
+            let clamped = Self.clamp(opacity, 0...1)
+            slot.opacity = clamped
+            let c = InkPackedColor.unpack(slot.rgba_packed)
+            if clamped > 0, c.alpha > 0 {
+                slot.rgba_packed = InkPackedColor.pack(red: c.red, green: c.green, blue: c.blue, alpha: Double(clamped))
+            }
+        }
+    }
+    @discardableResult public func setTipSharpness(_ sharpness: Int8, forSlot id: String? = nil) -> Bool {
+        mutateSlot(id: id) { $0.tip_sharpness = min(max(sharpness, -100), 100) }
+    }
+    @discardableResult public func setStreamline(_ streamline: Float, forSlot id: String? = nil) -> Bool {
+        guard streamline.isFinite else { return false }
+        return mutateSlot(id: id) { $0.streamline = Self.clamp(streamline, 0...1) }
+    }
+    @discardableResult public func setNibAngle(_ angleDeg: Float, forSlot id: String? = nil) -> Bool {
+        guard angleDeg.isFinite else { return false }
+        return mutateSlot(id: id) { $0.nib_angle_deg = Self.clamp(angleDeg, 0...180) }
+    }
+    @discardableResult public func setFollowBarrelRoll(_ enabled: Bool, forSlot id: String? = nil) -> Bool {
+        mutateSlot(id: id) { $0.follow_barrel_roll = enabled }
+    }
+    @discardableResult public func setStraightLineSnap(_ enabled: Bool, forSlot id: String? = nil) -> Bool {
+        mutateSlot(id: id) { $0.straight_line_snap = enabled }
+    }
+    @discardableResult public func setLinePattern(_ pattern: UInt8, forSlot id: String? = nil) -> Bool {
+        guard pattern <= 5 else { return false }
+        return mutateSlot(id: id) { $0.line_pattern = pattern }
+    }
+    @discardableResult public func setHorizontalLock(_ enabled: Bool, forSlot id: String? = nil) -> Bool {
+        mutateSlot(id: id) { $0.horizontal_lock = enabled }
+    }
+    @discardableResult public func setGlobalStability(_ stability: UInt8) -> Bool {
+        clearNotice()
+        payload.global_stability = min(stability, 10)
+        emitChange()
+        return true
+    }
+    @discardableResult public func applyFeelPreset(tipSharpness: Int8, streamline: Float, nibAngleDeg: Float, forSlot id: String? = nil) -> Bool {
+        guard streamline.isFinite, nibAngleDeg.isFinite else { return false }
+        return mutateSlot(id: id) { slot in
+            slot.tip_sharpness = min(max(tipSharpness, -100), 100)
+            slot.streamline = Self.clamp(streamline, 0...1)
+            slot.nib_angle_deg = Self.clamp(nibAngleDeg, 0...180)
+        }
+    }
+    @discardableResult public func resetSlot(id: String? = nil) -> Bool {
+        guard let idx = payload.slots.firstIndex(where: { $0.slot_id == (id ?? payload.active_slot_id) }),
+              let kind = PenSlotKind(rawValue: payload.slots[idx].tool_kind) else { return false }
+        let current = payload.slots[idx]
+        clearNotice()
+        payload.slots[idx] = kind.makeDefaultSlot(id: current.slot_id, displayName: current.display_name)
+        if kind == .eraser {
+            let d = Self.defaultEraserPreferences()
+            eraserPreferences.mode = d.mode
+            eraserPreferences.radius_pt = d.radius_pt
+            eraserPreferences.auto_deselect_after_use = d.auto_deselect_after_use
+            eraserPreferences.erase_highlighter_only = d.erase_highlighter_only
+            eraserPreferences.hold_to_erase_enabled = d.hold_to_erase_enabled
+            eraserPreferences.hold_to_erase_sensitivity = d.hold_to_erase_sensitivity
+        }
+        emitChange()
+        return true
+    }
+    @discardableResult public func setAutoDeselectAfterUse(_ enabled: Bool) -> Bool { mutateEraser { $0.auto_deselect_after_use = enabled } }
+    @discardableResult public func setEraseHighlighterOnly(_ enabled: Bool) -> Bool { mutateEraser { $0.erase_highlighter_only = enabled } }
+    @discardableResult public func setHoldToEraseEnabled(_ enabled: Bool) -> Bool { mutateEraser { $0.hold_to_erase_enabled = enabled } }
+    @discardableResult public func setHoldToEraseSensitivity(_ sensitivity: UInt8) -> Bool { mutateEraser { $0.hold_to_erase_sensitivity = min(sensitivity, 100) } }
+    private func mutateSlot(id: String?, _ body: (inout PenSlotPayload) -> Void) -> Bool {
+        guard let idx = payload.slots.firstIndex(where: { $0.slot_id == (id ?? payload.active_slot_id) }) else { return false }
+        clearNotice()
+        body(&payload.slots[idx])
+        emitChange()
+        return true
+    }
+    private func mutateEraser(_ body: (inout EraserPreferencesPayload) -> Void) -> Bool {
+        clearNotice()
+        body(&eraserPreferences)
+        emitChange()
+        return true
+    }
+
     @discardableResult public func setEraserMode(_ mode: EraserMode) -> Bool {
         clearNotice(); guard eraserPreferences.mode != mode.rawValue else { return true }
         eraserPreferences.mode = mode.rawValue; emitChange(); return true
