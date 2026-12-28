@@ -80,6 +80,9 @@ public final class EditorSession: ObservableObject {
 
     /// Called after each change the user can undo, and after each undo and redo.
     var onEdit: (() -> Void)?
+    /// Called after each frame of a live stroke or the eraser: when it reaches the screen in
+    /// seconds, and how long the main thread worked for it in microseconds. Must not allocate.
+    var onFrame: ((_ presentationTime: Double, _ workMicros: Double) -> Void)?
 
     let store: PageInkStore
     var saveTiming = SaveTiming()
@@ -102,6 +105,8 @@ public final class EditorSession: ObservableObject {
     private var canvasUse = CanvasUse.none
     /// Something new to draw since the last frame.
     private var needsFrame = false
+    /// Main thread work on the touches since the last frame.
+    private var touchWork: CFTimeInterval = 0
 
     /// Each step takes back, or repeats, one action. Its changes are in the order in which they
     /// were made, so they are applied from the last to the first.
@@ -667,6 +672,7 @@ extension EditorSession: InkInputHandler {
         isDrawing = true
         saveTimer?.cancel()
         telemetry.beginStroke()
+        touchWork = 0
         driver?.setDrawingActive(true)
         return true
     }
@@ -675,6 +681,8 @@ extension EditorSession: InkInputHandler {
         _ samples: UnsafeBufferPointer<RawTouchSample>,
         predicted: UnsafeBufferPointer<RawTouchSample>
     ) {
+        let start = CACurrentMediaTime()
+        defer { touchWork += CACurrentMediaTime() - start }
         if erasure != nil {
             erase(along: samples)
         } else if stroke != nil {
@@ -724,6 +732,7 @@ extension EditorSession: FrameDriverDelegate {
         frameInterval: CFTimeInterval
     ) {
         guard needsFrame, canvasUse == .live, let canvas, let tools else { return }
+        let start = CACurrentMediaTime()
         guard resources.frames.acquireSlot() else {
             resources.frames.recordDroppedFrame()
             return
@@ -743,6 +752,8 @@ extension EditorSession: FrameDriverDelegate {
                 presentationTime: targetPresentationTime, frameInterval: frameInterval
             )
         }
+        onFrame?(targetPresentationTime, (touchWork + CACurrentMediaTime() - start) * 1_000_000)
+        touchWork = 0
     }
 }
 

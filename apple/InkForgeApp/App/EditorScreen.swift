@@ -5,8 +5,10 @@ import UIKit
 /// One open note: a bar with the way back and the title, and the pages below it.
 struct EditorScreen: View {
     private let title: String
+    private let telemetry: TelemetryHUDModel
     private let onClose: () -> Void
 
+    @AppStorage(AppHealth.showsPanelKey) private var showsPerformancePanel = false
     @StateObject private var pages: EditorPages
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLeaving = false
@@ -18,10 +20,11 @@ struct EditorScreen: View {
         onClose: @escaping () -> Void
     ) {
         title = note.title
+        telemetry = services.telemetry
         self.onClose = onClose
         _pages = StateObject(wrappedValue: EditorPages(
             document: note.document, resources: services.resources,
-            contactFilter: services.contactFilter
+            contactFilter: services.contactFilter, telemetry: services.telemetry
         ))
     }
 
@@ -32,6 +35,16 @@ struct EditorScreen: View {
                 .overlay {
                     if let error = pages.loadError {
                         loadFailure(error)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if showsPerformancePanel {
+                        TelemetryHUD(model: telemetry).padding()
+                    }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if pages.showsLowMemoryNotice {
+                        lowMemoryNotice
                     }
                 }
                 .navigationTitle(title)
@@ -104,6 +117,24 @@ struct EditorScreen: View {
         .background(InkTheme.surfaceGrouped)
     }
 
+    private var lowMemoryNotice: some View {
+        HStack(spacing: 12) {
+            Label(
+                "Memory is low. Close windows you do not need.",
+                systemImage: "exclamationmark.triangle"
+            )
+            .font(.footnote)
+            Spacer(minLength: 0)
+            Button {
+                pages.showsLowMemoryNotice = false
+            } label: {
+                Text("OK").inkMinimumTapTarget()
+            }
+        }
+        .padding(.horizontal)
+        .background(.bar)
+    }
+
     private func leave() {
         isLeaving = true
         Task {
@@ -153,20 +184,31 @@ final class EditorPages: ObservableObject {
     @Published private var sessionChanges = 0
     /// Undo works on this page.
     @Published private var lastEditedID: String?
+    @Published var showsLowMemoryNotice = false
 
     private let document: any NoteDocument
     private let resources: CanvasResources
     private let contactFilter: any ContactFilter
+    private let telemetry: TelemetryHUDModel?
+    private let memory: MemoryBudgetGuard
+    private var memoryRelief: MemoryRelief?
+    private var hasShownLowMemoryNotice = false
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
 
     init(
-        document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter
+        document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter,
+        telemetry: TelemetryHUDModel? = nil, memory: MemoryBudgetGuard = .shared
     ) {
         self.document = document
         self.resources = resources
         self.contactFilter = contactFilter
+        self.telemetry = telemetry
+        self.memory = memory
         notePages = document.pages
+        memoryRelief = MemoryRelief(memory: memory, label: "Pages off screen") { [weak self] in
+            await self?.relieveMemory(openWindowCount: UIApplication.shared.connectedScenes.count)
+        }
     }
 
     var hasSaveFailed: Bool {
@@ -233,6 +275,11 @@ final class EditorPages: ObservableObject {
         // A resting hand would erase ink. T-020 can tell it from a pen and turns this on again.
         page.touchView.options.isHoldToEraseEnabled = false
         session.onEdit = { [weak self] in self?.didEdit(notePage.id) }
+        if let telemetry {
+            session.onFrame = { time, workMicros in
+                telemetry.recordFrame(timestampSec: time, cpuMicros: workMicros)
+            }
+        }
         session.attach(to: canvas)
         session.open()
         // Only now: the call may come from inside a view update, which must not publish.
@@ -254,6 +301,24 @@ final class EditorPages: ObservableObject {
             else { return }
             page.session.close()
             alive[id] = nil
+        }
+    }
+
+    /// The system needs memory, or it ends the app. The page that is alive only for undo goes,
+    /// unless its ink cannot be saved.
+    func relieveMemory(openWindowCount: Int) async {
+        if let id = lastEditedID, !onScreen.contains(id), let page = alive[id],
+           await page.session.flush(), id == lastEditedID, !onScreen.contains(id),
+           alive[id] === page {
+            page.session.close()
+            alive[id] = nil
+            lastEditedID = nil
+        }
+        if memory.shouldShowUserLowMemoryBanner(
+            openWindowCount: openWindowCount, alreadyShownForDocument: hasShownLowMemoryNotice
+        ) {
+            hasShownLowMemoryNotice = true
+            showsLowMemoryNotice = true
         }
     }
 

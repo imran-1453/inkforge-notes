@@ -1,6 +1,6 @@
-//! Rust arena-backed 13-command Undo/Redo engine (`Spec 05`, `T-026`).
+//! Rust arena-backed Undo/Redo engine (`Spec 05`, `T-026`).
 //!
-//! Combines a `Zstd`-compressed generational [`PayloadArena`], reversible 13-variant
+//! Combines a `Zstd`-compressed generational [`PayloadArena`], reversible
 //! [`UndoCommand`] algebra with `CRDT`-ready [`OpId`]/[`HlcTimestamp`], transaction grouping
 //! with `350 ms` coalescing, memory-bounded ring eviction, and atomic document execution.
 
@@ -333,7 +333,7 @@ impl UndoEngine {
     }
 
     // -----------------------------------------------------------------------
-    // Ergonomic execute + record helpers for all 13 UndoCommand variants
+    // Ergonomic execute + record helpers for stroke, layer, page and attachment edits
     // -----------------------------------------------------------------------
 
     /// 1. Appends `stroke` to `(page_id, layer_id)` and records [`UndoCommand::AddStroke`].

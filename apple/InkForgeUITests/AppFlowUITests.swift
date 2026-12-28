@@ -104,12 +104,26 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertLessThan(try brightnessOfTheBackground(), 80, "The editor is light")
     }
 
+    func testPerformancePanelMeasuresTheDrawing() throws {
+        let app = launchApp(with: ["-ShowPerformancePanel", "YES"])
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        XCTAssertTrue(app.staticTexts["phys_footprint"].waitForExistence(timeout: 10))
+        let noFrameYet = app.staticTexts["0 FPS"]
+        XCTAssertTrue(noFrameYet.exists)
+
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.1), to: CGVector(dx: 0.8, dy: 0.2))
+        XCTAssertTrue(noFrameYet.waitForNonExistence(timeout: 10), "The panel saw no frames")
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "09-performance-panel")
+    }
+
     // MARK: - Helpers
 
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(with arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-InkStorageFolder", storageFolder]
+        app.launchArguments = ["-InkStorageFolder", storageFolder] + arguments
         app.launch()
         return app
     }

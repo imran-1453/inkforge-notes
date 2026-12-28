@@ -25,10 +25,17 @@ pub fn soft_delete_document(
     now_ms: i64,
 ) -> Result<(), StorageError> {
     let affected = conn.execute(
-        "UPDATE documents SET trashed_at_ms = ?1, updated_at_ms = ?1 WHERE id = ?2",
+        "UPDATE documents SET trashed_at_ms = ?1, updated_at_ms = ?1 WHERE id = ?2 AND is_locked = 0",
         params![now_ms, doc_id],
     )?;
     if affected == 0 {
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1 AND is_locked != 0)",
+            [doc_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(StorageError::InvalidArgument("protected document".into()));
+        }
         return Err(StorageError::NotFound {
             entity: "document",
             id: doc_id.to_owned(),

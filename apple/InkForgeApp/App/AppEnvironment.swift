@@ -8,6 +8,7 @@ struct AppServices {
     let appearance: AppearanceSettings
     /// One for all notes and windows: once a pencil was seen, fingers draw nowhere.
     let contactFilter: PencilFirstFilter
+    let telemetry: TelemetryHUDModel
 }
 
 /// Creates the shared objects once and knows which notes are open in which window.
@@ -26,10 +27,13 @@ final class AppEnvironment {
     @ObservationIgnored private var isStarting = false
     private let frames = FrameSynchronizer()
     private let contactFilter = PencilFirstFilter()
+    private let health: AppHealth
 
     init() {
         // Before everything else, so that no trip to the background is missed.
         frames.installLifecycleObservers()
+        health = AppHealth(frames: frames)
+        health.start()
     }
 
     /// Call it again after a failure to retry.
@@ -42,10 +46,13 @@ final class AppEnvironment {
 
         let frames = frames
         let contactFilter = contactFilter
+        let telemetry = health.telemetry
         do {
             // Compiling pipelines and opening the storage must not block the main thread.
             let services = try await Task.detached(priority: .userInitiated) {
-                try await Self.makeServices(frames: frames, contactFilter: contactFilter)
+                try await Self.makeServices(
+                    frames: frames, contactFilter: contactFilter, telemetry: telemetry
+                )
             }.value
             phase = .ready(services)
         } catch NoteLibraryError.storage(let reason) {
@@ -73,7 +80,7 @@ final class AppEnvironment {
     }
 
     private nonisolated static func makeServices(
-        frames: FrameSynchronizer, contactFilter: PencilFirstFilter
+        frames: FrameSynchronizer, contactFilter: PencilFirstFilter, telemetry: TelemetryHUDModel
     ) async throws -> AppServices {
         let context = try MetalDeviceContext.shared()
         let tips = try BrushTipAtlas(device: context.device)
@@ -99,7 +106,8 @@ final class AppEnvironment {
             resources: resources,
             library: library,
             appearance: await AppearanceSettings(config: config, storage: appearanceStorage),
-            contactFilter: contactFilter
+            contactFilter: contactFilter,
+            telemetry: telemetry
         )
     }
 
