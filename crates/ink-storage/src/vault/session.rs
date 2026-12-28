@@ -22,12 +22,6 @@ impl RecoveryKey {
     }
 }
 
-impl fmt::Debug for RecoveryKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RecoveryKey([REDACTED])")
-    }
-}
-
 pub enum Credential<'a> {
     Passphrase(&'a str),
     Recovery(&'a [u8]),
@@ -151,7 +145,7 @@ impl VaultSession {
     }
 
     /// Replace the in-memory header only after all fallible operations succeed.
-    /// The storage owner must persist the returned header view atomically.
+    /// The storage owner must persist the updated header atomically.
     pub fn change_passphrase(&mut self, current: Credential<'_>, new: &str) -> Result<()> {
         if matches!(current, Credential::Device(..)) {
             return Err(VaultError::InvalidArgument);

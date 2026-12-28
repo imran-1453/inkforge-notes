@@ -4,7 +4,7 @@ use super::{aead, kdf};
 
 const VAULT: &[u8; 6] = b"INKV\x01\x00";
 const NOTE: &[u8; 8] = b"INKD\x01\x00\x00\x00";
-const DEVICE: &[u8; 6] = b"INKB\x01\x00";
+const DEVICE: &[u8; 6] = b"INKL\x01\x00";
 const PASS_AAD: &[u8] = b"inkforge:vault:mek:v1";
 const RECOVERY_AAD: &[u8] = b"inkforge:vault:recovery:v1";
 const DEVICE_AAD: &[u8] = b"inkforge:vault:device:v1";
