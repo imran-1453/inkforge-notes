@@ -99,11 +99,12 @@ final class ToolPopupTests: XCTestCase {
             renderedPreviews.append((kind, img))
         }
 
+        let previews = renderedPreviews
         let sideBySide = VStack(spacing: 12) {
             ForEach(0..<4, id: \.self) { row in
                 HStack(spacing: 12) {
                     ForEach(0..<2, id: \.self) { col in
-                        let item = renderedPreviews[row * 2 + col]
+                        let item = previews[row * 2 + col]
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.0.defaultDisplayName).font(.caption.weight(.semibold)).foregroundStyle(InkTheme.textPrimary)
                             ZStack {

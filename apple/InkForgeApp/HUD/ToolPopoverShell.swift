@@ -5,7 +5,7 @@ public enum ToolPopoverPage: Equatable, Hashable, Sendable { case main, advanced
 
 /// Shared ~300 pt Liquid Glass tool popover shell with header and in-place page switching.
 public struct ToolPopoverShell<MainContent: View, AdvancedContent: View>: View {
-    public static let cardWidth: CGFloat = 300
+    public static var cardWidth: CGFloat { 300 }
     public let title: String
     public let showsAdvanced: Bool
     @Binding public var page: ToolPopoverPage
