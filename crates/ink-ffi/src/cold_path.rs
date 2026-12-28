@@ -21,7 +21,13 @@ use ink_doc::{
     PageRecord, StrokeRecord, BRUSH_FLAGS_RESERVED_MASK, MAX_POINTS_PER_STROKE,
     MAX_STROKES_PER_BLOB,
 };
-use ink_storage::template::{PaperTemplateSpec, TemplateValue};
+use ink_doc::{
+    InMemoryDocument, InMemoryPage, OpId, TransactionLabel, UndoCommand, UndoEngine,
+    SINGLE_TX_HARD_CAP_BYTES,
+};
+use ink_storage::template::{
+    PaperTemplateSpec, TemplateApplyScope as StorageScope, TemplateEngine, TemplateValue,
+};
 use ink_storage::{
     DocumentRow, FolderRow, LexoRank, MetaDatabase, NewDocument, NewFolder, PageRow, SortBy,
     StorageEngine, StorageError, ISO_A4_PT, LEXO_INITIAL,
@@ -359,8 +365,44 @@ fn document_gate(id: &str) -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TemplateApplyScope {
+    CurrentPage,
+    AllPages,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UndoSummaryRecord {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: u32,
+    pub redo_depth: u32,
+    pub last_action_tag: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct TemplateHistory {
+    engine: UndoEngine,
+    actor: u64,
+    seq: u64,
+}
+
+impl TemplateHistory {
+    fn summary(&self, changed: bool) -> UndoSummaryRecord {
+        UndoSummaryRecord {
+            can_undo: self.engine.can_undo(),
+            can_redo: self.engine.can_redo(),
+            undo_depth: u32::try_from(self.engine.undo_depth()).unwrap_or(u32::MAX),
+            redo_depth: u32::try_from(self.engine.redo_depth()).unwrap_or(u32::MAX),
+            last_action_tag: changed.then(|| "PageEdit".to_owned()),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct OpenDocumentState {
+    pending_default: Option<TemplateValue>,
+    template_history: HashMap<String, TemplateHistory>,
     package_dir: PathBuf,
     active_generation: u64,
     basenote: BaseNoteMeta,
@@ -485,6 +527,8 @@ impl DocumentSession {
             pages: HashMap::from([(page_id, first_page)]),
             pending_strokes: HashMap::new(),
             pending_templates: HashMap::new(),
+            pending_default: None,
+            template_history: HashMap::new(),
             needs_storage_reconcile: false,
         };
         lock_or_err(&self.sessions)?.insert(doc_id, Arc::new(Mutex::new(state)));
@@ -526,6 +570,8 @@ impl DocumentSession {
             pages,
             pending_strokes: HashMap::new(),
             pending_templates: HashMap::new(),
+            pending_default: None,
+            template_history: HashMap::new(),
             needs_storage_reconcile,
         };
         let mut sessions = lock_or_err(&self.sessions)?;
@@ -533,7 +579,13 @@ impl DocumentSession {
             drop(sessions);
             let mut state = lock_or_err(&existing)?;
             if state.pending_strokes.is_empty() && state.pending_templates.is_empty() {
-                *state = new_state;
+                if state.active_generation != active_generation {
+                    *state = new_state;
+                } else {
+                    let history = std::mem::take(&mut state.template_history);
+                    *state = new_state;
+                    state.template_history = history;
+                }
             } else if state.active_generation != active_generation {
                 return Err(ColdCoreError::SyncConflict {
                     doc_id,
@@ -637,6 +689,120 @@ impl DocumentSession {
         Ok(())
     }
 
+    pub fn apply_template(
+        &self,
+        doc_id: String,
+        page_id: String,
+        scope: TemplateApplyScope,
+        template_spec_json: String,
+        actor_id: String,
+    ) -> Result<UndoSummaryRecord, ColdCoreError> {
+        let spec = parse_template(&template_spec_json)?;
+        let doc_lock = self.get_open_doc_lock(&doc_id)?;
+        let mut state = lock_or_err(&doc_lock)?;
+        if actor_id.trim().is_empty() || !state.basenote.page_order.contains(&page_id) {
+            return Err(invalid_arg("invalid actor or page"));
+        }
+        let rows: HashMap<_, _> = lock_or_err(&self.storage)?
+            .list_pages(&doc_id)?
+            .into_iter()
+            .map(|row| (row.id.clone(), row))
+            .collect();
+        let mut base = state.basenote.clone();
+        base.default_template = state.default_template().clone();
+        let mut pages = Vec::new();
+        for pid in &base.page_order {
+            if scope == TemplateApplyScope::CurrentPage && pid != &page_id {
+                continue;
+            }
+            let mut page = state
+                .pages
+                .get(pid)
+                .ok_or_else(|| corrupt_pkg("missing page"))?
+                .clone();
+            if page.pdf_pointer.is_none() {
+                page.template_override = state.page_override(&page, rows.get(pid))?;
+            }
+            pages.push(page);
+        }
+        let target = match scope {
+            TemplateApplyScope::CurrentPage => StorageScope::CurrentPage,
+            TemplateApplyScope::AllPages => StorageScope::AllPages,
+        };
+        let change = TemplateEngine::apply(&mut base, &mut pages, &page_id, target, &spec)
+            .map_err(|_| invalid_arg("invalid template or target"))?;
+        let (old_default, mut old_pages) = change.into_previous_values();
+        let mut default_change = old_default.map(|old| (old, base.default_template.clone()));
+        let timestamp = base.updated_hlc;
+        // Actor numbers and sequence numbers are local to this open document.
+        let actor = state.template_history.len() as u64 + 1;
+        let history = state
+            .template_history
+            .entry(actor_id)
+            .or_insert_with(|| TemplateHistory {
+                actor,
+                ..TemplateHistory::default()
+            });
+        let mut commands = Vec::with_capacity(old_pages.len());
+        let mut bytes = 0_u64;
+        for page in &pages {
+            if let Some(before) = old_pages.remove(&page.id) {
+                let cmd = UndoCommand::SetPageTemplate {
+                    op_id: OpId {
+                        timestamp,
+                        actor_id: history.actor,
+                        seq: history.seq + commands.len() as u64 + 1,
+                    },
+                    page_id: page.id.clone(),
+                    before,
+                    after: page.template_override.clone(),
+                    default_change: default_change.take(),
+                };
+                bytes = bytes.saturating_add(cmd.estimated_metadata_bytes() as u64);
+                commands.push(cmd);
+            }
+        }
+        check_budget(bytes, SINGLE_TX_HARD_CAP_BYTES as u64)?;
+        history
+            .engine
+            .begin_transaction(timestamp, TransactionLabel::PageEdit)?;
+        let count = commands.len() as u64;
+        for cmd in commands {
+            history.engine.push_command(cmd)?;
+        }
+        history.engine.commit_transaction()?;
+        history.seq += count;
+        let summary = history.summary(true);
+        if scope == TemplateApplyScope::AllPages {
+            state.pending_default = Some(base.default_template);
+        }
+        for page in pages.into_iter().filter(|p| p.pdf_pointer.is_none()) {
+            state
+                .pending_templates
+                .insert(page.id, page.template_override);
+        }
+        Ok(summary)
+    }
+
+    /// Undoes only template edits recorded for this actor in this session.
+    /// Swift owns stroke undo. This bridge never changes ink.
+    pub fn undo_scoped(
+        &self,
+        doc_id: String,
+        actor_id: String,
+    ) -> Result<UndoSummaryRecord, ColdCoreError> {
+        self.step_template_history(&doc_id, &actor_id, false)
+    }
+
+    /// Redoes one session-local template edit. Stroke history stays in Swift.
+    pub fn redo_scoped(
+        &self,
+        doc_id: String,
+        actor_id: String,
+    ) -> Result<UndoSummaryRecord, ColdCoreError> {
+        self.step_template_history(&doc_id, &actor_id, true)
+    }
+
     pub fn save_document_atomic(&self, doc_id: String) -> Result<u64, ColdCoreError> {
         let _gate = document_gate(&doc_id);
         let doc_lock = self.get_open_doc_lock(&doc_id)?;
@@ -662,6 +828,7 @@ impl DocumentSession {
         let doc_row = self.document_row(&doc_id)?;
         let now_ms = MetaDatabase::now_unix_ms();
         let mut updated_base = state.basenote.clone();
+        updated_base.default_template = state.default_template().clone();
         updated_base.title = doc_row.title;
         updated_base.folder_id = doc_row.folder_id;
         updated_base.order_key = doc_row.order_key;
@@ -739,6 +906,7 @@ impl DocumentSession {
         for page in dirty_pages {
             state.pages.insert(page.id.clone(), page);
         }
+        state.pending_default = None;
         state.pending_templates.clear();
         state.pending_strokes.clear();
         state.pending_strokes.shrink_to_fit();
@@ -748,6 +916,59 @@ impl DocumentSession {
 }
 
 impl DocumentSession {
+    fn step_template_history(
+        &self,
+        doc_id: &str,
+        actor_id: &str,
+        redo: bool,
+    ) -> Result<UndoSummaryRecord, ColdCoreError> {
+        if actor_id.trim().is_empty() {
+            return Err(invalid_arg("actor must not be empty"));
+        }
+        let doc_lock = self.get_open_doc_lock(doc_id)?;
+        let mut state = lock_or_err(&doc_lock)?;
+        if !state.template_history.contains_key(actor_id) {
+            return Ok(UndoSummaryRecord::default());
+        }
+        // Project only metadata into the undo engine. Neither chunks nor pending strokes are read.
+        let mut doc = InMemoryDocument {
+            default_template: state.default_template().clone(),
+            pages: state
+                .pages
+                .values()
+                .map(|page| InMemoryPage {
+                    page_id: page.id.clone(),
+                    order_key: String::new(),
+                    meta: page.clone(),
+                    layers: Vec::new(),
+                    attachments: BTreeMap::new(),
+                })
+                .collect(),
+        };
+        let history = state
+            .template_history
+            .get_mut(actor_id)
+            .ok_or_else(|| invalid_arg("missing actor"))?;
+        let event = if redo {
+            history.engine.redo(&mut doc)?
+        } else {
+            history.engine.undo(&mut doc)?
+        };
+        let summary = history.summary(event.is_some());
+        if let Some(event) = event {
+            let affected: HashSet<_> = event.affected_pages.into_iter().collect();
+            for page in doc.pages {
+                if affected.contains(&page.page_id) {
+                    state
+                        .pending_templates
+                        .insert(page.page_id, page.meta.template_override);
+                }
+            }
+            state.pending_default = Some(doc.default_template);
+        }
+        Ok(summary)
+    }
+
     fn get_open_doc_lock(
         &self,
         doc_id: &str,
@@ -1209,6 +1430,12 @@ fn legacy_template(row: &PageRow) -> Result<Option<TemplateValue>, ColdCoreError
 }
 
 impl OpenDocumentState {
+    fn default_template(&self) -> &TemplateValue {
+        self.pending_default
+            .as_ref()
+            .unwrap_or(&self.basenote.default_template)
+    }
+
     fn page_override(
         &self,
         page: &PageRecord,
@@ -1232,7 +1459,7 @@ impl OpenDocumentState {
             return Ok(value.to_string());
         }
         if page.pdf_pointer.is_none() {
-            if let Some(value) = stored_template(Some(&self.basenote.default_template))? {
+            if let Some(value) = stored_template(Some(self.default_template()))? {
                 return Ok(value.to_string());
             }
         }
@@ -2291,6 +2518,157 @@ mod tests {
         );
         sql(&s, "UPDATE pages SET template_json='bad'");
         assert_eq!(styles(&s, &id), ["grid"]);
+    }
+
+    fn change(
+        s: &DocumentSession,
+        id: &str,
+        pid: &str,
+        scope: TemplateApplyScope,
+        style: &str,
+    ) -> Result<UndoSummaryRecord, ColdCoreError> {
+        s.apply_template(
+            id.into(),
+            pid.into(),
+            scope,
+            template_json(style),
+            "writer".into(),
+        )
+    }
+
+    #[test]
+    fn template_scopes_and_history_preserve_legacy_and_ink() {
+        use TemplateApplyScope::{AllPages, CurrentPage};
+        let dir = TestDir::new("paper_history");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        add_disk_page(&dir, &id, &pid, "two");
+        s.open_document(id.clone()).unwrap();
+        let ink = s.read_page_strokes(id.clone(), pid.clone()).unwrap();
+        sql(
+            &s,
+            &format!(
+                "UPDATE pages SET template_json='{}' WHERE id='two'",
+                template_json("ruled")
+            ),
+        );
+        assert_eq!(
+            change(&s, &id, &pid, CurrentPage, "grid")
+                .unwrap()
+                .undo_depth,
+            1
+        );
+        assert_eq!(styles(&s, &id), ["grid", "ruled"]);
+        assert_eq!(
+            change(&s, &id, "two", AllPages, "blank")
+                .unwrap()
+                .undo_depth,
+            2
+        );
+        s.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&s, &id), ["blank", "blank"]);
+        assert!(!s.undo_scoped(id.clone(), "other".into()).unwrap().can_redo);
+        assert_eq!(styles(&s, &id), ["blank", "blank"]);
+        s.save_document_atomic(id.clone()).unwrap();
+        assert!(s
+            .storage
+            .lock()
+            .unwrap()
+            .list_pages(&id)
+            .unwrap()
+            .iter()
+            .all(|p| p.template_json.is_none()));
+        let undo = s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert_eq!((undo.undo_depth, undo.redo_depth), (1, 1));
+        assert_eq!(styles(&s, &id), ["grid", "ruled"]);
+        s.save_document_atomic(id.clone()).unwrap();
+        let reopened = DocumentSession::open(dir.path_str()).unwrap();
+        reopened.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&reopened, &id), ["grid", "ruled"]);
+        assert!(
+            !reopened
+                .undo_scoped(id.clone(), "writer".into())
+                .unwrap()
+                .can_undo
+        );
+        s.redo_scoped(id.clone(), "writer".into()).unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        reopened.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&reopened, &id), ["blank", "blank"]);
+        assert_eq!(reopened.read_page_strokes(id.clone(), pid).unwrap(), ink);
+        assert_eq!(
+            reopened.list_pages(id).unwrap()[0].width_pt,
+            ISO_A4_PT.width_pt
+        );
+    }
+
+    #[test]
+    fn template_failure_after_manifest_swap_retains_edits_for_retry() {
+        use TemplateApplyScope::{AllPages, CurrentPage};
+        let dir = TestDir::new("paper_retry");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        assert!(matches!(
+            change(&s, &id, "missing", AllPages, "grid"),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+        assert!(matches!(
+            change(&s, &id, &pid, CurrentPage, "bogus"),
+            Err(ColdCoreError::InvalidArgument { .. })
+        ));
+        assert_eq!(
+            change(&s, &id, &pid, AllPages, "grid").unwrap().undo_depth,
+            1
+        );
+        sql(&s,"CREATE TRIGGER fail_save BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        assert!(matches!(
+            s.save_document_atomic(id.clone()),
+            Err(ColdCoreError::StorageIo { .. })
+        ));
+        assert_eq!(styles(&s, &id), ["grid"]);
+        s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert_eq!(styles(&s, &id), ["empty"]);
+        assert_eq!(
+            s.read_page_strokes(id.clone(), pid.clone()).unwrap(),
+            vec![stroke]
+        );
+        change(&s, &id, &pid, AllPages, "musicStaff").unwrap();
+        sql(&s, "DROP TRIGGER fail_save");
+        s.save_document_atomic(id.clone()).unwrap();
+        let reopened = DocumentSession::open(dir.path_str()).unwrap();
+        reopened.open_document(id.clone()).unwrap();
+        assert_eq!(styles(&reopened, &id), ["musicStaff"]);
+        assert_eq!(reopened.read_page_strokes(id, pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn template_pdf_pages_never_inherit_or_change() {
+        use TemplateApplyScope::{AllPages, CurrentPage};
+        let dir = TestDir::new("paper_pdf");
+        let (s, id, pid, _) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        let mut pdf = LnotePackager::load_page(&pkg, &pid).unwrap();
+        pdf.pdf_pointer = Some(ink_doc::PdfPagePointer {
+            pdf_hash: "a".repeat(64),
+            page_index: 0,
+        });
+        save_disk_page(&dir.0, &id, pdf.clone(), &[]);
+        s.open_document(id.clone()).unwrap();
+        for scope in [CurrentPage, AllPages] {
+            assert!(matches!(
+                change(&s, &id, &pid, scope, "grid"),
+                Err(ColdCoreError::InvalidArgument { .. })
+            ));
+        }
+        pdf.id = "paper".into();
+        pdf.pdf_pointer = None;
+        save_disk_page(&dir.0, &id, pdf, &[]);
+        s.open_document(id.clone()).unwrap();
+        let initial = s.list_pages(id.clone()).unwrap()[0].clone();
+        change(&s, &id, &pid, AllPages, "grid").unwrap();
+        assert_eq!(styles(&s, &id), ["empty", "grid"]);
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(s.list_pages(id).unwrap()[0], initial);
     }
 
     fn pending_note(dir: &TestDir) -> (Arc<DocumentSession>, String, String, PageStrokeRecord) {

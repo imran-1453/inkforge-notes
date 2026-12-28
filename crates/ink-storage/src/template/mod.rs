@@ -133,6 +133,12 @@ impl TemplateEngine {
 }
 
 impl TemplateChange {
+    /// Transfer the original values into a document undo transaction.
+    #[must_use]
+    pub fn into_previous_values(self) -> (Option<Value>, BTreeMap<String, Option<Value>>) {
+        (self.default, self.overrides)
+    }
+
     /// Resolve page IDs before writing so a missing page cannot cause a partial undo.
     pub fn undo(
         self,
