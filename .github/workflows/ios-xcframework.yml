@@ -1,327 +1,72 @@
+# THROWAWAY BRANCH, never merge: makes a folder that opens in Xcode without Rust or XcodeGen.
 name: iOS XCFramework & iPadOS Build
+
+on:
+  workflow_dispatch:
 
 permissions:
   contents: read
-
-on:
-  push:
-    branches: [main]
-    tags:
-      - "v*"
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-
-concurrency:
-  group: ios-xcframework-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  actions: read
 
 jobs:
-  changes:
-    name: Detect iOS / Rust Core Changes
-    runs-on: ubuntu-latest
-    outputs:
-      apple: ${{ steps.paths.outputs.apple }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Evaluate iOS build path filter
-        id: paths
-        shell: bash
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "apple=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          DIFF_PATHS="${RUNNER_TEMP}/paths.z"
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            git diff --no-renames --name-only -z "${PR_BASE}...HEAD" > "${DIFF_PATHS}"
-          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            if [ -z "${PUSH_BEFORE}" ] || [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ]; then
-              echo "apple=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            git diff --no-renames --name-only -z "${PUSH_BEFORE}" "${GITHUB_SHA}" > "${DIFF_PATHS}"
-          else
-            echo "apple=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Include all crates/** (excluding desktop-only crates/ink-sandbox/**), apple/**, Cargo manifests, and this workflow.
-          # Uses --no-renames -z so files moved out of apple/ or crates/ still trigger Apple validation.
-          APPLE_TRIGGER="false"
-          while IFS= read -r -d '' file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              crates/ink-sandbox/*)
-                continue
-                ;;
-              Cargo.toml|Cargo.lock|.cargo/*|crates/*|apple/*|.github/workflows/ios-xcframework.yml)
-                APPLE_TRIGGER="true"
-                break
-                ;;
-            esac
-          done < "${DIFF_PATHS}"
-          echo "apple=${APPLE_TRIGGER}" >> "$GITHUB_OUTPUT"
-
-  build-xcframework:
-    name: Build InkCore.xcframework & iPadOS App (macos-15)
-    needs: changes
-    if: needs.changes.outputs.apple == 'true'
-    timeout-minutes: 40
+  package:
+    name: Xcode package for a personal team
     runs-on: macos-15
-
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Verify macOS-15 Xcode toolchain
-        run: |
-          xcode-select -p
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-
-      - name: Install Rust toolchain with Apple iOS targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-
-      - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ios-xcframework
-
-      - name: Install cbindgen (cached via cargo bin)
-        run: |
-          if ! command -v cbindgen >/dev/null 2>&1; then
-            cargo install cbindgen --locked
-          fi
-          cbindgen --version
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-
-      - name: Build host dylib & generate UniFFI Swift cold-path bindings
-        run: |
-          mkdir -p build/uniffi apple/Generated
-          cargo build --locked -p ink-ffi --release
-          cargo run --locked -p ink-ffi --features bindgen-cli --bin uniffi-bindgen -- \
-            generate \
-            --library target/release/libink_ffi.dylib \
-            --language swift \
-            --out-dir build/uniffi
-          cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
-          ls -la build/uniffi apple/Generated
-
-      # Use `--crate-type staticlib` via `cargo rustc` because `ink-ffi` also declares `rlib`,
-      # which causes rustc to disable `lto = "fat"` and embed `.llvmbc` bitcode in `libink_ffi.a`.
-      - name: Build libink_ffi.a for physical iPadOS (aarch64-apple-ios)
-        run: cargo rustc --locked -p ink-ffi --release --lib --crate-type staticlib --target aarch64-apple-ios
-
-      - name: Build libink_ffi.a for Apple Silicon iPad Simulator (aarch64-apple-ios-sim)
-        run: cargo rustc --locked -p ink-ffi --release --lib --crate-type staticlib --target aarch64-apple-ios-sim
-
-      - name: Strip debug symbols from staticlib slices
-        run: |
-          for SLICE in \
-            target/aarch64-apple-ios/release/libink_ffi.a \
-            target/aarch64-apple-ios-sim/release/libink_ffi.a; do
-            BEFORE_BYTES=$(stat -f%z "$SLICE")
-            xcrun strip -S "$SLICE"
-            AFTER_BYTES=$(stat -f%z "$SLICE")
-            echo "$SLICE stripped: ${BEFORE_BYTES} -> ${AFTER_BYTES} bytes"
-          done
-
-      - name: Generate C header (ink_core.h) & combined Clang module.modulemap
-        run: |
-          mkdir -p build/include
-          cbindgen --config crates/ink-ffi/cbindgen.toml \
-            --crate ink-ffi \
-            --output build/include/ink_core.h
-          cp build/uniffi/ink_ffiFFI.h build/include/ink_ffiFFI.h
-          cat <<'EOF' > build/include/module.modulemap
-          module InkCoreFFI {
-              header "ink_core.h"
-              export *
-          }
-
-          module ink_ffiFFI {
-              header "ink_ffiFFI.h"
-              export *
-          }
-          EOF
-          ls -la build/include
-
-      - name: Package InkCore.xcframework
-        run: |
-          rm -rf build/InkCore.xcframework
-          xcodebuild -create-xcframework \
-            -library target/aarch64-apple-ios/release/libink_ffi.a \
-            -headers build/include \
-            -library target/aarch64-apple-ios-sim/release/libink_ffi.a \
-            -headers build/include \
-            -output build/InkCore.xcframework
-          du -sh build/InkCore.xcframework
-
-      - name: Enforce iOS static library size gate (< 15 MB per slice)
-        run: |
-          for SLICE in \
-            target/aarch64-apple-ios/release/libink_ffi.a \
-            target/aarch64-apple-ios-sim/release/libink_ffi.a; do
-            SIZE_BYTES=$(stat -f%z "$SLICE")
-            echo "$SLICE = ${SIZE_BYTES} bytes"
-            if [ "$SIZE_BYTES" -gt 15728640 ]; then
-              echo "::error::iOS static library $SLICE exceeded 15 MB gate!"
-              exit 1
-            fi
-          done
-
-      - name: Upload InkCore.xcframework & UniFFI Swift bindings artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: InkCore-xcframework
-          path: |
-            build/InkCore.xcframework
-            build/uniffi/ink_ffi.swift
-          retention-days: 14
-
-      - name: Generate Xcode project via XcodeGen, build iPadOS shell & run all iPad tests
-        run: |
-          set -euo pipefail
-          mkdir -p apple/Frameworks
-          rm -rf apple/Frameworks/InkCore.xcframework
-          cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
-          xcodegen generate --spec apple/project.yml
-          xcodebuild build \
-            -project apple/InkForgeApp.xcodeproj \
-            -scheme InkForgeApp \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO
-
-          SIM_UDID=$(python3 -c '
-          import json, subprocess, sys
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" not in runtime:
-                  continue
-              for dev in devs:
-                  if dev.get("isAvailable") and "iPad" in dev.get("name", ""):
-                      print(dev["udid"])
-                      sys.exit(0)
-          sys.exit(1)
-          ')
-          echo "SIM_UDID=${SIM_UDID}" >> "$GITHUB_ENV"
-          echo "Running all InkForgeApp scheme tests on iPad Simulator UDID: ${SIM_UDID}"
-          xcodebuild test \
-            -project apple/InkForgeApp.xcodeproj \
-            -scheme InkForgeApp \
-            -destination "id=${SIM_UDID}" \
-            -derivedDataPath build/DerivedData \
-            -resultBundlePath build/InkForgeTests.xcresult \
-            CODE_SIGNING_ALLOWED=NO
-
-      # The tests above only compile simulator code. This compiles the code of a real iPad and keeps
-      # the app, unsigned: whoever installs it signs it with their own Apple account.
-      # Not on pull requests, because macOS minutes are expensive. Start it by hand on a branch.
-      - name: Build the app for a real iPad (unsigned)
-        if: github.event_name != 'pull_request'
-        run: |
-          set -euo pipefail
-          xcodebuild build \
-            -project apple/InkForgeApp.xcodeproj \
-            -scheme InkForgeApp \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DeviceData \
-            CODE_SIGNING_ALLOWED=NO
-          mkdir -p build/device/Payload
-          cp -R build/DeviceData/Build/Products/Release-iphoneos/InkForgeApp.app build/device/Payload/
-          (cd build/device && zip -qry InkForgeApp-unsigned.ipa Payload)
-          lipo -info build/device/Payload/InkForgeApp.app/InkForgeApp
-          APP_KB=$(du -sk build/device/Payload/InkForgeApp.app | cut -f1)
-          echo "App on the device: ${APP_KB} KB"
-          if [ "$APP_KB" -gt 46080 ]; then
-            echo "::error::The app exceeded the 45 MB limit!"
-            exit 1
-          fi
-
-      - name: Upload the unsigned iPad app
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: InkForgeApp-unsigned-ipa
-          path: build/device/InkForgeApp-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 14
-
-      # Neither developer has a Mac at hand: these pictures are how they see the iPad app.
-      - name: Open the app & take a screenshot
-        run: |
-          set -euo pipefail
-          mkdir -p build/screenshots
-          xcrun simctl bootstatus "${SIM_UDID}" -b
-          xcrun simctl install "${SIM_UDID}" \
-            build/DerivedData/Build/Products/Debug-iphonesimulator/InkForgeApp.app
-          xcrun simctl launch "${SIM_UDID}" com.inkforge.notes
-          sleep 8
-          xcrun simctl io "${SIM_UDID}" screenshot build/screenshots/01-first-screen.png
-          # Fails when the app crashed right after launch.
-          xcrun simctl terminate "${SIM_UDID}" com.inkforge.notes
-
-      - name: Collect screenshots attached by tests
-        if: always()
-        run: |
-          mkdir -p build/screenshots/tests
-          if [ -d build/InkForgeTests.xcresult ]; then
-            xcrun xcresulttool export attachments \
-              --path build/InkForgeTests.xcresult \
-              --output-path build/screenshots/tests || true
-          fi
-
-      - name: Upload iPad screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ipad-screenshots
-          path: build/screenshots
-          if-no-files-found: ignore
-          retention-days: 14
-
-  result:
-    name: iPad gate
-    if: always()
-    needs: [changes, build-xcframework]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Evaluate iPad validation gate
+      - name: Fetch the tested core
         env:
-          SCAN: ${{ needs.changes.result }}
-          REQUIRED: ${{ needs.changes.outputs.apple }}
-          BUILD: ${{ needs.build-xcframework.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$SCAN" = "success"
-          if [ "$REQUIRED" = "true" ]; then
-            test "$BUILD" = "success"
-          else
-            test "$REQUIRED" = "false" && test "$BUILD" = "skipped"
-          fi
+          gh run download 52313063237 -R "$GITHUB_REPOSITORY" -n InkCore-xcframework -D core
+          ls -R core | head -30
+          mkdir -p apple/Frameworks apple/Generated
+          cp -R core/InkCore.xcframework apple/Frameworks/
+          cp core/uniffi/ink_ffi.swift apple/Generated/
+
+      - name: Prepare the project for a free Apple account
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          python3 -m pip install --break-system-packages --quiet pyyaml
+          python3 - <<'PY'
+          import yaml
+          spec = yaml.safe_load(open("apple/project.yml"))
+          spec["targets"] = {k: v for k, v in spec["targets"].items() if k in ("InkColdBridge", "InkForgeApp")}
+          app = spec["targets"]["InkForgeApp"]
+          base = app["settings"]["base"]
+          # A free account has no iCloud, and the app does not use it yet.
+          del base["CODE_SIGN_ENTITLEMENTS"]
+          base["PRODUCT_BUNDLE_IDENTIFIER"] = "com.inkforge.notes.trial1453"
+          base["CODE_SIGN_STYLE"] = "Automatic"
+          spec["schemes"] = {"InkForgeApp": {
+              "build": {"targets": {"InkForgeApp": "all"}},
+              # Release, because a debug build is much slower to draw.
+              "run": {"config": "Release"},
+          }}
+          yaml.safe_dump(spec, open("apple/project.yml", "w"), sort_keys=False)
+          PY
+          xcodegen generate --spec apple/project.yml
+
+      - name: Check that the package builds for a real iPad
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/InkForge"
+          cp -R apple/InkForgeApp apple/InkForgeApp.xcodeproj apple/Frameworks apple/Generated "$RUNNER_TEMP/InkForge/"
+          rm -f "$RUNNER_TEMP/InkForge/InkForgeApp/InkForgeApp.entitlements"
+          cd "$RUNNER_TEMP/InkForge"
+          xcodebuild build -project InkForgeApp.xcodeproj -scheme InkForgeApp -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO | tail -5
+          ls -la
+          cd "$RUNNER_TEMP" && ditto -c -k --keepParent InkForge InkForge-Xcode.zip && ls -la InkForge-Xcode.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkForge-Xcode
+          path: ${{ runner.temp }}/InkForge-Xcode.zip
+          retention-days: 14
