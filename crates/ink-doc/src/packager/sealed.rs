@@ -294,26 +294,29 @@ impl<'a> SealedPackage<'a> {
         chunk_store::gc_checked(&self.root, &refs.chunks, &refs.pdfs)
     }
 
-    // Search only the previous versions of edited pages, and only for supplied raw digests.
+    /// Search only the previous versions of edited pages, and only for supplied raw digests. An old
+    /// blob that cannot be read is no reuse: damage there must not keep new ink off the disk.
     fn reuse(
         &mut self,
         old: &BTreeSet<String>,
         supplied: &Blobs,
         pdf: bool,
-    ) -> Result<BTreeMap<String, String>> {
+    ) -> BTreeMap<String, String> {
         let mut wanted: BTreeSet<_> = supplied.iter().map(|(h, _)| h.as_str()).collect();
         let mut found = BTreeMap::new();
         for hash in old {
             if wanted.is_empty() {
                 break;
             }
-            let raw = self.blob(&self.root.clone(), hash, pdf)?;
+            let Ok(raw) = self.blob(&self.root.clone(), hash, pdf) else {
+                continue;
+            };
             let digest = sha256_hex(&raw);
             if wanted.remove(digest.as_str()) {
                 found.insert(digest, hash.clone());
             }
         }
-        Ok(found)
+        found
     }
 
     fn put(
@@ -550,8 +553,8 @@ impl<'a> SealedPackage<'a> {
         let (mut pages, old) =
             self.prepare_pages(previous.as_ref(), &mut updated, dirty, snapshot)?;
         let mut index = Index {
-            chunks: self.reuse(&old.chunks, chunks, false)?,
-            pdfs: self.reuse(&old.pdfs, pdfs, true)?,
+            chunks: self.reuse(&old.chunks, chunks, false),
+            pdfs: self.reuse(&old.pdfs, pdfs, true),
         };
         let required = chunks
             .iter()

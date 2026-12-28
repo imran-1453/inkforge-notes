@@ -303,3 +303,46 @@ fn verify_partial_save(
     fs::write(&path, bytes).unwrap();
     previous.verify_full().unwrap();
 }
+
+#[test]
+fn new_ink_is_saved_over_a_damaged_old_chunk() {
+    let temp = Scratch(std::env::temp_dir().join(format!("sealed-damage-{}", std::process::id())));
+    let root = temp.0.join("note.lnote");
+    let mut vault = VaultSession::default();
+    vault.create("example-pass1").unwrap();
+    let base: BaseNoteMeta = serde_json::from_value(serde_json::json!({
+        "documentId":"doc","title":"t","docKind":"notebook","orderKey":"a","tags":[],
+        "strokeCountBeforeSaving":0,"pageOrder":["one"],"isLocked":true,"defaultTemplate":{},
+        "createdAtMs":1,"updatedHlc":HlcTimestamp{wall_ms:1,logical:0,replica_id:1}
+    }))
+    .unwrap();
+    let page = |attachment: &[u8]| -> PageRecord {
+        serde_json::from_value(serde_json::json!({
+            "id":"one","widthPt":595,"heightPt":842,"rotationDeg":0,"expandMarginsPt":[0,0,0,0],
+            "layers":[],"strokeCountBeforeSaving":0,"attachmentChunk":sha256_hex(attachment),
+            "ocrDirty":false,"editedAtMs":1
+        }))
+        .unwrap()
+    };
+    let blob = |data: &[u8]| (sha256_hex(data), data.to_vec());
+    let mut pkg = vault.new_package(&root, "doc").unwrap();
+    pkg.save(&base, &[page(b"old")], &[blob(b"old")], &[])
+        .unwrap();
+    let old = pkg.page("one").unwrap().attachment_chunk.unwrap();
+    let path = root.join("chunks").join(format!("{old}.zst"));
+    for damage in [true, false] {
+        if damage {
+            fs::write(&path, b"INKE damaged").unwrap();
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+        let new: &[u8] = if damage { b"new" } else { b"newer" };
+        pkg.save(&base, &[page(new)], &[blob(new)], &[]).unwrap();
+        let stored = pkg.page("one").unwrap().attachment_chunk.unwrap();
+        assert_eq!(pkg.read_chunk(&stored).unwrap(), new);
+        pkg.verify_full().unwrap();
+        if damage {
+            fs::write(root.join("chunks").join(format!("{stored}.zst")), b"x").unwrap();
+        }
+    }
+}
