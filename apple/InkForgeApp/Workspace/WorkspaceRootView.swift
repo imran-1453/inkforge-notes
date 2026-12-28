@@ -36,6 +36,7 @@ public struct WorkspaceRootView: View {
                     allowsVault: vault.status == .unlocked,
                     startsInVault: viewModel.selectedSection == .vault
                 ) { viewModel.openNote($0) }
+                .inkPageSizedSheet()
             } else {
                 QuickCreateNoteSheet(viewModel: viewModel)
             }
@@ -280,6 +281,17 @@ private struct MoveSelectedNotesSheet: View {
                     .inkMinimumTapTarget()
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// More room than the small form sheet, where the system offers it.
+    @ViewBuilder func inkPageSizedSheet() -> some View {
+        if #available(iOS 18.0, *) {
+            presentationSizing(.page)
+        } else {
+            self
         }
     }
 }

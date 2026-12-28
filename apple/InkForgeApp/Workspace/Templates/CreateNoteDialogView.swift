@@ -3,6 +3,7 @@ import UIKit
 
 public struct CreateNoteDialogView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var template: PaperTemplate
     @State private var folderID: String?
     @State private var title = ""
@@ -34,7 +35,8 @@ public struct CreateNoteDialogView: View {
     public var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                if geometry.size.width >= 700 {
+                // A sheet on an upright iPad is about 580 pt wide.
+                if geometry.size.width >= (textSize.isAccessibilitySize ? 700 : 560) {
                     let half = (geometry.size.width - 1) / 2
                     HStack(spacing: 0) {
                         ScrollView { preview }.frame(width: half)
