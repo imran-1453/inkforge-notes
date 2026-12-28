@@ -99,7 +99,7 @@ public struct ColorPickerSheet: View {
                 if !model.library.recent_colors_rgba_packed.isEmpty {
                     Text("Recent Colors").font(.subheadline).foregroundStyle(InkTheme.textSecondary)
                     LazyVGrid(columns: columns, spacing: 0) {
-                        ForEach(model.library.recent_colors_rgba_packed, id: \.self) { swatch($0) }
+                        preparedToolItems(model.library.recent_colors_rgba_packed, id: \.self) { swatch($0) }
                     }
                 }
                 Button {
@@ -120,7 +120,7 @@ public struct ColorPickerSheet: View {
 
     private var modeActions: some View {
         Group {
-            ForEach(Mode.allCases, id: \.self) { option in
+            preparedToolItems(Mode.allCases, id: \.self) { option in
                 Button { mode = option } label: {
                     Text(option.rawValue).padding(.horizontal, 8).inkMinimumTapTarget()
                         .background(mode == option ? InkTheme.accentTintFill() : Color.clear, in: Capsule())
@@ -145,7 +145,7 @@ public struct ColorPickerSheet: View {
         let start = currentPage * pageSize
         return VStack(alignment: .leading, spacing: 4) {
             Menu {
-                ForEach(model.library.palettes) { option in
+                preparedToolItems(model.library.palettes, id: \.id) { option in
                     Button {
                         model.setActivePalette(id: option.id, for: tool)
                         page = 0
@@ -163,7 +163,7 @@ public struct ColorPickerSheet: View {
             .accessibilityValue(palette?.name ?? "None")
             if let palette {
                 LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(start..<min(start + pageSize, colors.count), id: \.self) { index in
+                    preparedToolItems(start..<min(start + pageSize, colors.count), id: \.self) { index in
                         swatch(colors[index])
                             .contextMenu {
                                 Button("Replace with Current Color") { model.replaceColor(at: index, with: color, for: tool) }

@@ -73,7 +73,7 @@ public struct StickyTopFunctionBar: View {
 
     private func itemRow(_ ids: [String], byID: [String: ToolbarItemSpec]) -> some View {
         HStack(spacing: 4) {
-            ForEach(ids, id: \.self) { id in
+            preparedToolItems(ids, id: \.self) { id in
                 if let item = byID[id] {
                     ToolbarActionButton(item: item, toolbarModel: toolbarModel, accentTheme: accentTheme, circularHighlight: false, onOpenCustomization: onOpenCustomization)
                 }
@@ -154,7 +154,7 @@ struct ToolbarOverflowMenuButton: View {
         Menu {
             if !overflowIDs.isEmpty {
                 Section("More Tools") {
-                    ForEach(overflowIDs, id: \.self) { id in
+                    preparedToolItems(overflowIDs, id: \.self) { id in
                         if let item = byID[id] {
                             Button(action: item.action) {
                                 Label(item.title, systemImage: item.isSelected ? "checkmark" : item.systemImage)
@@ -168,7 +168,7 @@ struct ToolbarOverflowMenuButton: View {
             }
             if let onDockEdge {
                 Section("Pen Case Position") {
-                    ForEach(DockEdge.allCases) { edge in
+                    preparedToolItems(DockEdge.allCases, id: \.id) { edge in
                         Button { onDockEdge(edge) } label: {
                             Label("Dock to \(edge.accessibleTitle(isRightToLeft: isRTL))", systemImage: toolbarModel.dockEdge == edge ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right")
                         }

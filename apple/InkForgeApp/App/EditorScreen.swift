@@ -172,6 +172,7 @@ struct EditorScreen: View {
                     Color.clear
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
+                        // Anchor to the 1 pt source before position expands to the editor bounds.
                         .popover(item: $activePopup, arrowEdge: popupArrowEdge) { popup in
                             popupContent(for: popup)
                                 .tint(accentTheme.override.primaryColor)
