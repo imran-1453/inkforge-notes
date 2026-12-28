@@ -59,6 +59,11 @@ public final class PalmRejectionEngine: ContactFilter {
         !radiusPt.isFinite || radiusPt >= sensitivity.radiusThresholdPt
     }
 
+    /// While the pencil writes and shortly after: fingers are then most likely the writing hand.
+    public func isWritingHandNear(at timestamp: TimeInterval) -> Bool {
+        isPencilSeenInSession && timestamp - lastPencilContactTime < Self.postPencilCooldownSec
+    }
+
     public func classify(
         _ touch: UITouch,
         allTouchesCount: Int,
@@ -92,7 +97,7 @@ public final class PalmRejectionEngine: ContactFilter {
             return .rejectAsPalm
         }
         if activeTouchCount >= 2 { return .scrollOrPan }
-        if isPencilSeenInSession && (timestamp - lastPencilContactTime < Self.postPencilCooldownSec) {
+        if isWritingHandNear(at: timestamp) {
             return .rejectAsPalm
         }
         if isPencilSeenInSession && !allowDrawWithFinger { return .scrollOrPan }

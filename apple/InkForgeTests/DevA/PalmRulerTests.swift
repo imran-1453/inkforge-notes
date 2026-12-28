@@ -37,7 +37,10 @@ final class PalmRulerTests: XCTestCase {
         let clock = FakeClock(now: 10.0)
         let engine = PalmRejectionEngine(sensitivity: .medium, clock: { clock.now })
 
+        XCTAssertFalse(engine.isWritingHandNear(at: 0.1), "No pencil yet: a finger tap may undo")
         XCTAssertTrue(engine.mayDraw(source: .pencil, contactRadius: 1))
+        XCTAssertTrue(engine.isWritingHandNear(at: 10.2), "Knuckles next to the pencil must not undo")
+        XCTAssertFalse(engine.isWritingHandNear(at: 10.4))
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.200), .rejectAsPalm)
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.349), .rejectAsPalm)
         XCTAssertEqual(engine.classify(source: .finger, contactRadius: 20, activeTouchCount: 1, at: 10.351), .scrollOrPan)

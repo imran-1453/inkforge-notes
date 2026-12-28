@@ -247,14 +247,14 @@ private final class PalmGuardedTapRecognizer: UITapGestureRecognizer {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if hasActivePalm(in: event) || gate.began(contacts(from: touches), palmThresholdPt: threshold) == .failed {
+        if isWritingHand(in: event) || gate.began(contacts(from: touches), palmThresholdPt: threshold) == .failed {
             reject(); return
         }
         super.touchesBegan(touches, with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        if hasActivePalm(in: event) || gate.moved(contacts(from: touches), palmThresholdPt: threshold) == .failed {
+        if isWritingHand(in: event) || gate.moved(contacts(from: touches), palmThresholdPt: threshold) == .failed {
             reject(); return
         }
         super.touchesMoved(touches, with: event)
@@ -263,7 +263,7 @@ private final class PalmGuardedTapRecognizer: UITapGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         let outcome = gate.ended(contacts(from: touches), palmThresholdPt: threshold)
         let expected: MultiFingerTapOutcome = (numberOfTouchesRequired == 2) ? .undo : .redo
-        if hasActivePalm(in: event) || outcome == .failed || (outcome != .pending && outcome != expected) {
+        if isWritingHand(in: event) || outcome == .failed || (outcome != .pending && outcome != expected) {
             reject(); return
         }
         super.touchesEnded(touches, with: event)
@@ -293,10 +293,14 @@ private final class PalmGuardedTapRecognizer: UITapGestureRecognizer {
         }
     }
 
-    private func hasActivePalm(in event: UIEvent) -> Bool {
-        event.allTouches?.contains {
-            $0.phase != .ended && $0.phase != .cancelled && $0.type == .direct
-                && palmRejection.isPalmRadius($0.majorRadius)
+    /// The knuckles of the writing hand are small enough to look like a tap, so an undo could
+    /// take back what the pencil has just written.
+    private func isWritingHand(in event: UIEvent) -> Bool {
+        if palmRejection.isWritingHandNear(at: event.timestamp) { return true }
+        return event.allTouches?.contains {
+            $0.phase != .ended && $0.phase != .cancelled
+                && ($0.type == .pencil
+                    || ($0.type == .direct && palmRejection.isPalmRadius($0.majorRadius)))
         } ?? false
     }
 }
