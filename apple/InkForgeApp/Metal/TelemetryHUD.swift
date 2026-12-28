@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 import os
 import SwiftUI
@@ -56,7 +55,8 @@ private final class TelemetryFrameSampler: Sendable {
         stateLock.withLock { state in
             if state.lastTimestampSec > 0 {
                 let delta = timestampSec - state.lastTimestampSec
-                if delta.isFinite, delta > 0.0001, delta < 1.0 { state.frameDelta.append(delta) }
+                // After a longer gap the pen was held still or lifted: that says nothing about frames.
+                if delta.isFinite, delta > 0.0001, delta < 0.1 { state.frameDelta.append(delta) }
             }
             if timestampSec.isFinite, timestampSec > 0 { state.lastTimestampSec = timestampSec }
             state.cpuMicros.append(cpuMicros)
@@ -162,8 +162,17 @@ public final class TelemetryHUDModel: ObservableObject {
             clampedRenders: render.clampedRenders + UInt64(max(0, canvas.clampedRenders)),
             droppedFrames: max(render.droppedFrames, frameTelemetry?.droppedFrames ?? 0),
             stallCount: watchdog?.stallCount ?? 0,
-            tripwireViolations: MainThreadTripwire.violationCount
+            tripwireViolations: Self.tripwireViolations
         )
+    }
+
+    /// Only debug builds carry the tripwire.
+    private nonisolated static var tripwireViolations: UInt64 {
+        #if DEBUG
+        MainThreadTripwire.violationCount
+        #else
+        0
+        #endif
     }
 
     public func refresh() { snapshot = captureSnapshot() }
@@ -266,4 +275,3 @@ public struct TelemetryHUD: View {
         return InkTheme.statusSuccess
     }
 }
-#endif
