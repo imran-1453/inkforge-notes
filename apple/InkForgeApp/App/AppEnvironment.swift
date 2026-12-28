@@ -6,6 +6,7 @@ struct AppServices {
     let resources: CanvasResources
     let library: any NoteLibrary
     let appearance: AppearanceSettings
+    let tools: EditorTools
     /// One for all notes and windows: once a pencil was seen, fingers draw nowhere.
     let contactFilter: PencilFirstFilter
     let telemetry: TelemetryHUDModel
@@ -109,12 +110,14 @@ final class AppEnvironment {
         } catch {
             throw NoteLibraryError.storage("The settings could not be opened. (\(error))")
         }
-        // Read before the first screen appears, so that it never flashes in the wrong colors.
+        // Read before the first screen appears, so that it never flashes in the wrong colors or tools.
         let config = await appearanceStorage.load()
+        let loadedTools = await EditorTools.load(from: appearanceStorage)
         return AppServices(
             resources: resources,
             library: library,
             appearance: await AppearanceSettings(config: config, storage: appearanceStorage),
+            tools: await EditorTools(loaded: loadedTools, storage: appearanceStorage),
             contactFilter: contactFilter,
             telemetry: telemetry,
             vault: await VaultController(
