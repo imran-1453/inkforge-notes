@@ -168,20 +168,12 @@ public final class ArcMenuView: UIView {
                 withDuration: prefersReducedMotion ? 0.15 : 0.22, delay: 0,
                 usingSpringWithDamping: prefersReducedMotion ? 1.0 : 0.82,
                 initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]
-            ) { [weak self] in
-                self?.wheelView.alpha = 1
-                self?.wheelView.transform = .identity
-            }
-        } else {
-            wheelView.alpha = 1; wheelView.transform = .identity
-        }
+            ) { [weak self] in self?.wheelView.alpha = 1; self?.wheelView.transform = .identity }
+        } else { wheelView.alpha = 1; wheelView.transform = .identity }
         UIAccessibility.post(notification: .layoutChanged, argument: wheelView)
     }
 
-    public func toggle(
-        at pointInContainer: CGPoint, in container: UIView,
-        configuration: ArcMenuConfiguration, animated: Bool = true
-    ) {
+    public func toggle(at pointInContainer: CGPoint, in container: UIView, configuration: ArcMenuConfiguration, animated: Bool = true) {
         if isPresented { dismiss(animated: animated) }
         else { present(at: pointInContainer, in: container, configuration: configuration, animated: animated) }
     }
@@ -193,13 +185,10 @@ public final class ArcMenuView: UIView {
         isPresented = false; isUserInteractionEnabled = false; accessibilityElementsHidden = true
         guard animated else { finishDismiss(token: token); return }
         UIView.animate(
-            withDuration: prefersReducedMotion ? 0.12 : 0.16, delay: 0,
-            options: [.curveEaseIn, .beginFromCurrentState],
+            withDuration: prefersReducedMotion ? 0.12 : 0.16, delay: 0, options: [.curveEaseIn, .beginFromCurrentState],
             animations: { [weak self] in
                 self?.wheelView.alpha = 0
-                if self?.prefersReducedMotion == false {
-                    self?.wheelView.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
-                }
+                if self?.prefersReducedMotion == false { self?.wheelView.transform = CGAffineTransform(scaleX: 0.90, y: 0.90) }
             },
             completion: { [weak self] _ in self?.finishDismiss(token: token) }
         )
@@ -328,7 +317,13 @@ public final class ArcMenuView: UIView {
         let colorCenters = ArcMenuLayout.colorCenters(count: config.quickColors.count, around: hub)
         for (idx, color) in config.quickColors.enumerated() {
             let selected = config.selectedColorIndex == idx
-            let btn = makeRoundButton(center: colorCenters[idx], diameter: 28, fill: color, border: selected ? accent : divider, selected: selected)
+            let btn = makeRoundButton(center: colorCenters[idx], diameter: 26, fill: color, border: divider, selected: false)
+            if selected {
+                let ring = UIView(frame: CGRect(x: 5, y: 5, width: 34, height: 34))
+                ring.isUserInteractionEnabled = false; ring.layer.cornerRadius = 17
+                ring.layer.borderColor = accent.cgColor; ring.layer.borderWidth = 2.0
+                btn.addSubview(ring)
+            }
             btn.accessibilityLabel = "Color \(idx + 1)"
             btn.accessibilityIdentifier = "arcMenu.color.\(idx)"
             if selected { btn.accessibilityTraits.insert(.selected) }

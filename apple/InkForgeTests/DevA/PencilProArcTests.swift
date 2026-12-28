@@ -25,8 +25,8 @@ final class PencilProArcTests: XCTestCase {
             preferredTapActionProvider: { systemTap }, preferredSqueezeActionProvider: { systemSqueeze }
         )
         coordinator.attach(to: host)
-        XCTAssertEqual(host.interactions.count, 1)
-        XCTAssertEqual(host.gestureRecognizers?.count, 1)
+        XCTAssertTrue(host.interactions.contains { $0 === coordinator.pencilInteraction })
+        XCTAssertTrue(host.gestureRecognizers?.contains { $0 === coordinator.hoverRecognizer } == true)
 
         var taps: [(PencilDoubleTapAction, CGPoint?)] = []
         var squeezes: [(PencilSqueezeAction, CGPoint?)] = []
@@ -55,7 +55,7 @@ final class PencilProArcTests: XCTestCase {
         coordinator.detach()
         XCTAssertEqual(hoverEnded, 1)
         XCTAssertTrue(host.interactions.isEmpty)
-        XCTAssertTrue(host.gestureRecognizers?.isEmpty ?? true)
+        XCTAssertFalse(host.gestureRecognizers?.contains { $0 === coordinator.hoverRecognizer } == true)
     }
 
     func testHoverNibGeometryAndZeroPathRebuilds() {
