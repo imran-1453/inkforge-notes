@@ -97,9 +97,6 @@ impl From<DocError> for InkCoreError {
     fn from(err: DocError) -> Self {
         match err {
             DocError::CryptoAuthFailed => Self::CryptoAuthFailed,
-            DocError::CorruptPackage => Self::CorruptPackage {
-                detail: err.to_string(),
-            },
             DocError::UnsupportedFormat {
                 required_reader,
                 max_supported,
@@ -113,7 +110,8 @@ impl From<DocError> for InkCoreError {
                 expected_strokes: u64::from(expected),
                 actual_strokes: u64::from(actual),
             },
-            DocError::MissingManifest
+            DocError::CorruptPackage
+            | DocError::MissingManifest
             | DocError::MalformedManifest(_)
             | DocError::MissingBaseNote
             | DocError::MalformedBaseNote(_)

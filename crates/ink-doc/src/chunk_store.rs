@@ -22,7 +22,7 @@ pub const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Largest `.zst` file a chunk of [`MAX_DECOMPRESSED_CHUNK_BYTES`] can become (`ZSTD_compressBound`
 /// plus frame overhead). Anything bigger is damaged or hostile and is not read.
-const MAX_COMPRESSED_CHUNK_BYTES: u64 =
+pub(crate) const MAX_COMPRESSED_CHUNK_BYTES: u64 =
     (MAX_DECOMPRESSED_CHUNK_BYTES + (MAX_DECOMPRESSED_CHUNK_BYTES >> 8) + 1024) as u64;
 
 /// Computes the canonical lowercase 64-character SHA-256 hex digest of `bytes`.
@@ -113,8 +113,8 @@ pub fn put_chunk_checked(
 /// Reads and decompresses `chunks/<hash>.zst`, enforcing the size caps and verifying
 /// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
 pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
+    crate::packager::require_plain(package_dir)?;
     let path = chunk_path(package_dir, hash)?;
-    path_guard::check_package_dir(package_dir, "chunks")?;
     let damaged = || DocError::ChunkChecksumMismatch {
         hash: hash.to_owned(),
     };
@@ -212,7 +212,7 @@ fn gc_dir_with_suffix(
     Ok(removed)
 }
 
-fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
+pub(crate) fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_COMPRESSION_LEVEL)?;
     encoder.include_checksum(true)?;
     encoder.write_all(raw_payload)?;
@@ -220,7 +220,7 @@ fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
     Ok(compressed)
 }
 
-fn decompress_zstd_capped(compressed: &[u8]) -> Result<Vec<u8>, io::Error> {
+pub(crate) fn decompress_zstd_capped(compressed: &[u8]) -> Result<Vec<u8>, io::Error> {
     let decoder = zstd::stream::read::Decoder::new(compressed)?;
     let limit = (MAX_DECOMPRESSED_CHUNK_BYTES as u64).saturating_add(1);
     let mut limited = decoder.take(limit);

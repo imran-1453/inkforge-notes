@@ -1,6 +1,8 @@
 //! Clean-room `.lnote` (`packageV2`) container packager with copy-on-write generation-stamped
 //! atomic multi-file commits (`T-024`, `docs/specs/05_document_format_storage_and_undo.md`).
 
+pub mod sealed;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -160,13 +162,37 @@ impl LnotePackager {
                 },
             );
         };
-        let manifest = parse_manifest(&raw, max_supported)?;
+        let manifest = Self::parse_manifest(&raw, max_supported)?;
         let wrapped = path_guard::metadata_without_links(&package_dir.join(HEADER))?.is_some();
         if manifest.encrypted_vault != wrapped
             || (wrapped && manifest.min_reader < crate::VAULT_READER)
         {
             return Err(DocError::CorruptPackage);
         }
+        Ok(manifest)
+    }
+
+    pub(crate) fn parse_manifest(
+        raw: &[u8],
+        max_supported: u32,
+    ) -> Result<LnoteManifest, DocError> {
+        // Check `minReader` on the raw JSON object BEFORE strict struct deserialization so
+        // future format versions that add/rename fields still fail cleanly with `UnsupportedFormat`.
+        let value: serde_json::Value = serde_json::from_slice(raw)
+            .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
+        if let Some(min_reader_raw) = value.get("minReader").and_then(serde_json::Value::as_u64) {
+            let required_reader = u32::try_from(min_reader_raw).unwrap_or(u32::MAX);
+            if required_reader > max_supported {
+                return Err(DocError::UnsupportedFormat {
+                    required_reader,
+                    max_supported,
+                });
+            }
+        }
+
+        let manifest: LnoteManifest = serde_json::from_value(value)
+            .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
+        manifest.validate_reader_gate_with_max(max_supported)?;
         Ok(manifest)
     }
 
@@ -195,8 +221,8 @@ impl LnotePackager {
     /// Loads `page_id` from the active generation file (`pages/p{id}.v{gen}.lpage` or legacy
     /// `pages/{id}.lpage`), validating schema invariants and `stroke_count_before_saving`.
     pub fn load_page(package_dir: &Path, page_id: &str) -> Result<PageRecord, DocError> {
-        validate_page_id_safe(page_id)?;
         let base = Self::open_basenote(package_dir)?;
+        validate_page_id_safe(page_id)?;
         let generation = base.page_generations.get(page_id).copied();
         let page = read_page_raw(package_dir, page_id, generation)?;
 
@@ -491,27 +517,6 @@ impl LnotePackager {
     ) -> Result<LnoteManifest, DocError> {
         crate::zip_envelope::import_zip_envelope(zip_path, dest_package_dir)
     }
-}
-
-pub(crate) fn parse_manifest(raw: &[u8], max_supported: u32) -> Result<LnoteManifest, DocError> {
-    // Check `minReader` on the raw JSON object BEFORE strict struct deserialization so
-    // future format versions that add/rename fields still fail cleanly with `UnsupportedFormat`.
-    let value: serde_json::Value =
-        serde_json::from_slice(raw).map_err(|err| DocError::MalformedManifest(err.to_string()))?;
-    if let Some(min_reader_raw) = value.get("minReader").and_then(serde_json::Value::as_u64) {
-        let required_reader = u32::try_from(min_reader_raw).unwrap_or(u32::MAX);
-        if required_reader > max_supported {
-            return Err(DocError::UnsupportedFormat {
-                required_reader,
-                max_supported,
-            });
-        }
-    }
-
-    let manifest: LnoteManifest = serde_json::from_value(value)
-        .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
-    manifest.validate_reader_gate_with_max(max_supported)?;
-    Ok(manifest)
 }
 
 fn ensure_package_dirs(package_dir: &Path) -> Result<(), DocError> {
@@ -936,6 +941,9 @@ pub(crate) fn read_page_raw(
     let file_name = page_filename(page_id, generation);
     let raw = path_guard::read_file(&package_dir.join("pages").join(&file_name))?
         .ok_or_else(|| DocError::MissingPage(page_id.to_owned()))?;
+    if raw.starts_with(b"INKE") {
+        return Err(DocError::CorruptPackage);
+    }
     let page: PageRecord = serde_json::from_slice(&raw)
         .map_err(|err| DocError::MalformedPage(page_id.to_owned(), err.to_string()))?;
     page.validate()?;

@@ -536,17 +536,17 @@ fn format_unix_secs_iso8601(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-struct RecoveryCleanupGuard {
+pub(crate) struct RecoveryCleanupGuard {
     path: PathBuf,
     armed: bool,
 }
 
 impl RecoveryCleanupGuard {
-    const fn new(path: PathBuf) -> Self {
+    pub(crate) const fn new(path: PathBuf) -> Self {
         Self { path, armed: true }
     }
 
-    fn defuse(&mut self) {
+    pub(crate) fn defuse(&mut self) {
         self.armed = false;
     }
 }

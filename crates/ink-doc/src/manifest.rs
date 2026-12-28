@@ -17,7 +17,7 @@ pub const CURRENT_FORMAT_VERSION: u32 = 2;
 pub const VAULT_READER: u32 = 4;
 
 /// Highest `minReader` version this reader implementation can safely open.
-pub const MAX_READABLE_FORMAT_VERSION: u32 = 3;
+pub const MAX_READABLE_FORMAT_VERSION: u32 = VAULT_READER;
 
 /// Minimum reader version required to open a package without silent data loss.
 pub const MIN_READER_VERSION: u32 = 2;
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(FORMAT_ID, "lnote-packageV2");
         assert_eq!(FORMAT_VERSION, 2);
         assert_eq!(CURRENT_FORMAT_VERSION, 2);
-        assert_eq!(MAX_READABLE_FORMAT_VERSION, 3);
+        assert_eq!(MAX_READABLE_FORMAT_VERSION, 4);
         assert_eq!(MIN_READER_VERSION, 2);
         assert_eq!(MIN_WRITER_READER_VERSION, 2);
         assert_eq!(MIN_READER_VERSION_INKB_V2, 3);
