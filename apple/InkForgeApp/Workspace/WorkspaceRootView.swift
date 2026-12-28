@@ -40,7 +40,7 @@ public struct WorkspaceRootView: View {
                 QuickCreateNoteSheet(viewModel: viewModel)
             }
         }
-        .sheet(item: $viewModel.vaultSheet, onDismiss: viewModel.vaultSheetWasClosed) { sheet in
+        .sheet(item: $viewModel.vaultSheet, onDismiss: { viewModel.vaultSheetWasClosed() }) { sheet in
             if let vault = viewModel.vault {
                 switch sheet {
                 case .setUp: VaultSetupSheet(controller: vault)

@@ -111,7 +111,7 @@ actor RustNoteLibrary: NoteLibrary {
                 id: $0.pageId,
                 size: CGSize(width: CGFloat($0.widthPt), height: CGFloat($0.heightPt)),
                 // Paper that cannot be read is shown blank. The note itself must open.
-                paper: try? PaperTemplate(json: $0.templateJson)
+                paper: try? PaperTemplate(json: $0.templateSpecJson)
             )
         }
     }
