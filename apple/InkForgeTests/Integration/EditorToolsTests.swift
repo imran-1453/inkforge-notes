@@ -171,18 +171,19 @@ final class EditorToolsTests: XCTestCase {
         let document = StubDocument(pageCount: 2)
         let tools = EditorTools()
         let pages = EditorPages(
-            document: document, resources: resources, contactFilter: PencilFirstFilter(), tools: tools
+            document: document, resources: resources, contactFilter: PalmRejectionEngine(), tools: tools
         )
         defer { pages.close() }
 
         let page1 = pages.show(document.pages[0])
         XCTAssertEqual(page1.session.brush.brush_kind, 0)
         XCTAssertFalse(page1.touchView.options.isEraserSelected)
-        XCTAssertFalse(page1.touchView.options.isHoldToEraseEnabled)
+        XCTAssertTrue(page1.touchView.options.isHoldToEraseEnabled)
 
         XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
         XCTAssertTrue(tools.penCase.setAutoDeselectAfterUse(true))
         XCTAssertTrue(tools.penCase.setHoldToEraseSensitivity(75))
+        XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(false))
         XCTAssertTrue(tools.penCase.switchToEraser())
         XCTAssertTrue(tools.penCase.setEraserMode(.precision))
         XCTAssertTrue(tools.penCase.setEraserRadius(28))
@@ -209,6 +210,11 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertFalse(page2.touchView.options.isHoldToEraseEnabled)
         XCTAssertEqual(page2.touchView.options.holdToEraseSensitivity, 75)
         XCTAssertNotNil(page2.touchView.onOneShotEraserUsed)
+        XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(true))
+        for page in [page1, page2] {
+            XCTAssertTrue(page.touchView.options.isHoldToEraseEnabled)
+            XCTAssertFalse(page.touchView.options.allowsFingerHoldToErase)
+        }
 
         // Switching tools during a running stroke keeps that stroke intact and applies to the next.
         let isReady = await eventually {
@@ -257,7 +263,7 @@ final class EditorToolsTests: XCTestCase {
         )
         let services = AppServices(
             resources: resources, library: library, appearance: appearance, tools: tools,
-            contactFilter: PencilFirstFilter(), telemetry: health.telemetry,
+            contactFilter: PalmRejectionEngine(), telemetry: health.telemetry,
             vault: vault, openEditors: OpenEditors()
         )
 

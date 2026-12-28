@@ -8,6 +8,7 @@ public struct InkTouchOptions: Sendable, Equatable {
     public var brushFlags: UInt32 = 0
     /// `EraserPreferences.hold_to_erase_enabled`
     public var isHoldToEraseEnabled = true
+    var allowsFingerHoldToErase = true
     /// `EraserPreferences.hold_to_erase_sensitivity`, 0...100. Higher needs less pressure.
     public var holdToEraseSensitivity: UInt8 = 50
 
@@ -160,7 +161,7 @@ final class InkStrokeMachine {
     }
 
     weak var handler: (any InkInputHandler)?
-    var filter: any ContactFilter = PencilFirstFilter()
+    var filter: any ContactFilter = PalmRejectionEngine()
     var options = InkTouchOptions()
     var onOneShotEraserUsed: (() -> Void)?
 
@@ -219,6 +220,7 @@ final class InkStrokeMachine {
         let isEraser = options.isEraserSelected
         guard beginInk(samples, source: contact.source, erasing: isEraser) else { return }
         let mayTurnIntoEraser = options.isHoldToEraseEnabled && !isEraser
+            && (contact.source == .pencil || options.allowsFingerHoldToErase)
         stroke = Stroke(
             contact: contact,
             start: start,
@@ -368,16 +370,5 @@ final class InkStrokeMachine {
         if beginInk([start], source: eraser.contact.source, erasing: true) {
             stroke = eraser
         }
-    }
-}
-
-/// Used until T-020 brings palm rejection: fingers draw only while no pencil has been seen.
-@MainActor
-final class PencilFirstFilter: ContactFilter {
-    private var hasSeenPencil = false
-
-    func mayDraw(source: InkInputSource, contactRadius: Double) -> Bool {
-        if source == .pencil { hasSeenPencil = true }
-        return source == .pencil || !hasSeenPencil
     }
 }

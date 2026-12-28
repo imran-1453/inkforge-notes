@@ -247,15 +247,19 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertTrue(items.contains { $0["Key"] as? String == AppHealth.showsPanelKey })
     }
 
-    func testHoldingStillNeverErasesAndNotesShareThePencil() async throws {
+    func testNotesSharePalmRejectionAndKeepFingerHoldFromErasing() async throws {
         let bench = try await Bench()
-        let filter = PencilFirstFilter()
+        let filter = PalmRejectionEngine()
         XCTAssertTrue(filter.mayDraw(source: .finger, contactRadius: 5))
         let notes = [TestNote(), TestNote()]
         let views = notes.map { note in
             bench.makePages(of: note, contactFilter: filter).show(note.pages[0]).touchView
         }
-        XCTAssertEqual(views.map { $0.options.isHoldToEraseEnabled }, [false, false])
+        XCTAssertTrue(views.allSatisfy { $0.contactFilter === filter })
+        XCTAssertTrue(views.allSatisfy { $0.options.isHoldToEraseEnabled })
+        XCTAssertTrue(views.allSatisfy { !$0.options.allowsFingerHoldToErase })
+        XCTAssertFalse(views[0].contactFilter.mayDraw(source: .finger, contactRadius: 100))
+        XCTAssertTrue(views[1].contactFilter.mayDraw(source: .finger, contactRadius: 5))
         XCTAssertTrue(views[0].contactFilter.mayDraw(source: .pencil, contactRadius: 1))
         XCTAssertFalse(views[1].contactFilter.mayDraw(source: .finger, contactRadius: 5))
     }
@@ -1044,7 +1048,7 @@ private final class Bench {
     }
 
     func makePages(
-        of note: TestNote, contactFilter: PencilFirstFilter = PencilFirstFilter(),
+        of note: TestNote, contactFilter: PalmRejectionEngine = PalmRejectionEngine(),
         memory: MemoryBudgetGuard = MemoryBudgetGuard()
     ) -> EditorPages {
         EditorPages(

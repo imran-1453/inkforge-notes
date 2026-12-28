@@ -8,7 +8,7 @@ struct AppServices {
     let appearance: AppearanceSettings
     let tools: EditorTools
     /// One for all notes and windows: once a pencil was seen, fingers draw nowhere.
-    let contactFilter: PencilFirstFilter
+    let contactFilter: PalmRejectionEngine
     let telemetry: TelemetryHUDModel
     /// One for all windows, like the vault itself.
     let vault: VaultController
@@ -30,7 +30,7 @@ final class AppEnvironment {
     @ObservationIgnored private let editors = NSMapTable<NSString, AnyObject>.strongToWeakObjects()
     @ObservationIgnored private var isStarting = false
     private let frames = FrameSynchronizer()
-    private let contactFilter = PencilFirstFilter()
+    private let contactFilter = PalmRejectionEngine()
     private let health: AppHealth
     private let openEditors = OpenEditors()
 
@@ -39,6 +39,7 @@ final class AppEnvironment {
         frames.installLifecycleObservers()
         health = AppHealth(frames: frames)
         health.start()
+        contactFilter.loadSensitivity()
     }
 
     /// Call it again after a failure to retry.
@@ -89,7 +90,7 @@ final class AppEnvironment {
     }
 
     private nonisolated static func makeServices(
-        frames: FrameSynchronizer, contactFilter: PencilFirstFilter, telemetry: TelemetryHUDModel,
+        frames: FrameSynchronizer, contactFilter: PalmRejectionEngine, telemetry: TelemetryHUDModel,
         openEditors: OpenEditors
     ) async throws -> AppServices {
         let context = try MetalDeviceContext.shared()
