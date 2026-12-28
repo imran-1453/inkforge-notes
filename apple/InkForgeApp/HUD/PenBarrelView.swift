@@ -44,7 +44,12 @@ public struct PenBarrelView: View, Equatable {
     }
 
     public var body: some View {
-        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
+        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false, renderer: Self.makeRenderer(spec: spec))
+            .accessibilityHidden(true)
+    }
+
+    private nonisolated static func makeRenderer(spec: PenBarrelSpec) -> (inout GraphicsContext, CGSize) -> Void {
+        { context, size in
             var ctx = context
             let w: CGFloat = 28, h: CGFloat = 52
             if spec.orientation == .vertical {
@@ -56,13 +61,13 @@ public struct PenBarrelView: View, Equatable {
                 ctx.translateBy(x: (size.width - w * s) * 0.5, y: (size.height - h * s) * 0.5); ctx.scaleBy(x: s, y: s)
             }
             // 5 layers (Spec 09 §2.2): L4 barrel -> L3 color/opacity -> L2 collar/state -> L1 nib -> L5 badge.
-            drawBarrelBody(&ctx); drawColorBand(&ctx); drawCollar(&ctx); drawNib(&ctx); drawPatternBadge(&ctx)
+            drawBarrelBody(&ctx, spec: spec); drawColorBand(&ctx, spec: spec); drawCollar(&ctx, spec: spec)
+            drawNib(&ctx, spec: spec); drawPatternBadge(&ctx, spec: spec)
         }
-        .accessibilityHidden(true)
     }
 
     // Layer 4: 3D cylindrical shaded barrel body.
-    private func drawBarrelBody(_ ctx: inout GraphicsContext) {
+    private nonisolated static func drawBarrelBody(_ ctx: inout GraphicsContext, spec: PenBarrelSpec) {
         let body = Path(roundedRect: CGRect(x: 6, y: 18, width: 16, height: 33), cornerRadius: 4)
         let stops: [Gradient.Stop] = spec.isDark
             ? [.init(color: Color(red: 0.22, green: 0.24, blue: 0.28), location: 0), .init(color: Color(red: 0.37, green: 0.40, blue: 0.46), location: 0.32), .init(color: Color(red: 0.15, green: 0.17, blue: 0.20), location: 1)]
@@ -73,7 +78,7 @@ public struct PenBarrelView: View, Equatable {
     }
 
     // Layer 3: Live ink color band with opacity checkerboard when translucent.
-    private func drawColorBand(_ ctx: inout GraphicsContext) {
+    private nonisolated static func drawColorBand(_ ctx: inout GraphicsContext, spec: PenBarrelSpec) {
         let band = CGRect(x: 6.4, y: 22.5, width: 15.2, height: 6.5)
         let u = InkPackedColor.unpack(spec.rgbaPacked), alpha = min(Double(spec.opacity), u.alpha)
         if alpha < 0.96 && spec.kind.supportsColorStrip {
@@ -87,7 +92,7 @@ public struct PenBarrelView: View, Equatable {
     }
 
     // Layer 2: Metallic collar + selection highlight bar.
-    private func drawCollar(_ ctx: inout GraphicsContext) {
+    private nonisolated static func drawCollar(_ ctx: inout GraphicsContext, spec: PenBarrelSpec) {
         let collar = Path(roundedRect: CGRect(x: 7, y: 14.5, width: 14, height: 4), cornerRadius: 1.4)
         let grad = Gradient(colors: spec.isDark ? [Color(white: 0.42), Color(white: 0.72), Color(white: 0.32)] : [Color(white: 0.60), Color(white: 0.94), Color(white: 0.52)])
         ctx.fill(collar, with: .linearGradient(grad, startPoint: CGPoint(x: 7, y: 14), endPoint: CGPoint(x: 21, y: 14)))
@@ -97,7 +102,7 @@ public struct PenBarrelView: View, Equatable {
     }
 
     // Layer 1: Kind-specific nib / tip vector geometry.
-    private func drawNib(_ ctx: inout GraphicsContext) {
+    private nonisolated static func drawNib(_ ctx: inout GraphicsContext, spec: PenBarrelSpec) {
         let ink = InkPackedColor.color(from: spec.rgbaPacked, ignoreAlpha: true)
         let metal = spec.isDark ? Color(white: 0.76) : Color(white: 0.44)
         switch spec.kind {
@@ -146,7 +151,7 @@ public struct PenBarrelView: View, Equatable {
     }
 
     // Layer 5: Pattern / texture / eraser-mode mini badge.
-    private func drawPatternBadge(_ ctx: inout GraphicsContext) {
+    private nonisolated static func drawPatternBadge(_ ctx: inout GraphicsContext, spec: PenBarrelSpec) {
         let fg = spec.isDark ? Color.white.opacity(0.82) : Color.black.opacity(0.65)
         switch spec.kind {
         case .eraser:
@@ -169,11 +174,11 @@ public struct PenBarrelView: View, Equatable {
         }
     }
 
-    private func poly(_ pts: [(CGFloat, CGFloat)]) -> Path {
+    private nonisolated static func poly(_ pts: [(CGFloat, CGFloat)]) -> Path {
         var p = Path(); guard let f = pts.first else { return p }
         p.move(to: CGPoint(x: f.0, y: f.1)); for pt in pts.dropFirst() { p.addLine(to: CGPoint(x: pt.0, y: pt.1)) }; p.closeSubpath(); return p
     }
-    private func seg(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) -> Path {
+    private nonisolated static func seg(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) -> Path {
         var p = Path(); p.move(to: CGPoint(x: a.0, y: a.1)); p.addLine(to: CGPoint(x: b.0, y: b.1)); return p
     }
 }

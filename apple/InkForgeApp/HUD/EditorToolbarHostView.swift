@@ -33,9 +33,38 @@ struct MaxSizeLayout: Layout {
     }
 }
 
+private struct ToolbarFrameReporterKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String, CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var toolbarFrameReporter: (@MainActor @Sendable (String, CGRect) -> Void)? {
+        get { self[ToolbarFrameReporterKey.self] }
+        set { self[ToolbarFrameReporterKey.self] = newValue }
+    }
+}
+
+private struct ReportToolbarFrameModifier: ViewModifier {
+    let id: String
+    @State private var globalFrame: CGRect = .zero
+    @Environment(\.toolbarFrameReporter) private var reporter
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                if globalFrame != frame { globalFrame = frame }
+                reporter?(id, frame)
+            }
+            .onDisappear { reporter?(id, .zero) }
+            .preference(key: ToolbarBarFramesKey.self, value: globalFrame.isEmpty ? [:] : [id: globalFrame])
+    }
+}
+
 extension View {
     func reportToolbarFrame(_ id: String) -> some View {
-        background(GeometryReader { proxy in Color.clear.allowsHitTesting(false).preference(key: ToolbarBarFramesKey.self, value: [id: proxy.frame(in: .global)]) })
+        modifier(ReportToolbarFrameModifier(id: id))
     }
 }
 
@@ -53,6 +82,7 @@ public struct EditorToolbarHostView<Content: View>: View {
     private let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingCustomizationSheet = false
+    @State private var hostSize: CGSize = .zero
 
     public init(toolbarModel: ToolbarModel, penCaseModel: PenCaseModel, availableItems: [ToolbarItemSpec], accentTheme: InkAccentTheme = InkTheme.defaultAccent, showsToolbar: Bool = true, allowedToolKinds: Set<PenSlotKind> = Set(PenSlotKind.allCases), allowedEraserModes: [EraserMode] = EraserMode.allCases, onOpenSlotSettings: ((PenSlotPayload) -> Void)? = nil, onRequestAddTool: (() -> Void)? = nil, onRequestThicknessPopover: ((Int, Float) -> Void)? = nil, onRequestAddColor: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.toolbarModel = toolbarModel
@@ -69,9 +99,14 @@ public struct EditorToolbarHostView<Content: View>: View {
     public var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                if hostSize != newSize { hostSize = newSize }
+            }
             .overlay {
-                if showsToolbar {
-                    GeometryReader { proxy in hudOverlay(size: proxy.size, safeAreaInsets: EdgeInsets()) }
+                if showsToolbar, hostSize.width > 0, hostSize.height > 0 {
+                    hudOverlay(size: hostSize, safeAreaInsets: EdgeInsets())
                 }
             }
             .sheet(isPresented: $showingCustomizationSheet) {
