@@ -366,6 +366,8 @@ struct OpenDocumentState {
     basenote: BaseNoteMeta,
     pages: HashMap<String, PageRecord>,
     pending_strokes: HashMap<String, Vec<PageStrokeRecord>>,
+    // A present key with no value explicitly clears the legacy SQLite override.
+    pending_templates: HashMap<String, Option<TemplateValue>>,
     needs_storage_reconcile: bool,
 }
 
@@ -482,6 +484,7 @@ impl DocumentSession {
             basenote,
             pages: HashMap::from([(page_id, first_page)]),
             pending_strokes: HashMap::new(),
+            pending_templates: HashMap::new(),
             needs_storage_reconcile: false,
         };
         lock_or_err(&self.sessions)?.insert(doc_id, Arc::new(Mutex::new(state)));
@@ -522,13 +525,14 @@ impl DocumentSession {
             basenote,
             pages,
             pending_strokes: HashMap::new(),
+            pending_templates: HashMap::new(),
             needs_storage_reconcile,
         };
         let mut sessions = lock_or_err(&self.sessions)?;
         if let Some(existing) = sessions.get(&doc_id).cloned() {
             drop(sessions);
             let mut state = lock_or_err(&existing)?;
-            if state.pending_strokes.is_empty() {
+            if state.pending_strokes.is_empty() && state.pending_templates.is_empty() {
                 *state = new_state;
             } else if state.active_generation != active_generation {
                 return Err(ColdCoreError::SyncConflict {
@@ -575,7 +579,7 @@ impl DocumentSession {
                     width_pt: page.width_pt,
                     height_pt: page.height_pt,
                     rotation_deg: page.rotation_deg,
-                    template_spec_json: page_template_json(page, row, &state.basenote),
+                    template_spec_json: state.page_template_json(page, row)?,
                     pdf_pointer: page.pdf_pointer.as_ref().map(|p| PdfPagePointer {
                         pdf_hash: p.pdf_hash.clone(),
                         page_index: p.page_index,
@@ -670,6 +674,18 @@ impl DocumentSession {
             updated_base.updated_hlc.logical = updated_base.updated_hlc.logical.saturating_add(1);
         }
 
+        // Migrate SQLite-only overrides before any page row can be replaced.
+        for row in lock_or_err(&self.storage)?.list_pages(&doc_id)? {
+            if let Some(page) = state.pages.get(&row.id) {
+                if !state.pending_templates.contains_key(&row.id)
+                    && stored_template(page.template_override.as_ref())?.is_none()
+                {
+                    if let Some(value) = legacy_template(&row)? {
+                        state.pending_templates.insert(row.id, Some(value));
+                    }
+                }
+            }
+        }
         let (dirty_pages, new_chunks) = build_dirty_pages_and_chunks(&state, now_ms)?;
         let dirty_by_id: HashMap<&str, &PageRecord> =
             dirty_pages.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -723,6 +739,7 @@ impl DocumentSession {
         for page in dirty_pages {
             state.pages.insert(page.id.clone(), page);
         }
+        state.pending_templates.clear();
         state.pending_strokes.clear();
         state.pending_strokes.shrink_to_fit();
         state.needs_storage_reconcile = false;
@@ -1050,7 +1067,12 @@ fn sync_storage_pages<'a>(
                 .or_else(|| ranks.get(idx).map(|r| r.as_str().to_owned()))
                 .unwrap_or_else(|| LEXO_INITIAL.to_owned());
             let updated_at_ms = now_ms.unwrap_or(page.edited_at_ms);
-            rows.push(page_to_storage_row(doc_id, page, key, updated_at_ms));
+            let mut row = page_to_storage_row(doc_id, page, key, updated_at_ms);
+            // Repairing counters during open must not erase an unmigrated legacy template.
+            if now_ms.is_none() && stored_template(page.template_override.as_ref())?.is_none() {
+                row.template_json = existing.get(pid).and_then(|old| old.template_json.clone());
+            }
+            rows.push(row);
         }
     }
     Ok(engine.sync_document_pages(doc_id, page_order, &rows)?)
@@ -1135,6 +1157,7 @@ fn load_and_validate_pages(
     basenote: &BaseNoteMeta,
     known_page: impl Fn(&str) -> Option<PageRecord>,
 ) -> Result<HashMap<String, PageRecord>, ColdCoreError> {
+    stored_template(Some(&basenote.default_template))?;
     let mut pages = HashMap::with_capacity(basenote.page_order.len());
     let mut total = 0u64;
     for pid in &basenote.page_order {
@@ -1144,6 +1167,7 @@ fn load_and_validate_pages(
         let page =
             LnotePackager::load_page(pkg_dir, pid).or_else(|err| known_page(pid).ok_or(err))?;
         let _ = parse_page_layers(&page)?;
+        stored_template(page.template_override.as_ref())?;
         total = total.saturating_add(u64::from(page.total_stroke_count()));
         pages.insert(pid.clone(), page);
     }
@@ -1156,18 +1180,63 @@ fn load_and_validate_pages(
     Ok(pages)
 }
 
-fn page_template_json(page: &PageRecord, row: Option<&PageRow>, base: &BaseNoteMeta) -> String {
-    if let Some(ref val) = page.template_override {
-        return val.to_string();
+fn stored_template(value: Option<&TemplateValue>) -> Result<Option<&TemplateValue>, ColdCoreError> {
+    let Some(value) = value else { return Ok(None) };
+    if value.is_null()
+        || value.as_object().is_some_and(|m| m.is_empty())
+        || value.as_str().is_some_and(|s| s.trim().is_empty())
+    {
+        return Ok(None);
     }
-    if let Some(s) = row.and_then(|r| r.template_json.as_ref()) {
-        return s.clone();
+    PaperTemplateSpec::from_json(&value.to_string())
+        .and_then(|spec| spec.validated_value())
+        .map_err(|_| corrupt_pkg("invalid stored template"))?;
+    Ok(Some(value))
+}
+
+fn legacy_template(row: &PageRow) -> Result<Option<TemplateValue>, ColdCoreError> {
+    let Some(json) = row
+        .template_json
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let value = json
+        .parse()
+        .map_err(|_| corrupt_pkg("invalid page template JSON"))?;
+    Ok(stored_template(Some(&value))?.cloned())
+}
+
+impl OpenDocumentState {
+    fn page_override(
+        &self,
+        page: &PageRecord,
+        row: Option<&PageRow>,
+    ) -> Result<Option<TemplateValue>, ColdCoreError> {
+        if let Some(pending) = self.pending_templates.get(&page.id) {
+            return Ok(pending.clone());
+        }
+        if let Some(value) = stored_template(page.template_override.as_ref())? {
+            return Ok(Some(value.clone()));
+        }
+        row.map_or(Ok(None), legacy_template)
     }
-    let s = base.default_template.to_string();
-    if s == "null" {
-        "{}".to_owned()
-    } else {
-        s
+
+    fn page_template_json(
+        &self,
+        page: &PageRecord,
+        row: Option<&PageRow>,
+    ) -> Result<String, ColdCoreError> {
+        if let Some(value) = self.page_override(page, row)? {
+            return Ok(value.to_string());
+        }
+        if page.pdf_pointer.is_none() {
+            if let Some(value) = stored_template(Some(&self.basenote.default_template))? {
+                return Ok(value.to_string());
+            }
+        }
+        Ok("{}".to_owned())
     }
 }
 
@@ -1408,14 +1477,24 @@ fn build_dirty_pages_and_chunks(
     let mut chunk_hashes = HashSet::new();
 
     for page_id in &state.basenote.page_order {
-        let Some(pending) = state.pending_strokes.get(page_id) else {
+        let template = state.pending_templates.get(page_id);
+        let strokes = state.pending_strokes.get(page_id);
+        if template.is_none() && strokes.is_none() {
             continue;
-        };
+        }
         let mut page = state
             .pages
             .get(page_id)
             .ok_or_else(|| corrupt_pkg(format!("missing page '{page_id}'")))?
             .clone();
+        if let Some(value) = template {
+            page.template_override.clone_from(value);
+        }
+        let Some(pending) = strokes else {
+            page.edited_at_ms = now_ms;
+            dirty_pages.push(page);
+            continue;
+        };
         let _ = parse_page_layers(&page)?;
         let prior = if !pending.is_empty() && page.layers.iter().any(|l| l.stroke_chunk.is_some()) {
             load_prior_stroke_meta(&state.package_dir, &page)?
@@ -2166,6 +2245,52 @@ mod tests {
             Err(ColdCoreError::InvalidArgument { .. })
         ));
         assert!(s.sessions.lock().unwrap().is_empty());
+    }
+
+    fn styles(s: &DocumentSession, id: &str) -> Vec<String> {
+        s.list_pages(id.into())
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let value: TemplateValue = p.template_spec_json.parse().unwrap();
+                value["style"].as_str().unwrap_or("empty").to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn template_legacy_precedence_and_first_save() {
+        let dir = TestDir::new("legacy_template");
+        let (s, id, pid, _) = pending_note(&dir);
+        for empty in ["", "  ", "null", "{}"] {
+            sql(&s, &format!("UPDATE pages SET template_json = '{empty}'"));
+            assert_eq!(styles(&s, &id), ["empty"]);
+        }
+        sql(&s, "UPDATE pages SET template_json = 'bad'");
+        assert!(matches!(
+            s.list_pages(id.clone()),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+        assert!(matches!(
+            s.save_document_atomic(id.clone()),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
+        sql(
+            &s,
+            &format!("UPDATE pages SET template_json='{}'", template_json("grid")),
+        );
+        assert_eq!(styles(&s, &id), ["grid"]);
+        s.save_document_atomic(id.clone()).unwrap();
+        let pkg = dir.0.join(format!("{id}.lnote"));
+        assert_eq!(
+            LnotePackager::load_page(&pkg, &pid)
+                .unwrap()
+                .template_override
+                .unwrap()["style"],
+            "grid"
+        );
+        sql(&s, "UPDATE pages SET template_json='bad'");
+        assert_eq!(styles(&s, &id), ["grid"]);
     }
 
     fn pending_note(dir: &TestDir) -> (Arc<DocumentSession>, String, String, PageStrokeRecord) {
