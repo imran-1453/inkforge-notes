@@ -667,35 +667,54 @@ final class ShaderRenderTests: XCTestCase {
             scale: 8, paper: [1, 1, 1]
         )
 
-        // The same geometry in the 56-byte layout must give the same picture. Rust's own full
-        // tessellation is no reference for that. Known Rust bugs, to be fixed before T-017: it
-        // ignores brush opacity for non-pattern brushes, and its width differs along the whole
-        // stroke (a 3 pt ballpoint comes out about 4.2 pt wide).
-        let start = ribbonRing.activeRawPointer() + light.firstOffset
-        let widened = UnsafeBufferPointer(start: start, count: light.elementCount).map { v in
-            InkVertex(
-                pos: v.pos, normal: (0, 1), uv: (0, 0),
-                color: (Float(0x10) / 255, Float(0x20) / 255, Float(0x60) / 255, 1),
-                width: 3, arc_length: v.arc_length, edge_aa: v.edge_dist, brush_flags: v.flags
-            )
-        }
-        let widenedPicture = try gpu.render(900, 300) {
-            try gpu.draw(.ribbon(.full), widened, page: size, zoom: zoom, on: $0)
-        }
-        XCTAssertLessThan(lightPicture.largestDifference(to: widenedPicture), 1.5 / 255)
+        // Live ribbon, live full and finished stroke must give the same picture for every pen.
+        let pens: [(String, BrushConfigC, InkBlend)] = [
+            ("fountain", brush(kind: 0, width: 3, rgba: 0xFF60_2010, opacity: 1, spacing: 0.15), .sourceOver),
+            ("ballpoint", brush(kind: 1, width: 3, rgba: 0xFF1E_14A0, opacity: 1, spacing: 0.15), .sourceOver),
+            ("calligraphy", brush(kind: 3, width: 5, rgba: 0xFF14_1414, opacity: 1, spacing: 0.15), .sourceOver),
+            ("highlighter", brush(kind: 5, width: 12, rgba: 0xFF00_C8FF, opacity: 0.35, spacing: 0.15), .maximum)
+        ]
+        for (name, config, blend) in pens {
+            let engine = try begin(config)
+            let ribbonRing = try TripleBufferRing<InkRibbonVertex>.makeLiveRibbonRing(device: gpu.device)
+            let fullRing = try TripleBufferRing<InkVertex>.makeFullVertexRing(device: gpu.device)
+            let ribbon = try engine.tessellateRibbonInto(ring: ribbonRing)
+            let ribbonPicture = try gpu.render(900, 300) {
+                try gpu.draw(
+                    .ribbon(.ribbon), blend: blend, buffer: ribbonRing.activeBuffer,
+                    first: ribbon.firstOffset, count: ribbon.elementCount, page: size, zoom: zoom, on: $0
+                )
+            }
+            func fullPicture(first: Int, count: Int) throws -> Picture {
+                try gpu.render(900, 300) {
+                    try gpu.draw(
+                        .ribbon(.full), blend: blend, buffer: fullRing.activeBuffer, first: first,
+                        count: count, page: size, zoom: zoom, on: $0
+                    )
+                }
+            }
+            let full = try engine.tessellateFullInto(ring: fullRing)
+            XCTAssertEqual(full.elementCount, ribbon.elementCount, name)
+            let live = try fullPicture(first: full.firstOffset, count: full.elementCount)
+            XCTAssertLessThan(ribbonPicture.largestDifference(to: live), 1.5 / 255, name)
 
-        let fullRing = try TripleBufferRing<InkVertex>.makeFullVertexRing(device: gpu.device)
-        let full = try pen.tessellateFullInto(ring: fullRing)
-        let fullPicture = try gpu.render(900, 300) {
-            try gpu.draw(
-                .ribbon(.full), buffer: fullRing.activeBuffer, first: full.firstOffset,
-                count: full.elementCount, page: size, zoom: zoom, on: $0
+            // Lifting the pen simplifies the last few points, which may move single edge pixels.
+            let end = try engine.endStrokeInto(ring: fullRing)
+            XCTAssertEqual(end.gestureKind, .normalStroke, name)
+            let finished = try fullPicture(first: 0, count: end.vertexCount)
+            XCTAssertEqual(
+                Double(finished.inkPixelCount), Double(ribbonPicture.inkPixelCount),
+                accuracy: 0.01 * Double(ribbonPicture.inkPixelCount), name
             )
+            for picture in [ribbonPicture, finished] {
+                var darkest: Float = 0
+                for y in 0..<picture.height {
+                    for x in 0..<picture.width { darkest = max(darkest, picture.rgba(x, y).w) }
+                }
+                XCTAssertEqual(darkest, config.opacity, accuracy: 1.5 / 255, name)
+            }
+            attach("09-rust-\(name)-live-and-finished", [ribbonPicture, finished], paper: [1, 1, 1])
         }
-        XCTAssertEqual(
-            Double(fullPicture.inkPixelCount), Double(lightPicture.inkPixelCount),
-            accuracy: 0.02 * Double(lightPicture.inkPixelCount)
-        )
 
         func stampStroke(_ brush: BrushConfigC, tip: BrushTip, blend: InkBlend) throws -> Picture {
             let engine = try begin(brush)

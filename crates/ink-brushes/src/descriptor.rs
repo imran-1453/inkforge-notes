@@ -8,6 +8,7 @@ use core::ops::{BitAnd, BitOr, BitOrAssign};
 
 use ink_contracts::{pack_premul_rgba8, BrushConfigC, InkRibbonVertex, StampInstance, StrokePoint};
 use ink_math::options::{CleanOptions, NibRule, PositionSmoothing, WidthOptions, WidthSource};
+use ink_math::RibbonVertexFrame;
 
 /// Minimum valid stamp spacing ratio (`stamp_spacing_ratio` / `BrushConfigC::stamp_spacing`).
 pub const MIN_STAMP_SPACING_RATIO: f32 = 0.02;
@@ -1469,6 +1470,8 @@ pub enum BrushRenderOutput<'a> {
     Ribbon {
         /// Lightweight 24-byte ribbon vertices.
         vertices: &'a [InkRibbonVertex],
+        /// Normal and local width of the vertex at the same index, for the 56-byte layout.
+        frames: &'a [RibbonVertexFrame],
         /// Triangle index list (length is always a multiple of 3).
         indices: &'a [u32],
         /// Whether dual-texture Porter-Duff compositing is required (`Highlighter`).

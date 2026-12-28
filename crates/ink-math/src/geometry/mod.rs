@@ -9,7 +9,7 @@ pub mod quadrature;
 pub mod tessellate;
 
 pub use crate::options::{CapStyle, CentreLineCurve, CentreLineOptions, FoldRule, OutlineOptions};
-pub use tessellate::RibbonTessellator;
+pub use tessellate::{RibbonTessellator, RibbonVertexFrame};
 
 /// Diagnostic trace captured during ribbon outline extraction and tessellation (`T-005`).
 ///
