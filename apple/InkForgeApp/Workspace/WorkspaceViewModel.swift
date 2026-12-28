@@ -885,6 +885,7 @@ public final class WorkspaceViewModel {
     public var folders: [WorkspaceFolder]
     public var notes: [WorkspaceNote]
     public private(set) var loadState: WorkspaceLoadState = .loaded
+    private(set) var pictureRevision: UInt64 = 0
     public private(set) var isCreatingNote: Bool = false
 
     // MARK: - Selection & Sheets
@@ -1093,6 +1094,7 @@ public final class WorkspaceViewModel {
             change.edit(&contents)
         }
         show(contents)
+        pictureRevision += 1
     }
 
     private func show(_ contents: WorkspaceContents) {

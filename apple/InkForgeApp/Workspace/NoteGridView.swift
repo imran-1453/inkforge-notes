@@ -1,11 +1,9 @@
 import CoreGraphics
-import ImageIO
 import SwiftUI
-import UIKit
 
 /// Fluid adaptive note & folder grid (`LazyVGrid(.adaptive(minimum: 150, maximum: 220))`)
 /// complying with Spec 09 §7.1 (zero fixed narrow cards, zero nested horizontal ScrollViews,
-/// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and O(1) async thumbnails).
+/// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and lazy note pictures).
 public struct NoteGridView: View {
     @Bindable private var viewModel: WorkspaceViewModel
 
@@ -96,6 +94,7 @@ public struct NoteGridView: View {
     private func noteCard(for note: WorkspaceNote) -> some View {
         NoteGridCard(
             note: note,
+            pictureRevision: viewModel.pictureRevision,
             accentTheme: viewModel.activeAccentTheme,
             isSelectionMode: viewModel.isSelectionMode,
             isSelected: viewModel.selectedNoteIDs.contains(note.id)
@@ -298,10 +297,11 @@ private struct FolderGridCard: View {
     }
 }
 
-// MARK: - Note Card with O(1) Async Thumbnail Loader
+// MARK: - Note Card
 
 private struct NoteGridCard: View {
     let note: WorkspaceNote
+    let pictureRevision: UInt64
     let accentTheme: InkAccentTheme
     let isSelectionMode: Bool
     let isSelected: Bool
@@ -309,9 +309,16 @@ private struct NoteGridCard: View {
     let onToggleFavorite: () -> Void
     let onEnterSelection: () -> Void
 
-    @State private var thumbnailImage: UIImage?
+    @Environment(\.notePictureEnvironment) private var pictureEnvironment
+    @State private var picture: (key: NotePictureKey, image: CGImage)?
+
+    private struct PictureRequest: Equatable {
+        let key: NotePictureKey?
+        let revision: UInt64
+    }
 
     var body: some View {
+        let request = PictureRequest(key: NotePictureKey(note), revision: pictureRevision)
         VStack(alignment: .leading, spacing: 10) {
             Button(action: onTap) {
                 ZStack(alignment: .topTrailing) {
@@ -366,16 +373,18 @@ private struct NoteGridCard: View {
                 Label("Select", systemImage: "checkmark.circle")
             }
         }
-        .task(id: note.packageURL) {
-            guard let packageURL = note.packageURL else {
-                thumbnailImage = nil
-                return
-            }
-            thumbnailImage = await WorkspaceThumbnailLoader.shared.loadThumbnail(
-                forPackageURL: packageURL,
-                maxPixelSize: 440
-            )
+        .task(id: request) {
+            await loadPicture(request.key)
         }
+        .onDisappear { picture = nil }
+    }
+
+    private func loadPicture(_ key: NotePictureKey?) async {
+        if picture?.key != key { picture = nil }
+        guard let key else { return }
+        let image = await pictureEnvironment?.notePicture(key)
+        guard !Task.isCancelled else { return }
+        picture = image.map { (key, $0) }
     }
 
     @ViewBuilder
@@ -384,8 +393,8 @@ private struct NoteGridCard: View {
             RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous)
                 .fill(InkTheme.surfaceGrouped)
 
-            if let thumbnailImage {
-                Image(uiImage: thumbnailImage)
+            if let picture, picture.key == NotePictureKey(note) {
+                Image(decorative: picture.image, scale: 1)
                     .resizable()
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous))
@@ -406,9 +415,9 @@ private struct NoteGridCard: View {
                 .frame(height: 8)
 
             VStack(alignment: .leading, spacing: 6) {
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerStrong).frame(height: 3)
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtle).frame(height: 3)
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtle).frame(width: 90, height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerStrongToken.light.color).frame(height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtleToken.light.color).frame(height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtleToken.light.color).frame(width: 90, height: 3)
             }
             .padding(.top, 8)
 
@@ -477,59 +486,5 @@ private struct NoteGridCard: View {
     private var formattedDate: String {
         let date = Date(timeIntervalSince1970: Double(note.updatedAtMs) / 1000.0)
         return date.formatted(date: .abbreviated, time: .omitted)
-    }
-}
-
-// MARK: - O(1) Background `thumb.webp` Loader (`ImageIO` Downsampled, Zero PDF/Chunk Access)
-
-@MainActor
-private final class WorkspaceThumbnailLoader {
-    static let shared = WorkspaceThumbnailLoader()
-
-    private let cache = NSCache<NSURL, UIImage>()
-
-    private init() {
-        cache.countLimit = 120
-    }
-
-    func loadThumbnail(forPackageURL packageURL: URL, maxPixelSize: Int) async -> UIImage? {
-        let key = packageURL as NSURL
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
-
-        let cgImage: CGImage? = await Task.detached(priority: .utility) {
-            WorkspaceThumbnailLoader.decodePackageThumbWebP(at: packageURL, maxPixelSize: maxPixelSize)
-        }.value
-
-        guard let cgImage else { return nil }
-        let image = UIImage(cgImage: cgImage)
-        cache.setObject(image, forKey: key)
-        return image
-    }
-
-    /// Reads ONLY `<packageURL>/thumb.webp` in O(1) time without touching `pages/`, `chunks/`, or `pdfs/`.
-    private nonisolated static func decodePackageThumbWebP(at packageURL: URL, maxPixelSize: Int) -> CGImage? {
-        let thumbURL = packageURL.appendingPathComponent("thumb.webp")
-        guard let data = try? Data(contentsOf: thumbURL, options: .mappedIfSafe),
-              data.count <= 8 * 1024 * 1024
-        else {
-            return nil
-        }
-
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
-            return nil
-        }
-
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize)
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 }
