@@ -13,6 +13,9 @@ pub const FORMAT_VERSION: u32 = 2;
 /// Current `.lnote` container format version (`Spec 05 §3.1` alias for [`FORMAT_VERSION`]).
 pub const CURRENT_FORMAT_VERSION: u32 = 2;
 
+/// Reader floor for authenticated vault packages.
+pub const VAULT_READER: u32 = 4;
+
 /// Highest `minReader` version this reader implementation can safely open.
 pub const MAX_READABLE_FORMAT_VERSION: u32 = 3;
 
@@ -259,7 +262,7 @@ mod tests {
 
         manifest.min_reader = 4;
         let err_future = manifest
-            .validate_reader_gate()
+            .validate_reader_gate_with_max(3)
             .expect_err("level-3 reader must reject minReader 4");
         assert!(matches!(
             err_future,

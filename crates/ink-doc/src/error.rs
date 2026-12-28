@@ -7,6 +7,10 @@ use crate::manifest::{PageId, Sha256Hex};
 /// Deterministic error catalog for `.lnote` container operations (`Spec 05 §3.1`).
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
+    #[error("vault authentication failed")]
+    CryptoAuthFailed,
+    #[error("inconsistent or malformed vault package")]
+    CorruptPackage,
     /// Package requires a newer `minReader` than this reader supports.
     #[error(
         "unsupported format: package requires minReader >= {required_reader}, supported <= {max_supported}"
@@ -92,6 +96,10 @@ pub enum DocError {
 impl From<DocError> for InkCoreError {
     fn from(err: DocError) -> Self {
         match err {
+            DocError::CryptoAuthFailed => Self::CryptoAuthFailed,
+            DocError::CorruptPackage => Self::CorruptPackage {
+                detail: err.to_string(),
+            },
             DocError::UnsupportedFormat {
                 required_reader,
                 max_supported,

@@ -30,7 +30,7 @@ pub use format::OnDiskFormat;
 pub use manifest::{
     DocId, LayerId, LnoteManifest, PackageManifest, PageId, Sha256Hex, StrokeId,
     CURRENT_FORMAT_VERSION, FORMAT_ID, FORMAT_VERSION, MAX_READABLE_FORMAT_VERSION,
-    MIN_READER_VERSION, MIN_WRITER_READER_VERSION,
+    MIN_READER_VERSION, MIN_WRITER_READER_VERSION, VAULT_READER,
 };
 pub use packager::{LnotePackager, SaveCrashPoint};
 pub use page::{LayerRecord, PackageHealthReport, PageRecord, PdfPagePointer};

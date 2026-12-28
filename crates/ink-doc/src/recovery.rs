@@ -119,6 +119,7 @@ fn write_snapshot(
     new_chunks: &[(Sha256Hex, Vec<u8>)],
     min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
+    crate::packager::require_plain_base(base)?;
     base.validate()?;
     let mut plan = plan_snapshot(source, base, dirty_pages, new_chunks, min_reader_floor)?;
     let key = plan.key(new_chunks)?;
@@ -403,7 +404,7 @@ fn copy_pdf(source: &Path, hash: &str, output: &mut impl Write) -> Result<bool, 
 /// `p{id}.v{gen}.lpage` and legacy `{id}.lpage`), ignores corrupted files, and retains the
 /// highest generation per `page_id`.
 pub fn scan_recoverable_pages(package_dir: &Path) -> Result<Vec<PageRecord>, DocError> {
-    path_guard::check_package_dirs(package_dir)?;
+    crate::packager::require_plain(package_dir)?;
     let pages_dir = package_dir.join("pages");
     if !pages_dir.is_dir() {
         return Ok(Vec::new());

@@ -99,7 +99,7 @@ pub fn put_chunk_checked(
         });
     }
 
-    path_guard::check_package_dir(package_dir, "chunks")?;
+    crate::packager::require_plain(package_dir)?;
     let target = chunk_path(package_dir, expected_hash)?;
     if target.exists() && read_chunk(package_dir, expected_hash).is_ok() {
         return Ok(());
@@ -142,7 +142,7 @@ pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
 /// (preserving existing mtime and adding 0 bytes of disk growth).
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
-    path_guard::check_package_dir(package_dir, "pdfs")?;
+    crate::packager::require_plain(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
     if target.exists() {
         return Ok(hash);
@@ -158,6 +158,15 @@ pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, 
 /// Only regular files named `<sha256>.zst` or `<sha256>.pdf` are removed. Returns the total number
 /// of removed blob files.
 pub fn gc_unreferenced_blobs(
+    package_dir: &Path,
+    referenced_chunks: &BTreeSet<Sha256Hex>,
+    referenced_pdfs: &BTreeSet<Sha256Hex>,
+) -> Result<usize, DocError> {
+    crate::packager::require_plain(package_dir)?;
+    gc_checked(package_dir, referenced_chunks, referenced_pdfs)
+}
+
+pub(crate) fn gc_checked(
     package_dir: &Path,
     referenced_chunks: &BTreeSet<Sha256Hex>,
     referenced_pdfs: &BTreeSet<Sha256Hex>,

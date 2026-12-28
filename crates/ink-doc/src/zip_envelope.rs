@@ -175,6 +175,30 @@ pub fn import_zip_envelope(
 
     let parsed_entries = parse_and_validate_zip(&zip_bytes, actual_archive_size, space_dir)?;
 
+    // Check the source before staging any content, and never replace a vault without a key.
+    let entry = parsed_entries
+        .iter()
+        .find(|e| e.components == ["manifest.lnm"])
+        .ok_or(DocError::MissingManifest)?;
+    let manifest =
+        crate::packager::parse_manifest(entry.payload, crate::MAX_READABLE_FORMAT_VERSION)?;
+    let wrapped = parsed_entries
+        .iter()
+        .any(|e| e.components == [crate::packager::HEADER]);
+    if manifest.encrypted_vault != wrapped {
+        return Err(DocError::CorruptPackage);
+    }
+    if wrapped
+        && parsed_entries.iter().any(|e| {
+            !e.is_dir
+                && e.components != ["manifest.lnm"]
+                && e.components != [crate::packager::HEADER]
+                && !e.payload.starts_with(b"INKE")
+        })
+    {
+        return Err(DocError::CorruptPackage);
+    }
+    crate::packager::require_plain(dest_package_dir)?;
     fs::create_dir_all(dest_parent)?;
     let dest_name = dest_package_dir
         .file_name()

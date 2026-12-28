@@ -1269,7 +1269,7 @@ fn test_insufficient_disk_space_and_doc_error_to_ink_core_error_mapping() {
 
     // Verify DocError -> InkCoreError mapping (CONTRACTS.md §7 / Spec 05 §3.1).
     let unsupported = InkCoreError::from(DocError::UnsupportedFormat {
-        required_reader: 5,
+        required_reader: 4,
         max_supported: 2,
     });
     assert_eq!(
@@ -1946,7 +1946,7 @@ fn test_save_rejects_invalid_stroke_chunks_before_any_disk_write() {
 }
 
 #[test]
-fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
+fn test_plain_save_rejects_vault_marker_before_writing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pkg_dir = dir.path().join("non_stroke.lnote");
     let recovery_dir = dir.path().join("recovery");
@@ -1969,7 +1969,8 @@ fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
     let mut base = b0;
     base.vault_header_chunk = Some(vault_hash.clone());
 
-    let manifest = LnotePackager::save_dirty_pages(
+    let before = snapshot_tree_bytes(&pkg_dir);
+    let result = LnotePackager::save_dirty_pages(
         &pkg_dir,
         &base,
         &[page],
@@ -1979,17 +1980,29 @@ fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
             (stroke_hash.clone(), stroke_bytes),
         ],
         &recovery_dir,
-    )
-    .expect("attachment_chunk and vault_header_chunk must NOT be rejected as non-INKB");
-    assert_eq!(manifest.min_reader, 2);
-    assert!(manifest.encrypted_vault);
-    assert_eq!(
-        read_chunk(&pkg_dir, &attachment_hash).expect("read attachment"),
-        attachment_bytes
     );
+    assert!(matches!(result, Err(DocError::CryptoAuthFailed)));
+    assert_eq!(snapshot_tree_bytes(&pkg_dir), before);
+    assert!(write_recovery_snapshot(&recovery_dir, &base, &[], &[]).is_err());
+    assert!(!recovery_dir.exists());
+}
+
+#[test]
+fn plain_package_resaves_with_identical_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = sample_basenote("old", "Plain note", vec!["one".into()]);
+    let page = sample_page("one", None, 0);
+    LnotePackager::create_empty(root, &base, &page).unwrap();
+    let loaded = LnotePackager::open_basenote(root).unwrap();
+    let original = fs::read(root.join("basenote.v1.json")).unwrap();
+    let manifest = LnotePackager::save_basenote_only(root, &loaded).unwrap();
+    assert_eq!(manifest.min_reader, 2);
+    assert!(!manifest.encrypted_vault);
+    assert_eq!(original, fs::read(root.join("basenote.v2.json")).unwrap());
     assert_eq!(
-        read_chunk(&pkg_dir, &vault_hash).expect("read vault"),
-        vault_bytes
+        fs::read(root.join("pages/pone.v1.lpage")).unwrap(),
+        serde_json::to_vec(&page).unwrap()
     );
 }
 
