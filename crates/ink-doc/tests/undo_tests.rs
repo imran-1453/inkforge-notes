@@ -258,6 +258,45 @@ fn make_incompressible_stroke(stroke_id: &str, seed: u64, point_count: usize) ->
     }
 }
 
+#[test]
+fn page_template_undo_restores_absence_and_default_in_one_step() {
+    let mut seq = SeqGen::new();
+    let mut engine = UndoEngine::default();
+    let mut doc = starter_doc();
+    doc.pages[1].meta.template_override = Some(serde_json::json!({"id":"grid"}));
+    let original = doc.clone();
+    let hlc = seq.next_hlc(1);
+    engine
+        .begin_transaction(hlc, TransactionLabel::PageEdit)
+        .unwrap();
+    for (i, page) in doc.pages.iter_mut().enumerate() {
+        engine
+            .push_command(UndoCommand::SetPageTemplate {
+                op_id: seq.next_op(hlc),
+                page_id: page.page_id.clone(),
+                before: page.meta.template_override.take(),
+                after: None,
+                default_change: (i == 0).then(|| {
+                    (
+                        doc.default_template.clone(),
+                        serde_json::json!({"id":"blank"}),
+                    )
+                }),
+            })
+            .unwrap();
+    }
+    doc.default_template = serde_json::json!({"id":"blank"});
+    let changed = doc.clone();
+    engine.commit_transaction().unwrap();
+    assert_eq!(
+        engine.undo(&mut doc).unwrap().unwrap().affected_pages.len(),
+        2
+    );
+    assert_eq!(doc, original);
+    engine.redo(&mut doc).unwrap();
+    assert_eq!(doc, changed);
+}
+
 fn starter_doc() -> InMemoryDocument {
     let mut doc = InMemoryDocument::default();
     doc.pages
@@ -1491,6 +1530,7 @@ fn test_lossless_arena_page_snapshot_and_hash_preserve_brush_blob_and_reject_v1(
     // 3. state_sha256() reflects brush_blob changes even when color/width stay identical.
     let mut doc_a = InMemoryDocument {
         pages: vec![page.clone()],
+        ..InMemoryDocument::default()
     };
     let hash_a = doc_a.state_sha256();
     let mut blob_b = doc_a.pages[0].layers[0].strokes[0]
@@ -1725,7 +1765,10 @@ fn make_e2e_calligraphy_fixture(
         custom_cfg,
         custom_blob,
         stroke,
-        InMemoryDocument { pages: vec![page] },
+        InMemoryDocument {
+            pages: vec![page],
+            ..InMemoryDocument::default()
+        },
     )
 }
 

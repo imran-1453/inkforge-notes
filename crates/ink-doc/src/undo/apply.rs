@@ -141,6 +141,7 @@ impl InMemoryPage {
 /// Deterministic, bit-exact hashable in-memory document state used by [`super::UndoEngine`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InMemoryDocument {
+    pub default_template: serde_json::Value,
     pub pages: Vec<InMemoryPage>,
 }
 
@@ -171,6 +172,7 @@ impl InMemoryDocument {
     #[must_use]
     pub fn state_sha256(&self) -> Sha256Hex {
         let mut hasher = Sha256::new();
+        hash_json_value(&mut hasher, &self.default_template);
         hash_u64(&mut hasher, self.pages.len() as u64);
 
         for page in &self.pages {
@@ -583,6 +585,21 @@ fn apply_forward_structure(
             ..
         } => forward_add_page(doc, arena, page_id, order_key, page_snapshot, to_free),
         UndoCommand::DeletePage { page_id, .. } => forward_delete_page(doc, page_id),
+        UndoCommand::SetPageTemplate {
+            page_id,
+            after,
+            default_change,
+            ..
+        } => {
+            page_mut_or_err(doc, page_id)?
+                .meta
+                .template_override
+                .clone_from(after);
+            if let Some((_, value)) = default_change {
+                doc.default_template.clone_from(value);
+            }
+            Ok(None)
+        }
         UndoCommand::ReorderPage {
             page_id,
             new_order_key,
@@ -729,6 +746,21 @@ fn apply_inverse_structure(
             page_snapshot,
             ..
         } => inverse_delete_page(doc, arena, page_id, order_key, *page_snapshot),
+        UndoCommand::SetPageTemplate {
+            page_id,
+            before,
+            default_change,
+            ..
+        } => {
+            page_mut_or_err(doc, page_id)?
+                .meta
+                .template_override
+                .clone_from(before);
+            if let Some((value, _)) = default_change {
+                doc.default_template.clone_from(value);
+            }
+            Ok(None)
+        }
         UndoCommand::ReorderPage {
             page_id,
             old_order_key,
