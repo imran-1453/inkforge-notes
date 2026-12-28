@@ -1,3 +1,4 @@
+import Foundation
 import InkCoreFFI
 
 // How pen and finger input reaches whoever owns the ink engine.
@@ -42,9 +43,39 @@ public protocol InkInputHandler: AnyObject {
     func inkCancelled()
 }
 
-/// Decides which contacts may draw. T-020 adds real palm rejection; until then a finger draws
-/// only while no pencil has been seen.
+/// Outcome of evaluating a touch contact against palm rejection and finger-drawing rules.
+public enum TouchDecision: Equatable, Sendable {
+    case drawStroke
+    case scrollOrPan
+    case rejectAsPalm
+}
+
+/// Decides what a contact may do on the canvas.
 @MainActor
 public protocol ContactFilter: AnyObject {
     func mayDraw(source: InkInputSource, contactRadius: Double) -> Bool
+
+    /// Classifies a new contact into drawing, viewport scroll/zoom, or ignored palm contact.
+    func classify(
+        source: InkInputSource,
+        contactRadius: Double,
+        activeTouchCount: Int,
+        at timestamp: TimeInterval
+    ) -> TouchDecision
+
+    /// Observes ongoing or ending contact timestamps (such as pencil lift time for cooldown).
+    func noteContact(source: InkInputSource, at timestamp: TimeInterval)
+}
+
+public extension ContactFilter {
+    func classify(
+        source: InkInputSource,
+        contactRadius: Double,
+        activeTouchCount: Int,
+        at timestamp: TimeInterval
+    ) -> TouchDecision {
+        mayDraw(source: source, contactRadius: contactRadius) ? .drawStroke : .rejectAsPalm
+    }
+
+    func noteContact(source: InkInputSource, at timestamp: TimeInterval) {}
 }
