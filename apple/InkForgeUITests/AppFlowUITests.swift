@@ -388,6 +388,7 @@ final class AppFlowUITests: XCTestCase {
         addColor.tap()
         let eyedropper = app.buttons["Eyedropper"]
         XCTAssertTrue(eyedropper.waitForExistence(timeout: 10))
+        XCTAssertTrue(eyedropper.isHittable, "The color popover must fit on screen")
         eyedropper.tap()
         let useColor = app.buttons["Use sampled color"]
         XCTAssertTrue(useColor.waitForExistence(timeout: 10))

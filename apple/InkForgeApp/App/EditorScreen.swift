@@ -69,9 +69,14 @@ struct EditorScreen: View {
         }
     }
 
+    private var popupArrowEdge: Edge {
+        popupAnchor.y > hostGlobalFrame.height / 2 ? .bottom : .top
+    }
+
     private var popupMaxHeight: CGFloat {
-        let available = hostGlobalFrame.height > 0 ? hostGlobalFrame.height - 96 : 560
-        return min(560, max(280, available))
+        guard hostGlobalFrame.height > 0 else { return 560 }
+        let available = max(popupAnchor.y, hostGlobalFrame.height - popupAnchor.y)
+        return min(560, max(280, available - 32))
     }
 
     private var toolbarItems: [ToolbarItemSpec] {
@@ -167,12 +172,12 @@ struct EditorScreen: View {
                     Color.clear
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
-                        .position(popupAnchor)
-                        .popover(item: $activePopup) { popup in
+                        .popover(item: $activePopup, arrowEdge: popupArrowEdge) { popup in
                             popupContent(for: popup)
                                 .tint(accentTheme.override.primaryColor)
                                 .preferredColorScheme(preferredColorScheme)
                         }
+                        .position(popupAnchor)
                 }
                 .overlay {
                     if let error = pages.loadError {
