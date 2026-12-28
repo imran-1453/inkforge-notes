@@ -106,7 +106,7 @@ final class SlotBrushTests: XCTestCase {
         XCTAssertEqual(badCfg.reserved, 0)
         XCTAssertEqual(badCfg.streamline, 1.0, accuracy: 1e-5)
 
-        var eraserPrefs = PenCaseModel.defaultEraserPreferences()
+        var eraserPrefs = EraserPreferencesPayload()
         eraserPrefs.mode = "precision"
         eraserPrefs.radius_pt = 999
         XCTAssertEqual(SlotBrush.eraser(from: eraserPrefs), InkEraser(mode: .partsOfStrokes, radius: 120))

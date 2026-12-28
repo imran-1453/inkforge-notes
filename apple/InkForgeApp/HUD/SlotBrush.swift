@@ -13,6 +13,7 @@ public struct TipSharpnessMapping: Equatable, Sendable {
 public enum SlotBrush: Sendable {
     public static let minEngineWidthPt: Float = 0.2
     public static let maxEngineWidthPt: Float = 60.0
+    public static let eraserRadiusRange: ClosedRange<Float> = 4.0...120.0
 
     public enum FlagBit {
         public static let straightSnap: UInt32 = 1 << 0
@@ -71,7 +72,7 @@ public enum SlotBrush: Sendable {
     public static func eraser(from prefs: EraserPreferencesPayload) -> InkEraser {
         let mode: InkEraser.Mode = prefs.erase_highlighter_only ? .wholeHighlighterStrokes
             : (prefs.mode == EraserMode.precision.rawValue ? .partsOfStrokes : .wholeStrokes)
-        return InkEraser(mode: mode, radius: sanitize(prefs.radius_pt, fallback: 18.0, range: PenCaseModel.eraserRadiusRange))
+        return InkEraser(mode: mode, radius: sanitize(prefs.radius_pt, fallback: 18.0, range: eraserRadiusRange))
     }
 
     private struct KindProfile {
