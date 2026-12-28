@@ -179,6 +179,15 @@ impl CleanStage {
         };
     }
 
+    /// Sets how far the position fit looks to both sides, in seconds. Call it only between strokes.
+    /// Values that are not positive are ignored.
+    pub fn set_position_fit_half_window_s(&mut self, half_window_s: f64) {
+        if half_window_s.is_finite() && half_window_s > 0.0 {
+            self.opts.position_fit_half_window_s = half_window_s;
+            self.pos_fit = LocalQuadraticFit::new(half_window_s);
+        }
+    }
+
     /// Returns the configuration options bound to this stage.
     #[must_use]
     pub const fn options(&self) -> &CleanOptions {

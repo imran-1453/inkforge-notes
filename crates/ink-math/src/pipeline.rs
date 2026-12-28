@@ -44,6 +44,20 @@ pub enum SamplePushResult {
     Ignored,
 }
 
+/// Streamline of the default pen. It keeps the smoothing window of the options unchanged.
+const NEUTRAL_STREAMLINE: f64 = 0.25;
+
+/// Half window of the position fit for the `streamline` of a pen. With the default options it runs
+/// from 20 ms at 0 over 30 ms at [`NEUTRAL_STREAMLINE`] to 42 ms at 1 (`Spec 02` §4.D).
+fn streamline_half_window_s(neutral_s: f64, streamline: f32) -> f64 {
+    let s = f64::from(streamline).clamp(0.0, 1.0);
+    if s <= NEUTRAL_STREAMLINE {
+        neutral_s * (2.0 + s / NEUTRAL_STREAMLINE) / 3.0
+    } else {
+        neutral_s * (1.0 + 0.4 * (s - NEUTRAL_STREAMLINE) / (1.0 - NEUTRAL_STREAMLINE))
+    }
+}
+
 /// Single-threaded, zero-allocation live stroke processing pipeline.
 ///
 /// Owns pre-allocated [`HotPathScratch`] buffers and coordinates the lifecycle between
@@ -157,6 +171,11 @@ impl LiveStrokePipeline {
         self.clean_stage.reset();
         self.clean_stage
             .set_default_radius((brush.base_width * 0.5).max(0.0));
+        self.clean_stage
+            .set_position_fit_half_window_s(streamline_half_window_s(
+                self.options.clean.position_fit_half_window_s,
+                brush.streamline,
+            ));
         self.width_stage.reset();
         self.width_stage
             .reconfigure(merge_brush_into_width_options(self.options.width, &brush));

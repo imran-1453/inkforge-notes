@@ -99,8 +99,8 @@ public struct CustomPenCaseView: View {
             if orientation == .horizontal { HStack(spacing: 2) { slotItems }.padding(.horizontal, 2) }
             else { VStack(spacing: 2) { slotItems }.padding(.vertical, 2) }
             ScrollView(orientation == .horizontal ? .horizontal : .vertical, showsIndicators: false) {
-                if orientation == .horizontal { LazyHStack(spacing: 2) { slotItems }.padding(.horizontal, 2) }
-                else { LazyVStack(spacing: 2) { slotItems }.padding(.vertical, 2) }
+                if orientation == .horizontal { HStack(spacing: 2) { slotItems }.padding(.horizontal, 2) }
+                else { VStack(spacing: 2) { slotItems }.padding(.vertical, 2) }
             }
         }
         .frame(width: orientation == .vertical ? 60 : nil, height: orientation == .horizontal ? 60 : nil)

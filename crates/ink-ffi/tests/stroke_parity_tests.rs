@@ -1567,3 +1567,47 @@ fn snapped_shapes_keep_straight_edges_after_saving() {
         }
     }
 }
+
+/// The streamline slider must change the ink, not only the settings.
+#[test]
+fn streamline_smooths_a_shaky_hand() {
+    // Slow waves, because a straight line would be recognized as a shape.
+    let steady = |x: f32| 100.0 + 30.0 * ((x - 20.0) / 300.0 * 1.5 * core::f32::consts::TAU).sin();
+    let samples: Vec<RawTouchSample> = (0..240_u16)
+        .map(|i| {
+            let t = f32::from(i) / 240.0;
+            // A tremor of 1 pt at 20 Hz.
+            let shake = (t * 20.0 * core::f32::consts::TAU).sin();
+            RawTouchSample {
+                x: 20.0 + 300.0 * t,
+                y: steady(20.0 + 300.0 * t) + shake,
+                force: 0.5,
+                altitude: 1.2,
+                timestamp_sec: 1.0 + f64::from(i) / 240.0,
+                phase: if i == 0 {
+                    TouchPhase::Began as u8
+                } else {
+                    TouchPhase::Moved as u8
+                },
+                zoom_scale: 1.0,
+                ..RawTouchSample::default()
+            }
+        })
+        .collect();
+    let tremor = |streamline: f32| {
+        let mut brush = BrushDescriptor::preset(BrushKind::Fountain).to_brush_config_c();
+        brush.streamline = streamline;
+        let points = Engine::drawing(&brush, &samples).end().points;
+        // Leave out both ends, where the fit has points on one side only.
+        let inner: Vec<f32> = points
+            .iter()
+            .filter(|p| (60.0..280.0).contains(&p.x))
+            .map(|p| (p.y - steady(p.x)).abs())
+            .collect();
+        inner.iter().copied().fold(0.0_f32, f32::max)
+    };
+    let (none, normal, full) = (tremor(0.0), tremor(0.25), tremor(1.0));
+    println!("tremor left: {none:.3} {normal:.3} {full:.3} pt");
+    assert!(normal < none * 0.9, "{none} {normal}");
+    assert!(full < normal * 0.8, "{normal} {full}");
+}

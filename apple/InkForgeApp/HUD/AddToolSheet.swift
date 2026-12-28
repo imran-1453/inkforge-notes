@@ -59,7 +59,8 @@ public struct AddToolSheet: View {
                 .padding(16)
             }
         }
-        .frame(minWidth: 260, idealWidth: 280).inkGlassPanelSurface(cornerRadius: InkTheme.Radius.popover).accessibilityIdentifier("addToolSheet.container")
+        .frame(minWidth: 260, idealWidth: 280).inkGlassPanelSurface(cornerRadius: InkTheme.Radius.popover)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("addToolSheet.container")
     }
 
     private func sectionView(title: String, kinds: [PenSlotKind]) -> some View {

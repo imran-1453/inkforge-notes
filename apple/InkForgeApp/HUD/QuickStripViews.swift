@@ -144,12 +144,19 @@ public struct QuickColorStripView: View {
     }
 
     private var checkerboardDisc: some View {
-        Canvas { ctx, _ in
-            for r in 0..<6 { for c in 0..<6 where (r + c).isMultiple(of: 2) {
-                ctx.fill(Path(CGRect(x: CGFloat(c) * 5.2, y: CGFloat(r) * 5.2, width: 5.2, height: 5.2)), with: .color(Color.gray.opacity(0.28)))
-            } }
+        Canvas(renderer: Self.drawCheckerboard)
+            .background(InkTheme.surfaceElevated).clipShape(Circle())
+    }
+
+    private nonisolated static func drawCheckerboard(_ ctx: inout GraphicsContext, _ size: CGSize) {
+        for r in 0..<6 {
+            for c in 0..<6 where (r + c).isMultiple(of: 2) {
+                ctx.fill(
+                    Path(CGRect(x: CGFloat(c) * 5.2, y: CGFloat(r) * 5.2, width: 5.2, height: 5.2)),
+                    with: .color(Color.gray.opacity(0.28))
+                )
+            }
         }
-        .background(InkTheme.surfaceElevated).clipShape(Circle())
     }
 }
 

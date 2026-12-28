@@ -286,7 +286,7 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "17-tool-settings-dark")
 
         // Color request -> ColorPickerSheet (dark mode, no eyedropper in step 1).
-        if !customColorButton.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        if !customColorButton.isHittable { app.otherElements["toolPopover.shell"].scrollViews.firstMatch.swipeUp() }
         customColorButton.tap()
         let addToPalette = app.buttons["Add to Palette"]
         XCTAssertTrue(addToPalette.waitForExistence(timeout: 10), "Color picker did not open")
@@ -303,7 +303,7 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(customColorButton.waitForExistence(timeout: 10), "Settings popover did not open in landscape")
         attach(XCUIScreen.main.screenshot(), named: "19-tool-settings-landscape")
 
-        if !customColorButton.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        if !customColorButton.isHittable { app.otherElements["toolPopover.shell"].scrollViews.firstMatch.swipeUp() }
         customColorButton.tap()
         XCTAssertTrue(addToPalette.waitForExistence(timeout: 10), "Color picker did not open in landscape")
         app.buttons["Custom"].firstMatch.tap()
