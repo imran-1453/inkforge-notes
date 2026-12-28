@@ -92,7 +92,7 @@ fn sealed_generations_recovery_and_authentication() {
     vault.create("example-pass1").unwrap();
     let mut base: BaseNoteMeta = serde_json::from_value(serde_json::json!({
         "documentId":"doc","title":"secret-title","docKind":"notebook","orderKey":"a",
-        "tags":[],"strokeCountBeforeSaving":1,"pageOrder":["one"],"isLocked":true,
+        "tags":[],"strokeCountBeforeSaving":2,"pageOrder":["one","two"],"isLocked":true,
         "defaultTemplate":{"kind":"secret-template"},"createdAtMs":1,
         "updatedHlc":HlcTimestamp{wall_ms:1,logical:0,replica_id:1}
     }))
@@ -111,11 +111,15 @@ fn sealed_generations_recovery_and_authentication() {
         "pdfPointer":ink_doc::PdfPagePointer{pdf_hash:pdfs[0].0.clone(),page_index:0}
     }))
     .unwrap();
-    let pages = [page];
+    let mut second = page.clone();
+    second.id = "two".into();
+    let pages = [page, second];
     let mut pkg = vault.new_package(&root, "doc").unwrap();
     let first = pkg.save(&base, &pages, &chunks, &pdfs).unwrap();
     assert!(first.encrypted_vault);
     assert_eq!(first.min_reader, 4);
+    assert_eq!(first.pdf_count, 1);
+    pkg.verify_full().unwrap();
     assert!(matches!(
         Pack::open_manifest_with_max_reader(&root, 3),
         Err(DocError::UnsupportedFormat { .. })
@@ -141,6 +145,8 @@ fn sealed_generations_recovery_and_authentication() {
     drop(pkg);
     let mut backup = vault.open_package(&snap, "doc").unwrap();
     assert_eq!(backup.base().unwrap().title, base.title);
+    backup.verify_full().unwrap();
+    assert_eq!(backup.base().unwrap().stroke_count_before_saving, 2);
     drop(backup);
     let mut pkg = vault.open_package(&root, "doc").unwrap();
     assert_eq!(pkg.base().unwrap().title, "secret-title-two");
@@ -159,6 +165,7 @@ fn sealed_generations_recovery_and_authentication() {
     drop(pkg);
     let mut previous = vault.open_package(&root, "doc").unwrap();
     assert_eq!(previous.base().unwrap().title, "secret-title-two");
+    verify_partial_save(&root, &mut previous, &base);
     drop(previous);
     assert_sealed(&temp.0);
     verify_access(&temp.0, &mut vault, base, &pages, &chunks, &pdfs);
@@ -195,7 +202,7 @@ fn verify_access(
         .unwrap()
         .save(&base, pages, chunks, pdfs)
         .unwrap();
-    let path = root.join("pages/pone.v2.lpage");
+    let path = root.join("pages/pone.v4.lpage");
     let mut damaged = fs::read(&path).unwrap();
     damaged[20] ^= 1;
     for bad in [
@@ -204,12 +211,14 @@ fn verify_access(
     ] {
         fs::write(&path, bad).unwrap();
         let state = snapshot_tree_bytes(&root);
-        assert_auth(vault.open_package(&root, "doc"));
+        let mut package = vault.open_package(&root, "doc").unwrap();
+        assert_auth(package.page("one"));
+        assert_auth(package.verify_full());
         assert_eq!(state, snapshot_tree_bytes(&root));
     }
     fs::write(&path, b"{}").unwrap();
     assert!(matches!(
-        vault.open_package(&root, "doc"),
+        vault.open_package(&root, "doc").unwrap().page("one"),
         Err(DocError::CorruptPackage)
     ));
     let mut m = Pack::open_manifest(&root).unwrap();
@@ -222,4 +231,75 @@ fn verify_access(
     fs::remove_file(root.join("manifest.lnm")).unwrap();
     assert!(Pack::save_dirty_pages(&root, &base, pages, chunks, &recovery).is_err());
     assert!(ink_doc::recovery::scan_recoverable_pages(&root).is_err());
+}
+
+fn verify_partial_save(
+    root: &Path,
+    previous: &mut ink_doc::SealedPackage<'_>,
+    base: &BaseNoteMeta,
+) {
+    fs::remove_dir(root.join("basenote.v3.json")).unwrap();
+    let broken = root.join("pages/ptwo.v2.lpage");
+    let mut bytes = fs::read(&broken).unwrap();
+    bytes[20] ^= 1;
+    fs::write(&broken, &bytes).unwrap();
+    let mut edited = previous.page("one").unwrap();
+    edited.layers[0].name = "secret-edit".into();
+    #[cfg(windows)]
+    let undeletable = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(root.join("basenote.v2.json"))
+            .unwrap()
+    };
+    previous.save(base, &[edited], &[], &[]).unwrap();
+    #[cfg(windows)]
+    {
+        assert!(root.join("basenote.v2.json").exists());
+        drop(undeletable);
+    }
+    assert_eq!(fs::read(&broken).unwrap(), bytes);
+    assert_auth(previous.page("two"));
+    assert_auth(previous.verify_full());
+    bytes[20] ^= 1;
+    fs::write(&broken, &bytes).unwrap();
+    previous.verify_full().unwrap();
+    assert_eq!(previous.page("one").unwrap().layers[0].name, "secret-edit");
+
+    let mut page = previous.page("one").unwrap();
+    let pdf = &page.pdf_pointer.as_ref().unwrap().pdf_hash;
+    let path = ink_doc::chunk_store::pdf_path(root, pdf).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let dirty = std::slice::from_ref(&page);
+    assert!(previous.save(base, dirty, &[], &[]).is_err());
+    assert_eq!(
+        Pack::open_manifest(root).unwrap().active_generation,
+        Some(3)
+    );
+    bytes[20] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let attachment =
+        ink_doc::chunk_store::chunk_path(root, page.attachment_chunk.as_ref().unwrap()).unwrap();
+    let mut data = fs::read(&attachment).unwrap();
+    data[20] ^= 1;
+    fs::write(&attachment, &data).unwrap();
+    let mut ink = previous
+        .read_chunk(page.layers[0].stroke_chunk.as_ref().unwrap())
+        .unwrap();
+    ink[10] ^= 1;
+    let hash = sha256_hex(&ink);
+    page.layers[0].stroke_chunk = Some(hash.clone());
+    previous
+        .save(base, std::slice::from_ref(&page), &[(hash, ink)], &[])
+        .unwrap();
+    data[20] ^= 1;
+    fs::write(&attachment, data).unwrap();
+    assert_auth(previous.read_pdf(pdf));
+    assert_auth(previous.verify_full());
+    bytes[20] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    previous.verify_full().unwrap();
 }

@@ -49,6 +49,47 @@ struct Index {
     pdfs: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
+struct References {
+    chunks: BTreeSet<String>,
+    pdfs: BTreeSet<String>,
+    strokes: BTreeMap<String, u32>,
+}
+
+impl References {
+    fn add(&mut self, page: &PageRecord) -> Result<()> {
+        collect_page_blob_refs(page, &mut self.chunks, &mut self.pdfs);
+        for layer in &page.layers {
+            if let Some(hash) = &layer.stroke_chunk {
+                if self
+                    .strokes
+                    .insert(hash.clone(), layer.stroke_count)
+                    .is_some_and(|old| old != layer.stroke_count)
+                {
+                    return Err(CorruptPackage);
+                }
+            } else if layer.stroke_count != 0 {
+                return Err(CorruptPackage);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_ink(&self, hash: &str, raw: &[u8]) -> Result<()> {
+        if let Some(&count) = self.strokes.get(hash) {
+            validate_raw_inkb_stroke_chunk(raw).map_err(|_| CorruptPackage)?;
+            if crate::decode_strokes_inkb(raw)
+                .map_err(|_| CorruptPackage)?
+                .len()
+                != count as usize
+            {
+                return Err(CorruptPackage);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct SealedPackage<'a> {
     root: PathBuf,
     key: Box<dyn ContentSealer + 'a>,
@@ -120,7 +161,7 @@ impl<'a> SealedPackage<'a> {
             key,
             committed: true,
         };
-        pkg.current()?;
+        pkg.base()?;
         Ok(pkg)
     }
 
@@ -142,6 +183,12 @@ impl<'a> SealedPackage<'a> {
             || base.vault_header_chunk.is_some()
             || base.document_id != m.document_id
             || m.active_generation.is_none()
+            || base.page_generations.len() != base.page_order.len()
+            || base.page_order.iter().collect::<BTreeSet<_>>().len() != base.page_order.len()
+            || base
+                .page_order
+                .iter()
+                .any(|id| !base.page_generations.contains_key(id))
             || m.page_count as usize != base.page_order.len()
             || m.schema_checksum.as_ref()
                 != Some(&compute_schema_checksum(&bytes, &base.page_order))
@@ -215,64 +262,58 @@ impl<'a> SealedPackage<'a> {
         self.blob(&self.root.clone(), hash, true)
     }
 
-    fn current(&mut self) -> Result<(LnoteManifest, BaseNoteMeta, Pages, Index)> {
-        let m = self.manifest()?;
-        let (base, pages, index) = self.verify(&self.root.clone(), &m)?;
-        Ok((m, base, pages, index))
+    /// Authenticate all active records. Ordinary opens and saves leave clean pages alone.
+    pub fn verify_full(&mut self) -> Result<()> {
+        self.checked_references().map(drop)
     }
 
-    fn verify(&mut self, root: &Path, m: &LnoteManifest) -> Result<(BaseNoteMeta, Pages, Index)> {
-        let base = self.read_base(root, m)?;
-        let mut pages = BTreeMap::new();
-        let mut index = Index::default();
+    fn checked_references(&mut self) -> Result<References> {
+        let base = self.base()?;
+        let root = self.root.clone();
+        let mut refs = References::default();
         let mut total = 0u64;
         for id in &base.page_order {
-            let page = self.read_page(root, id, &base)?;
+            let page = self.read_page(&root, id, &base)?;
             total += u64::from(page.stroke_count_before_saving);
-            for layer in &page.layers {
-                if let Some(hash) = &layer.stroke_chunk {
-                    let raw = self.blob(root, hash, false)?;
-                    validate_raw_inkb_stroke_chunk(&raw).map_err(|_| CorruptPackage)?;
-                    if crate::decode_strokes_inkb(&raw)
-                        .map_err(|_| CorruptPackage)?
-                        .len()
-                        != layer.stroke_count as usize
-                    {
-                        return Err(CorruptPackage);
-                    }
-                    index.chunks.insert(sha256_hex(&raw), hash.clone());
-                } else if layer.stroke_count != 0 {
-                    return Err(CorruptPackage);
-                }
-            }
-            if let Some(hash) = &page.attachment_chunk {
-                index
-                    .chunks
-                    .insert(sha256_hex(&self.blob(root, hash, false)?), hash.clone());
-            }
-            if let Some(ptr) = &page.pdf_pointer {
-                index.pdfs.insert(
-                    sha256_hex(&self.blob(root, &ptr.pdf_hash, true)?),
-                    ptr.pdf_hash.clone(),
-                );
-            }
-            if pages.insert(id.clone(), page).is_some() {
-                return Err(CorruptPackage);
-            }
+            refs.add(&page)?;
         }
         if total != base.stroke_count_before_saving {
             return Err(CorruptPackage);
         }
-        Ok((base, pages, index))
+        for hash in &refs.chunks {
+            refs.check_ink(hash, &self.blob(&root, hash, false)?)?;
+        }
+        for hash in &refs.pdfs {
+            self.blob(&root, hash, true)?;
+        }
+        Ok(refs)
     }
 
     pub fn gc(&mut self) -> Result<usize> {
-        let (_, _, pages, _) = self.current()?;
-        let (mut chunks, mut pdfs) = (BTreeSet::new(), BTreeSet::new());
-        for page in pages.values() {
-            collect_page_blob_refs(page, &mut chunks, &mut pdfs);
+        let refs = self.checked_references()?;
+        chunk_store::gc_checked(&self.root, &refs.chunks, &refs.pdfs)
+    }
+
+    // Search only the previous versions of edited pages, and only for supplied raw digests.
+    fn reuse(
+        &mut self,
+        old: &BTreeSet<String>,
+        supplied: &Blobs,
+        pdf: bool,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut wanted: BTreeSet<_> = supplied.iter().map(|(h, _)| h.as_str()).collect();
+        let mut found = BTreeMap::new();
+        for hash in old {
+            if wanted.is_empty() {
+                break;
+            }
+            let raw = self.blob(&self.root.clone(), hash, pdf)?;
+            let digest = sha256_hex(&raw);
+            if wanted.remove(digest.as_str()) {
+                found.insert(digest, hash.clone());
+            }
         }
-        chunk_store::gc_checked(&self.root, &chunks, &pdfs)
+        Ok(found)
     }
 
     fn put(
@@ -280,6 +321,7 @@ impl<'a> SealedPackage<'a> {
         root: &Path,
         blobs: &Blobs,
         index: &mut BTreeMap<String, String>,
+        written: &mut BTreeSet<String>,
         pdf: bool,
     ) -> Result<()> {
         for (hash, bytes) in blobs {
@@ -299,6 +341,7 @@ impl<'a> SealedPackage<'a> {
             };
             let name = sha256_hex(&sealed);
             write_atomic(&blob_path(root, &name, pdf)?, &sealed)?;
+            written.insert(name.clone());
             index.insert(hash.clone(), name);
         }
         Ok(())
@@ -312,9 +355,7 @@ impl<'a> SealedPackage<'a> {
         chunks: &Blobs,
         pdfs: &Blobs,
     ) -> Result<LnoteManifest> {
-        let result = self.commit(&self.root.clone(), base, dirty, chunks, pdfs)?;
-        self.committed = true;
-        Ok(result)
+        self.commit(&self.root.clone(), base, dirty, chunks, pdfs)
     }
 
     /// Standalone encrypted backup, including unsaved edits and all referenced blobs.
@@ -332,21 +373,105 @@ impl<'a> SealedPackage<'a> {
         Ok(target)
     }
 
-    fn copy_blobs(&self, target: &Path, index: &Index) -> Result<()> {
-        let chunks = index
-            .chunks
-            .values()
-            .map(|h| (h, chunk_path(Path::new(""), h)));
-        let pdfs = index.pdfs.values().map(|h| (h, pdf_path(Path::new(""), h)));
-        for (hash, rel) in chunks.chain(pdfs) {
-            let rel = rel?;
-            let bytes = path_guard::read_file(&self.root.join(&rel))?.ok_or(CorruptPackage)?;
-            if sha256_hex(&bytes) != *hash {
-                return Err(CorruptPackage);
+    fn check_blobs(
+        &mut self,
+        target: &Path,
+        refs: &References,
+        written: &References,
+    ) -> Result<()> {
+        for (pdf, names, new) in [
+            (false, &refs.chunks, &written.chunks),
+            (true, &refs.pdfs, &written.pdfs),
+        ] {
+            for hash in new {
+                let raw = self.blob(target, hash, pdf)?;
+                if !pdf {
+                    refs.check_ink(hash, &raw)?;
+                }
             }
-            write_atomic(&target.join(rel), &bytes)?;
+            for hash in names.difference(new) {
+                let path = blob_path(&self.root, hash, pdf)?;
+                if target == self.root {
+                    if !path_guard::metadata_without_links(&path)?.is_some_and(|m| m.is_file()) {
+                        return Err(CorruptPackage);
+                    }
+                } else {
+                    // The authenticated page supplies the digest of the sealed bytes.
+                    let bytes = path_guard::read_file(&path)?.ok_or(CorruptPackage)?;
+                    if !bytes.starts_with(b"INKE") || sha256_hex(&bytes) != *hash {
+                        return Err(CorruptPackage);
+                    }
+                    write_atomic(&blob_path(target, hash, pdf)?, &bytes)?;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn prepare_pages(
+        &mut self,
+        previous: Option<&BaseNoteMeta>,
+        updated: &mut BaseNoteMeta,
+        dirty: &[PageRecord],
+        snapshot: bool,
+    ) -> Result<(Pages, References)> {
+        let mut pages = Pages::new();
+        let mut old = References::default();
+        let ids: BTreeSet<_> = updated.page_order.iter().collect();
+        if ids.len() != updated.page_order.len() {
+            return Err(CorruptPackage);
+        }
+        let mut total = previous.map_or(0, |b| b.stroke_count_before_saving);
+        for p in dirty {
+            p.validate()?;
+            check_page_count(p)?;
+            if pages.insert(p.id.clone(), p.clone()).is_some() {
+                return Err(CorruptPackage);
+            }
+        }
+        // Subtract only replaced or deleted pages from the authenticated previous total.
+        if let Some(base) = previous {
+            let root = self.root.clone();
+            for id in &base.page_order {
+                if pages.contains_key(id) || !ids.contains(id) {
+                    let page = self.read_page(&root, id, base)?;
+                    total = total
+                        .checked_sub(u64::from(page.stroke_count_before_saving))
+                        .ok_or(CorruptPackage)?;
+                    if pages.contains_key(id) {
+                        old.add(&page)?;
+                    }
+                } else if snapshot {
+                    pages.insert(id.clone(), self.read_page(&root, id, base)?);
+                }
+            }
+        }
+        // A retained sealed name needs only an existence check, even if another layer changed.
+        for p in dirty {
+            for hash in p
+                .layers
+                .iter()
+                .filter_map(|l| l.stroke_chunk.as_ref())
+                .chain(&p.attachment_chunk)
+            {
+                old.chunks.remove(hash);
+            }
+            if let Some(ptr) = &p.pdf_pointer {
+                old.pdfs.remove(&ptr.pdf_hash);
+            }
+            total = total
+                .checked_add(u64::from(p.stroke_count_before_saving))
+                .ok_or(CorruptPackage)?;
+        }
+        for id in ids {
+            if !pages.contains_key(id)
+                && !previous.is_some_and(|b| b.page_generations.contains_key(id))
+            {
+                return Err(CorruptPackage);
+            }
+        }
+        updated.stroke_count_before_saving = total;
+        Ok((pages, old))
     }
 
     fn write_pages(
@@ -356,14 +481,9 @@ impl<'a> SealedPackage<'a> {
         pages: &mut Pages,
         generation: u64,
         index: &Index,
-    ) -> Result<()> {
-        updated.stroke_count_before_saving = 0;
-        for id in &updated.page_order {
-            let p = pages.get_mut(id).ok_or(CorruptPackage)?;
-            updated.stroke_count_before_saving += u64::from(p.stroke_count_before_saving);
-            if target == self.root && updated.page_generations.get(id) != Some(&generation) {
-                continue;
-            }
+    ) -> Result<References> {
+        let mut refs = References::default();
+        for (id, p) in pages {
             updated.page_generations.insert(id.clone(), generation);
             for hash in p
                 .layers
@@ -383,10 +503,16 @@ impl<'a> SealedPackage<'a> {
             let path = target
                 .join("pages")
                 .join(page_filename(id, Some(generation)));
-            let bytes = self.key.seal(RecordKind::Page, &json(p)?)?;
+            refs.add(p)?;
+            let plain = json(p)?;
+            let bytes = self.key.seal(RecordKind::Page, &plain)?;
             write_atomic(&path, &bytes)?;
+            let stored = path_guard::read_file(&path)?.ok_or(CorruptPackage)?;
+            if self.key.open(RecordKind::Page, &stored)? != plain {
+                return Err(CorruptPackage);
+            }
         }
-        Ok(())
+        Ok(refs)
     }
 
     fn commit(
@@ -398,17 +524,15 @@ impl<'a> SealedPackage<'a> {
         pdfs: &Blobs,
     ) -> Result<LnoteManifest> {
         let snapshot = target != self.root;
-        let (previous, mut pages, mut index, old_gen) = if self.committed {
-            let (m, old, pages, index) = self.current()?;
+        let (previous, old_gen) = if self.committed {
+            let m = self.manifest()?;
             (
-                Some(old),
-                pages,
-                index,
+                Some(self.read_base(&self.root.clone(), &m)?),
                 m.active_generation.ok_or(CorruptPackage)?,
             )
         } else {
             Self::check_empty(&self.root)?;
-            (None, Pages::new(), Index::default(), 0)
+            (None, 0)
         };
         let generation = if snapshot {
             1
@@ -423,18 +547,12 @@ impl<'a> SealedPackage<'a> {
         updated.vault_header_chunk = None;
         updated.thumb_file = None;
         updated.validate()?;
-        let mut changed = BTreeSet::new();
-        for p in dirty {
-            p.validate()?;
-            check_page_count(p)?;
-            if !changed.insert(&p.id) {
-                return Err(CorruptPackage);
-            }
-            pages.insert(p.id.clone(), p.clone());
-        }
-        if updated.page_order.iter().collect::<BTreeSet<_>>().len() != updated.page_order.len() {
-            return Err(CorruptPackage);
-        }
+        let (mut pages, old) =
+            self.prepare_pages(previous.as_ref(), &mut updated, dirty, snapshot)?;
+        let mut index = Index {
+            chunks: self.reuse(&old.chunks, chunks, false)?,
+            pdfs: self.reuse(&old.pdfs, pdfs, true)?,
+        };
         let required = chunks
             .iter()
             .chain(pdfs)
@@ -452,12 +570,17 @@ impl<'a> SealedPackage<'a> {
         if generation == 1 {
             write_atomic(&target.join(HEADER), &self.key.header())?;
         }
-        if snapshot {
-            self.copy_blobs(target, &index)?;
-        }
-        self.put(target, chunks, &mut index.chunks, false)?;
-        self.put(target, pdfs, &mut index.pdfs, true)?;
-        self.write_pages(target, &mut updated, &mut pages, generation, &index)?;
+        let mut written = References::default();
+        self.put(
+            target,
+            chunks,
+            &mut index.chunks,
+            &mut written.chunks,
+            false,
+        )?;
+        self.put(target, pdfs, &mut index.pdfs, &mut written.pdfs, true)?;
+        let refs = self.write_pages(target, &mut updated, &mut pages, generation, &index)?;
+        self.check_blobs(target, &refs, &written)?;
         let bytes = self.key.seal(RecordKind::BaseNote, &json(&updated)?)?;
         write_atomic(&target.join(basenote_filename(Some(generation))), &bytes)?;
         let m = build_manifest(
@@ -468,12 +591,16 @@ impl<'a> SealedPackage<'a> {
             None,
             crate::VAULT_READER,
         )?;
-        self.verify(target, &m)?;
+        self.read_base(target, &m)?;
         write_atomic(&target.join("manifest.lnm"), &json(&m)?)?;
+        if !snapshot {
+            self.committed = true;
+        }
         if let Some(g) = &mut guard {
             g.defuse();
         }
-        cleanup_old_generations(target, &updated, generation)?;
+        // The manifest swap is durable. A later save can retry stale file removal.
+        let _ = cleanup_old_generations(target, &updated, generation);
         Ok(m)
     }
 }
