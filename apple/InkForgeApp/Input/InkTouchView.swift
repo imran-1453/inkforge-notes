@@ -76,8 +76,10 @@ public final class InkTouchView: UIView {
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // A subview that ignores its touch passes it up to here.
-        for touch in touches where touch.view === self {
-            send(touch, of: event, phase: .began)
+        let ownTouches = touches.filter { $0.view === self }
+        let simultaneousCount = ownTouches.count
+        for touch in ownTouches {
+            send(touch, of: event, phase: .began, simultaneousCount: simultaneousCount)
         }
     }
 
@@ -105,14 +107,17 @@ public final class InkTouchView: UIView {
         }
     }
 
-    private func send(_ touch: UITouch, of event: UIEvent?, phase: SamplePhase) {
+    private func send(
+        _ touch: UITouch, of event: UIEvent?, phase: SamplePhase, simultaneousCount: Int = 1
+    ) {
         var touches = event?.coalescedTouches(for: touch) ?? []
         if touches.isEmpty { touches = [touch] }
         let predicted = phase == .moved ? event?.predictedTouches(for: touch) : nil
         let contact = InkContact(
             id: InkContact.ID(touch),
             source: touch.type == .pencil ? .pencil : .finger,
-            radius: Double(touch.majorRadius)
+            radius: Double(touch.majorRadius),
+            simultaneousCount: simultaneousCount
         )
         packer.send(
             touches, predicted: predicted ?? [], phase: phase, of: contact, to: machine
@@ -129,6 +134,8 @@ struct InkContact {
     let source: InkInputSource
     /// In view points.
     var radius: Double = 0
+    /// Number of touches landing on the view in the same `.began` event.
+    var simultaneousCount: Int = 1
 }
 
 /// Picks the contact that draws and decides what becomes of its stroke. Knows no UIKit types.
@@ -170,20 +177,38 @@ final class InkStrokeMachine {
     // MARK: Contacts
 
     func began(_ contact: InkContact, samples: [RawTouchSample]) {
-        guard let start = samples.first, let newest = samples.last,
-              filter.mayDraw(source: contact.source, contactRadius: contact.radius)
-        else { return }
+        guard let start = samples.first, let newest = samples.last else { return }
+
+        let otherActive = fingers.count + (stroke?.contact.source == .pencil ? 1 : 0)
+        let activeTouchCount = max(contact.simultaneousCount, otherActive + 1)
+        let decision = filter.classify(
+            source: contact.source,
+            contactRadius: contact.radius,
+            activeTouchCount: activeTouchCount,
+            at: start.timestamp_sec
+        )
+
+        switch decision {
+        case .rejectAsPalm:
+            return
+        case .scrollOrPan:
+            if contact.source == .finger {
+                trackFingerAndCancelShortPinch(contact, at: start.timestamp_sec)
+            }
+            return
+        case .drawStroke:
+            break
+        }
 
         switch contact.source {
         case .finger:
             let isAlone = fingers.isEmpty
-            fingers.insert(contact.id)
-            if let stroke, stroke.contact.source == .finger,
-               start.timestamp_sec - stroke.start.timestamp_sec < Self.pinchWindow {
-                cancelStroke()
-            }
+            trackFingerAndCancelShortPinch(contact, at: start.timestamp_sec)
             guard isAlone, stroke == nil else { return }
         case .pencil:
+            if newest.timestamp_sec > start.timestamp_sec {
+                filter.noteContact(source: .pencil, at: newest.timestamp_sec)
+            }
             if let stroke {
                 guard stroke.contact.source == .finger else { return }
                 // The hand usually lands before the tip.
@@ -205,8 +230,19 @@ final class InkStrokeMachine {
         if mayTurnIntoEraser { startHoldTimer() }
     }
 
+    private func trackFingerAndCancelShortPinch(_ contact: InkContact, at timestamp: TimeInterval) {
+        fingers.insert(contact.id)
+        if let stroke, stroke.contact.source == .finger,
+           timestamp - stroke.start.timestamp_sec < Self.pinchWindow {
+            cancelStroke()
+        }
+    }
+
     func moved(_ id: InkContact.ID, samples: [RawTouchSample], predicted: [RawTouchSample]) {
         guard isDrawing(id), let newest = samples.last else { return }
+        if stroke?.contact.source == .pencil {
+            filter.noteContact(source: .pencil, at: newest.timestamp_sec)
+        }
         if asksForEraser(samples) { turnIntoEraser() }
         // The handler may have refused the eraser.
         guard isDrawing(id), let handler else { return }
@@ -220,12 +256,23 @@ final class InkStrokeMachine {
 
     func ended(_ id: InkContact.ID, samples: [RawTouchSample]) {
         fingers.remove(id)
-        if isDrawing(id) { finishStroke(samples) }
+        if let stroke, stroke.contact.id == id {
+            if stroke.contact.source == .pencil {
+                let endTime = samples.last?.timestamp_sec ?? stroke.newest.timestamp_sec
+                filter.noteContact(source: .pencil, at: endTime)
+            }
+            finishStroke(samples)
+        }
     }
 
     func cancelled(_ id: InkContact.ID, at time: TimeInterval) {
         fingers.remove(id)
-        if isDrawing(id) { interruptStroke(at: time) }
+        if let stroke, stroke.contact.id == id {
+            if stroke.contact.source == .pencil {
+                filter.noteContact(source: .pencil, at: time)
+            }
+            interruptStroke(at: time)
+        }
     }
 
     /// Forgets all contacts, as if the system had cancelled them.
