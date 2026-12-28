@@ -334,6 +334,8 @@ pub fn coalesce_into(
         ) => {
             *prev_op_id = *next_op_id;
             for (prev_entry, next_entry) in prev_changes.iter_mut().zip(next_changes.iter()) {
+                // Keep prev's original old_rgba (.1), old_base_width (.3), and old_brush_blob (.5);
+                // advance only new_rgba (.2) and new_base_width (.4).
                 prev_entry.2 = next_entry.2;
                 prev_entry.4 = next_entry.4;
             }
@@ -532,14 +534,23 @@ mod tests {
     #[test]
     fn coalesce_recolor_keeps_original_old_and_takes_latest_new() {
         let mut arena = PayloadArena::new();
+        let orig_blob_1 = [0x11u8; ink_contracts::BRUSH_BLOB_V1_LEN];
+        let mid_blob_1 = [0x22u8; ink_contracts::BRUSH_BLOB_V1_LEN];
         let mut prev = UndoTransaction::new(hlc(5000, 9), TransactionLabel::RecolorSelection);
         prev.push_command(UndoCommand::RecolorStrokes {
             op_id: op(5000, 1),
             page_id: "p1".to_string(),
             layer_id: "l1".to_string(),
             changes: vec![
-                ("s1".to_string(), 0xFF00_0001, 0xFF00_0002, 2.0, 3.0),
-                ("s2".to_string(), 0xFF00_0003, 0xFF00_0004, 1.5, 2.5),
+                (
+                    "s1".to_string(),
+                    0xFF00_0001,
+                    0xFF00_0002,
+                    2.0,
+                    3.0,
+                    Some(orig_blob_1),
+                ),
+                ("s2".to_string(), 0xFF00_0003, 0xFF00_0004, 1.5, 2.5, None),
             ],
         });
 
@@ -549,8 +560,15 @@ mod tests {
             page_id: "p1".to_string(),
             layer_id: "l1".to_string(),
             changes: vec![
-                ("s1".to_string(), 0xFF00_0002, 0xFF00_0009, 3.0, 5.0),
-                ("s2".to_string(), 0xFF00_0004, 0xFF00_000A, 2.5, 4.0),
+                (
+                    "s1".to_string(),
+                    0xFF00_0002,
+                    0xFF00_0009,
+                    3.0,
+                    5.0,
+                    Some(mid_blob_1),
+                ),
+                ("s2".to_string(), 0xFF00_0004, 0xFF00_000A, 2.5, 4.0, None),
             ],
         });
 
@@ -561,8 +579,15 @@ mod tests {
                 assert_eq!(
                     changes.as_slice(),
                     &[
-                        ("s1".to_string(), 0xFF00_0001, 0xFF00_0009, 2.0, 5.0),
-                        ("s2".to_string(), 0xFF00_0003, 0xFF00_000A, 1.5, 4.0),
+                        (
+                            "s1".to_string(),
+                            0xFF00_0001,
+                            0xFF00_0009,
+                            2.0,
+                            5.0,
+                            Some(orig_blob_1)
+                        ),
+                        ("s2".to_string(), 0xFF00_0003, 0xFF00_000A, 1.5, 4.0, None),
                     ]
                 );
             }
@@ -582,7 +607,7 @@ mod tests {
                 layer_id: "l1".to_string(),
                 changes: strokes
                     .iter()
-                    .map(|s| ((*s).to_string(), 1, 2, 1.0, 2.0))
+                    .map(|s| ((*s).to_string(), 1, 2, 1.0, 2.0, None))
                     .collect(),
             });
             tx
