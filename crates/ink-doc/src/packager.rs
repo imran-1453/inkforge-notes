@@ -1,6 +1,8 @@
 //! Clean-room `.lnote` (`packageV2`) container packager with copy-on-write generation-stamped
 //! atomic multi-file commits (`T-024`, `docs/specs/05_document_format_storage_and_undo.md`).
 
+pub mod sealed;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -42,6 +44,32 @@ pub enum SaveCrashPoint {
 #[derive(Debug)]
 pub struct LnotePackager;
 
+pub(crate) const HEADER: &str = "note.inkd";
+
+pub(crate) fn require_plain_base(base: &BaseNoteMeta) -> Result<(), DocError> {
+    if base.is_locked || base.vault_header_chunk.is_some() {
+        return Err(DocError::CryptoAuthFailed);
+    }
+    Ok(())
+}
+
+pub(crate) fn reject_vault_header(root: &Path) -> Result<(), DocError> {
+    if path_guard::metadata_without_links(&root.join(HEADER))?.is_some() {
+        return Err(DocError::CryptoAuthFailed);
+    }
+    Ok(())
+}
+
+pub(crate) fn require_plain(root: &Path) -> Result<(), DocError> {
+    match LnotePackager::open_manifest(root) {
+        Ok(m) if m.encrypted_vault => Err(DocError::CryptoAuthFailed),
+        Ok(_) | Err(DocError::MissingManifest) => Ok(()),
+        // Recovery can use the page generations even when the manifest is unreadable.
+        Err(DocError::MalformedManifest(_)) => reject_vault_header(root),
+        Err(e) => Err(e),
+    }
+}
+
 impl LnotePackager {
     /// Detects the on-disk container format of `path` (`PackageV2`, `ZipEnvelope`,
     /// `NotDownloaded` `.icloud` placeholder, or `MissingOrInvalid`).
@@ -60,12 +88,9 @@ impl LnotePackager {
         base: &BaseNoteMeta,
         first_page: &PageRecord,
     ) -> Result<LnoteManifest, DocError> {
-        path_guard::check_package_dirs(package_dir)?;
+        require_plain(package_dir)?;
+        require_plain_base(base)?;
         if package_dir.join("manifest.lnm").exists() {
-            if let Err(err @ DocError::UnsupportedFormat { .. }) = Self::open_manifest(package_dir)
-            {
-                return Err(err);
-            }
             return Err(DocError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "manifest.lnm already exists",
@@ -137,12 +162,32 @@ impl LnotePackager {
     ) -> Result<LnoteManifest, DocError> {
         // Every read and write of a package starts here, so links are refused here.
         path_guard::check_package_dirs(package_dir)?;
-        let raw = path_guard::read_file(&package_dir.join("manifest.lnm"))?
-            .ok_or(DocError::MissingManifest)?;
+        let Some(raw) = path_guard::read_file(&package_dir.join("manifest.lnm"))? else {
+            return Err(
+                if path_guard::metadata_without_links(&package_dir.join(HEADER))?.is_some() {
+                    DocError::CorruptPackage
+                } else {
+                    DocError::MissingManifest
+                },
+            );
+        };
+        let manifest = Self::parse_manifest(&raw, max_supported)?;
+        let wrapped = path_guard::metadata_without_links(&package_dir.join(HEADER))?.is_some();
+        if manifest.encrypted_vault != wrapped
+            || (wrapped && manifest.min_reader < crate::VAULT_READER)
+        {
+            return Err(DocError::CorruptPackage);
+        }
+        Ok(manifest)
+    }
 
+    pub(crate) fn parse_manifest(
+        raw: &[u8],
+        max_supported: u32,
+    ) -> Result<LnoteManifest, DocError> {
         // Check `minReader` on the raw JSON object BEFORE strict struct deserialization so
         // future format versions that add/rename fields still fail cleanly with `UnsupportedFormat`.
-        let value: serde_json::Value = serde_json::from_slice(&raw)
+        let value: serde_json::Value = serde_json::from_slice(raw)
             .map_err(|err| DocError::MalformedManifest(err.to_string()))?;
         if let Some(min_reader_raw) = value.get("minReader").and_then(serde_json::Value::as_u64) {
             let required_reader = u32::try_from(min_reader_raw).unwrap_or(u32::MAX);
@@ -172,6 +217,9 @@ impl LnotePackager {
     /// ordered `page_order` against that SHA-256 digest before returning.
     pub fn open_basenote(package_dir: &Path) -> Result<BaseNoteMeta, DocError> {
         let manifest = Self::open_manifest(package_dir)?;
+        if manifest.encrypted_vault {
+            return Err(DocError::CryptoAuthFailed);
+        }
         read_basenote_for_generation(
             package_dir,
             manifest.active_generation,
@@ -182,8 +230,8 @@ impl LnotePackager {
     /// Loads `page_id` from the active generation file (`pages/p{id}.v{gen}.lpage` or legacy
     /// `pages/{id}.lpage`), validating schema invariants and `stroke_count_before_saving`.
     pub fn load_page(package_dir: &Path, page_id: &str) -> Result<PageRecord, DocError> {
-        validate_page_id_safe(page_id)?;
         let base = Self::open_basenote(package_dir)?;
+        validate_page_id_safe(page_id)?;
         let generation = base.page_generations.get(page_id).copied();
         let page = read_page_raw(package_dir, page_id, generation)?;
 
@@ -228,6 +276,7 @@ impl LnotePackager {
         crash_at: Option<SaveCrashPoint>,
     ) -> Result<LnoteManifest, DocError> {
         let (old_gen, existing_base, existing_min_reader) = load_existing_state(package_dir)?;
+        require_plain_base(base)?;
         let new_gen = old_gen
             .checked_add(1)
             .ok_or_else(|| DocError::Io(io::Error::other("generation counter overflow")))?;
@@ -324,6 +373,10 @@ impl LnotePackager {
         base: &BaseNoteMeta,
     ) -> Result<LnoteManifest, DocError> {
         let existing_manifest = Self::open_manifest(package_dir)?;
+        if existing_manifest.encrypted_vault {
+            return Err(DocError::CryptoAuthFailed);
+        }
+        require_plain_base(base)?;
         let existing_base = read_basenote_for_generation(
             package_dir,
             existing_manifest.active_generation,
@@ -625,6 +678,9 @@ fn load_existing_state(
 ) -> Result<(u64, Option<BaseNoteMeta>, Option<u32>), DocError> {
     match LnotePackager::open_manifest(package_dir) {
         Ok(manifest) => {
+            if manifest.encrypted_vault {
+                return Err(DocError::CryptoAuthFailed);
+            }
             let old_gen = manifest.active_generation.unwrap_or(0);
             let existing_min_reader = Some(manifest.min_reader);
             let existing_base = Some(read_basenote_for_generation(
@@ -866,9 +922,15 @@ fn read_basenote_for_generation(
     let file_name = basenote_filename(generation);
     let raw =
         path_guard::read_file(&package_dir.join(&file_name))?.ok_or(DocError::MissingBaseNote)?;
+    if raw.starts_with(b"INKE") {
+        return Err(DocError::CorruptPackage);
+    }
     let base: BaseNoteMeta =
         serde_json::from_slice(&raw).map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
     base.validate()?;
+    if require_plain_base(&base).is_err() {
+        return Err(DocError::CorruptPackage);
+    }
     if let Some(expected) = expected_schema_checksum {
         let actual = compute_schema_checksum(&raw, &base.page_order);
         if actual != expected {
@@ -888,6 +950,9 @@ pub(crate) fn read_page_raw(
     let file_name = page_filename(page_id, generation);
     let raw = path_guard::read_file(&package_dir.join("pages").join(&file_name))?
         .ok_or_else(|| DocError::MissingPage(page_id.to_owned()))?;
+    if raw.starts_with(b"INKE") {
+        return Err(DocError::CorruptPackage);
+    }
     let page: PageRecord = serde_json::from_slice(&raw)
         .map_err(|err| DocError::MalformedPage(page_id.to_owned(), err.to_string()))?;
     page.validate()?;

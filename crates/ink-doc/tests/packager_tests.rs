@@ -1611,37 +1611,20 @@ fn test_old_reader_and_future_min_reader_gate_never_modify_disk() {
     );
     assert_eq!(snapshot_tree_bytes(&pkg_dir), before_v3);
 
-    // (b) Future minReader = 4 package is rejected by open_manifest, open_basenote,
+    // (b) Future minReader = 5 package is rejected by open_manifest, open_basenote,
     // save_dirty_pages, and save_basenote_only, leaving every file byte-for-byte unchanged.
     let mut future_manifest = m_v3;
-    future_manifest.min_reader = 4;
+    future_manifest.min_reader = 5;
     fs::write(
         pkg_dir.join("manifest.lnm"),
         serde_json::to_vec_pretty(&future_manifest).expect("serialize future manifest"),
     )
-    .expect("write minReader=4 manifest");
+    .expect("write minReader=5 manifest");
 
-    let before_v4 = snapshot_tree_bytes(&pkg_dir);
+    let before_future = snapshot_tree_bytes(&pkg_dir);
 
-    let err_open =
-        LnotePackager::open_manifest(&pkg_dir).expect_err("open_manifest must reject minReader 4");
-    assert!(matches!(
-        err_open,
-        DocError::UnsupportedFormat {
-            required_reader: 4,
-            max_supported: 3,
-        }
-    ));
-
-    let err_base =
-        LnotePackager::open_basenote(&pkg_dir).expect_err("open_basenote must reject minReader 4");
-    assert!(matches!(
-        err_base,
-        DocError::UnsupportedFormat {
-            required_reader: 4,
-            max_supported: 3,
-        }
-    ));
+    let err_open = LnotePackager::open_manifest(&pkg_dir).unwrap_err();
+    let err_base = LnotePackager::open_basenote(&pkg_dir).unwrap_err();
 
     let mut mutated_base = b0;
     mutated_base.title = "Should Never Be Written".to_string();
@@ -1654,29 +1637,22 @@ fn test_old_reader_and_future_min_reader_gate_never_modify_disk() {
         &[(new_hash, new_chunk)],
         &recovery_dir,
     )
-    .expect_err("save_dirty_pages must reject minReader 4");
-    assert!(matches!(
-        err_save,
-        DocError::UnsupportedFormat {
-            required_reader: 4,
-            max_supported: 3,
-        }
-    ));
-
-    let err_meta = LnotePackager::save_basenote_only(&pkg_dir, &mutated_base)
-        .expect_err("save_basenote_only must reject minReader 4");
-    assert!(matches!(
-        err_meta,
-        DocError::UnsupportedFormat {
-            required_reader: 4,
-            max_supported: 3,
-        }
-    ));
+    .unwrap_err();
+    let err_meta = LnotePackager::save_basenote_only(&pkg_dir, &mutated_base).unwrap_err();
+    for err in [err_open, err_base, err_save, err_meta] {
+        assert!(matches!(
+            err,
+            DocError::UnsupportedFormat {
+                required_reader: 5,
+                max_supported: 4
+            }
+        ));
+    }
 
     assert_eq!(
         snapshot_tree_bytes(&pkg_dir),
-        before_v4,
-        "minReader=4 package must remain byte-for-byte unchanged after all rejected operations"
+        before_future,
+        "minReader=5 package must remain byte-for-byte unchanged after all rejected operations"
     );
 }
 
@@ -1946,7 +1922,7 @@ fn test_save_rejects_invalid_stroke_chunks_before_any_disk_write() {
 }
 
 #[test]
-fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
+fn test_plain_save_rejects_vault_marker_before_writing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pkg_dir = dir.path().join("non_stroke.lnote");
     let recovery_dir = dir.path().join("recovery");
@@ -1957,39 +1933,32 @@ fn test_non_stroke_chunks_attachment_and_vault_header_not_rejected() {
     let b0 = sample_basenote(doc_id, "Non-Stroke Blobs", vec![page_id.to_string()]);
     LnotePackager::create_empty(&pkg_dir, &b0, &p0).expect("create_empty");
 
-    let attachment_bytes = b"{\"attachments\":[{\"kind\":\"image\",\"w\":120}]}".to_vec();
-    let attachment_hash = sha256_hex(&attachment_bytes);
-    let vault_bytes = b"VAULT_ARGON2ID_AEAD_HEADER_BYTES".to_vec();
-    let vault_hash = sha256_hex(&vault_bytes);
-    let stroke_bytes = raw_inkb_chunk(2, 0x01, b"valid-stroke-v1");
-    let stroke_hash = sha256_hex(&stroke_bytes);
-
-    let mut page = sample_page(page_id, Some(stroke_hash.clone()), 2);
-    page.attachment_chunk = Some(attachment_hash.clone());
+    let before = snapshot_tree_bytes(&pkg_dir);
     let mut base = b0;
-    base.vault_header_chunk = Some(vault_hash.clone());
+    base.vault_header_chunk = Some(sha256_hex(b"wrapped key"));
+    let result = LnotePackager::save_dirty_pages(&pkg_dir, &base, &[p0], &[], &recovery_dir);
+    assert!(matches!(result, Err(DocError::CryptoAuthFailed)));
+    assert_eq!(snapshot_tree_bytes(&pkg_dir), before);
+    assert!(write_recovery_snapshot(&recovery_dir, &base, &[], &[]).is_err());
+    assert!(!recovery_dir.exists());
+}
 
-    let manifest = LnotePackager::save_dirty_pages(
-        &pkg_dir,
-        &base,
-        &[page],
-        &[
-            (attachment_hash.clone(), attachment_bytes.clone()),
-            (vault_hash.clone(), vault_bytes.clone()),
-            (stroke_hash.clone(), stroke_bytes),
-        ],
-        &recovery_dir,
-    )
-    .expect("attachment_chunk and vault_header_chunk must NOT be rejected as non-INKB");
+#[test]
+fn plain_package_resaves_with_identical_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = sample_basenote("old", "Plain note", vec!["one".into()]);
+    let page = sample_page("one", None, 0);
+    LnotePackager::create_empty(root, &base, &page).unwrap();
+    let loaded = LnotePackager::open_basenote(root).unwrap();
+    let original = fs::read(root.join("basenote.v1.json")).unwrap();
+    let manifest = LnotePackager::save_basenote_only(root, &loaded).unwrap();
     assert_eq!(manifest.min_reader, 2);
-    assert!(manifest.encrypted_vault);
+    assert!(!manifest.encrypted_vault);
+    assert_eq!(original, fs::read(root.join("basenote.v2.json")).unwrap());
     assert_eq!(
-        read_chunk(&pkg_dir, &attachment_hash).expect("read attachment"),
-        attachment_bytes
-    );
-    assert_eq!(
-        read_chunk(&pkg_dir, &vault_hash).expect("read vault"),
-        vault_bytes
+        fs::read(root.join("pages/pone.v1.lpage")).unwrap(),
+        serde_json::to_vec(&page).unwrap()
     );
 }
 
@@ -2253,16 +2222,16 @@ fn test_create_empty_refuses_to_overwrite_existing_manifest() {
         "existing package must remain byte-for-byte intact after refused create_empty"
     );
 
-    // (b) When existing manifest has future minReader=4, create_empty propagates UnsupportedFormat
+    // (b) When existing manifest has future minReader=5, create_empty propagates UnsupportedFormat
     // and leaves every file on disk byte-for-byte intact.
     let mut future_manifest = m_v3;
-    future_manifest.min_reader = 4;
+    future_manifest.min_reader = 5;
     fs::write(
         pkg_dir.join("manifest.lnm"),
         serde_json::to_vec_pretty(&future_manifest).expect("serialize future manifest"),
     )
     .expect("write future manifest");
-    let before_v4 = snapshot_tree_bytes(&pkg_dir);
+    let before_future = snapshot_tree_bytes(&pkg_dir);
 
     let err_future = LnotePackager::create_empty(&pkg_dir, &intruder_base, &intruder_page)
         .expect_err("create_empty must propagate UnsupportedFormat for future minReader");
@@ -2270,15 +2239,15 @@ fn test_create_empty_refuses_to_overwrite_existing_manifest() {
         matches!(
             err_future,
             DocError::UnsupportedFormat {
-                required_reader: 4,
-                max_supported: 3,
+                required_reader: 5,
+                max_supported: 4,
             }
         ),
-        "expected UnsupportedFormat(4, 3), got {err_future:?}"
+        "expected UnsupportedFormat(5, 4), got {err_future:?}"
     );
     assert_eq!(
         snapshot_tree_bytes(&pkg_dir),
-        before_v4,
+        before_future,
         "future-minReader package must remain byte-for-byte intact after refused create_empty"
     );
 }

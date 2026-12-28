@@ -29,6 +29,7 @@ pub(crate) fn write_package_snapshot(
     new_chunks: &[(Sha256Hex, Vec<u8>)],
     min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
+    crate::packager::require_plain(package_dir)?;
     write_snapshot(
         Some(package_dir),
         recovery_dir,
@@ -119,6 +120,7 @@ fn write_snapshot(
     new_chunks: &[(Sha256Hex, Vec<u8>)],
     min_reader_floor: u32,
 ) -> Result<PathBuf, DocError> {
+    crate::packager::require_plain_base(base)?;
     base.validate()?;
     let mut plan = plan_snapshot(source, base, dirty_pages, new_chunks, min_reader_floor)?;
     let key = plan.key(new_chunks)?;
@@ -403,7 +405,7 @@ fn copy_pdf(source: &Path, hash: &str, output: &mut impl Write) -> Result<bool, 
 /// `p{id}.v{gen}.lpage` and legacy `{id}.lpage`), ignores corrupted files, and retains the
 /// highest generation per `page_id`.
 pub fn scan_recoverable_pages(package_dir: &Path) -> Result<Vec<PageRecord>, DocError> {
-    path_guard::check_package_dirs(package_dir)?;
+    crate::packager::require_plain(package_dir)?;
     let pages_dir = package_dir.join("pages");
     if !pages_dir.is_dir() {
         return Ok(Vec::new());
@@ -535,17 +537,17 @@ fn format_unix_secs_iso8601(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-struct RecoveryCleanupGuard {
+pub(crate) struct RecoveryCleanupGuard {
     path: PathBuf,
     armed: bool,
 }
 
 impl RecoveryCleanupGuard {
-    const fn new(path: PathBuf) -> Self {
+    pub(crate) const fn new(path: PathBuf) -> Self {
         Self { path, armed: true }
     }
 
-    fn defuse(&mut self) {
+    pub(crate) fn defuse(&mut self) {
         self.armed = false;
     }
 }
@@ -585,6 +587,46 @@ mod tests {
             stroke_count_before_saving: 0,
             ocr_dirty: false,
             edited_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn damaged_manifest_preserves_plain_ink_but_never_recovers_a_vault_as_plain() {
+        let source = tempfile::tempdir().unwrap();
+        let pkg = source.path();
+        let recovery = tempfile::tempdir().unwrap();
+        let mut ink = b"INKB\x01\0\x01\0\0\0secret-stroke123".to_vec();
+        ink.extend([0; 9]);
+        ink.extend(b"\x0bINKS\x01\x21\x01\0\0\0\0");
+        let hash = put_chunk(pkg, &ink).unwrap();
+        let mut p = page("one", hash.clone());
+        p.layers[0].stroke_count = 1;
+        p.stroke_count_before_saving = 1;
+        let mut base = sample_base();
+        base.page_order = vec![p.id.clone()];
+        base.page_generations.insert(p.id.clone(), 1);
+        let path = pkg.join("manifest.lnm");
+        write_atomic(&path, b"not JSON").unwrap();
+        write_atomic(
+            &pkg.join("pages").join(page_filename("one", Some(1))),
+            &serde_json::to_vec(&p).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(scan_recoverable_pages(pkg).unwrap(), [p]);
+        let snapshot = |dir: &Path| write_package_snapshot(pkg, dir, &base, &[], &[], 2);
+        let saved = snapshot(recovery.path()).unwrap();
+        assert_eq!(read_chunk(&saved, &hash).unwrap(), ink);
+        let denied = recovery.path().join("forbidden");
+        write_atomic(&pkg.join("note.inkd"), b"wrapped").unwrap();
+        for missing in [false, true] {
+            if missing {
+                fs::remove_file(&path).unwrap();
+            }
+            assert!(scan_recoverable_pages(pkg).is_err());
+            assert!(snapshot(&denied).is_err());
+            assert!(!denied.exists());
+            assert!(put_pdf_dedup(pkg, b"private").is_err());
+            assert!(!pkg.join("pdfs").exists());
         }
     }
 

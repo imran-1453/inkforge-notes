@@ -22,7 +22,7 @@ pub const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Largest `.zst` file a chunk of [`MAX_DECOMPRESSED_CHUNK_BYTES`] can become (`ZSTD_compressBound`
 /// plus frame overhead). Anything bigger is damaged or hostile and is not read.
-const MAX_COMPRESSED_CHUNK_BYTES: u64 =
+pub(crate) const MAX_COMPRESSED_CHUNK_BYTES: u64 =
     (MAX_DECOMPRESSED_CHUNK_BYTES + (MAX_DECOMPRESSED_CHUNK_BYTES >> 8) + 1024) as u64;
 
 /// Computes the canonical lowercase 64-character SHA-256 hex digest of `bytes`.
@@ -100,21 +100,29 @@ pub fn put_chunk_checked(
     }
 
     path_guard::check_package_dir(package_dir, "chunks")?;
+    crate::packager::reject_vault_header(package_dir)?;
     let target = chunk_path(package_dir, expected_hash)?;
-    if target.exists() && read_chunk(package_dir, expected_hash).is_ok() {
+    if path_guard::metadata_without_links(&target)?.is_some()
+        && read_chunk_file(package_dir, expected_hash).is_ok()
+    {
         return Ok(());
     }
 
     let compressed = compress_zstd(raw_payload)?;
     atomic_io::write_atomic(&target, &compressed)?;
-    read_chunk(package_dir, expected_hash).map(drop)
+    read_chunk_file(package_dir, expected_hash).map(drop)
 }
 
 /// Reads and decompresses `chunks/<hash>.zst`, enforcing the size caps and verifying
 /// both Zstd xxHash64 frame integrity and the uncompressed SHA-256 digest.
 pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
-    let path = chunk_path(package_dir, hash)?;
     path_guard::check_package_dir(package_dir, "chunks")?;
+    crate::packager::reject_vault_header(package_dir)?;
+    read_chunk_file(package_dir, hash)
+}
+
+fn read_chunk_file(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
+    let path = chunk_path(package_dir, hash)?;
     let damaged = || DocError::ChunkChecksumMismatch {
         hash: hash.to_owned(),
     };
@@ -143,8 +151,9 @@ pub fn read_chunk(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> {
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
     path_guard::check_package_dir(package_dir, "pdfs")?;
+    crate::packager::reject_vault_header(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
-    if target.exists() {
+    if path_guard::metadata_without_links(&target)?.is_some() {
         return Ok(hash);
     }
 
@@ -158,6 +167,15 @@ pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, 
 /// Only regular files named `<sha256>.zst` or `<sha256>.pdf` are removed. Returns the total number
 /// of removed blob files.
 pub fn gc_unreferenced_blobs(
+    package_dir: &Path,
+    referenced_chunks: &BTreeSet<Sha256Hex>,
+    referenced_pdfs: &BTreeSet<Sha256Hex>,
+) -> Result<usize, DocError> {
+    crate::packager::require_plain(package_dir)?;
+    gc_checked(package_dir, referenced_chunks, referenced_pdfs)
+}
+
+pub(crate) fn gc_checked(
     package_dir: &Path,
     referenced_chunks: &BTreeSet<Sha256Hex>,
     referenced_pdfs: &BTreeSet<Sha256Hex>,
@@ -203,7 +221,7 @@ fn gc_dir_with_suffix(
     Ok(removed)
 }
 
-fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
+pub(crate) fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_COMPRESSION_LEVEL)?;
     encoder.include_checksum(true)?;
     encoder.write_all(raw_payload)?;
@@ -211,7 +229,7 @@ fn compress_zstd(raw_payload: &[u8]) -> Result<Vec<u8>, DocError> {
     Ok(compressed)
 }
 
-fn decompress_zstd_capped(compressed: &[u8]) -> Result<Vec<u8>, io::Error> {
+pub(crate) fn decompress_zstd_capped(compressed: &[u8]) -> Result<Vec<u8>, io::Error> {
     let decoder = zstd::stream::read::Decoder::new(compressed)?;
     let limit = (MAX_DECOMPRESSED_CHUNK_BYTES as u64).saturating_add(1);
     let mut limited = decoder.take(limit);
