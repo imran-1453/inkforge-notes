@@ -52,7 +52,7 @@ public struct VaultSetupSheet: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: 16) {
             if mode == .changePassphrase {
-                Picker("Verify with", selection: Binding(get: { controller.method }, set: controller.select)) {
+                Picker("Verify with", selection: Binding(get: { controller.method }, set: { controller.select($0) })) {
                     Text("Current Passphrase").tag(VaultUnlockMethod.passphrase)
                     Text("Recovery Key").tag(VaultUnlockMethod.recovery)
                 }.inkMinimumTapTarget(alignment: .leading)

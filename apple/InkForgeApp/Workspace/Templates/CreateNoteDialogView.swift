@@ -121,7 +121,7 @@ struct PaperSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Template", selection: Binding(get: { template.id }, set: select)) {
+            Picker("Template", selection: Binding(get: { template.id }, set: { select($0) })) {
                 if !presets.contains(where: { $0.id == template.id }) { Text(template.style.name).tag(template.id) }
                 ForEach(presets, id: \.id) { Text($0.style.name).tag($0.id) }
             }.inkMinimumTapTarget(alignment: .leading)
