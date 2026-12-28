@@ -1,11 +1,9 @@
 import CoreGraphics
-import ImageIO
 import SwiftUI
-import UIKit
 
 /// Fluid adaptive note & folder grid (`LazyVGrid(.adaptive(minimum: 150, maximum: 220))`)
 /// complying with Spec 09 §7.1 (zero fixed narrow cards, zero nested horizontal ScrollViews,
-/// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and O(1) async thumbnails).
+/// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and lazy note pictures).
 public struct NoteGridView: View {
     @Bindable private var viewModel: WorkspaceViewModel
 
@@ -75,25 +73,8 @@ public struct NoteGridView: View {
                         }
 
                         LazyVGrid(columns: Self.adaptiveColumns, spacing: InkTheme.HIG.gridSpacing) {
-                            ForEach(viewModel.visibleNotes) { note in
-                                NoteGridCard(
-                                    note: note,
-                                    accentTheme: viewModel.activeAccentTheme,
-                                    isSelectionMode: viewModel.isSelectionMode,
-                                    isSelected: viewModel.selectedNoteIDs.contains(note.id)
-                                ) {
-                                    viewModel.openNote(note)
-                                } onToggleFavorite: {
-                                    viewModel.toggleFavorite(noteID: note.id)
-                                } onEnterSelection: {
-                                    viewModel.enterSelectionMode(selecting: note.id)
-                                }
-                                .draggable(note.id)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard let draggedID = items.first else { return false }
-                                    viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
-                                    return true
-                                }
+                            preparedToolItems(viewModel.visibleNotes, id: \.id) { note in
+                                noteCard(for: note)
                             }
                         }
                     }
@@ -108,6 +89,32 @@ public struct NoteGridView: View {
             placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: "Search notes, tags, or OCR text"
         )
+    }
+
+    private func noteCard(for note: WorkspaceNote) -> some View {
+        NoteGridCard(
+            note: note,
+            pictureRevision: viewModel.pictureRevision,
+            accentTheme: viewModel.activeAccentTheme,
+            isSelectionMode: viewModel.isSelectionMode,
+            isSelected: viewModel.selectedNoteIDs.contains(note.id)
+        ) {
+            viewModel.openNote(note)
+        } onToggleFavorite: {
+            viewModel.toggleFavorite(noteID: note.id)
+        } onEnterSelection: {
+            viewModel.enterSelectionMode(selecting: note.id)
+        } onRecover: {
+            viewModel.recoverNotes([note.id])
+        } onDeletePermanently: {
+            viewModel.requestDeletion(of: [note.id])
+        }
+        .draggable(note.id)
+        .dropDestination(for: String.self) { items, _ in
+            guard let draggedID = items.first else { return false }
+            viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
+            return true
+        }
     }
 
     // MARK: - Top Control Row (Zero Nested Horizontal ScrollView)
@@ -182,8 +189,23 @@ public struct NoteGridView: View {
         .padding(.vertical, 48)
     }
 
+    static func allowsEmptyStateCreation(
+        in section: WorkspaceNavigationSection, vaultStatus: NoteVaultStatus?, canChooseTemplate: Bool
+    ) -> Bool {
+        switch section {
+        case .vault: vaultStatus == .unlocked && canChooseTemplate
+        case .trash: false
+        case .allNotes, .favorites, .folder, .tag: true
+        }
+    }
+
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
+        let canCreate = Self.allowsEmptyStateCreation(
+            in: viewModel.selectedSection,
+            vaultStatus: viewModel.vault?.status,
+            canChooseTemplate: viewModel.canChooseTemplate
+        )
+        return VStack(spacing: 12) {
             Image(systemName: viewModel.isInTrashSection ? "trash" : "doc.text")
                 .font(.largeTitle)
                 .foregroundStyle(InkTheme.textTertiary)
@@ -192,17 +214,19 @@ public struct NoteGridView: View {
                 .font(.headline)
                 .foregroundStyle(InkTheme.textPrimary)
 
-            Text(
-                viewModel.isInTrashSection
-                    ? "Deleted notes remain here for 30 days before permanent removal."
-                    : "Create a new notebook to start writing with Apple Pencil."
-            )
-            .font(.subheadline)
-            .foregroundStyle(InkTheme.textSecondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 320)
+            if viewModel.isInTrashSection || canCreate {
+                Text(
+                    viewModel.isInTrashSection
+                        ? "Deleted notes remain here for 30 days before permanent removal."
+                        : "Create a new notebook to start writing with Apple Pencil."
+                )
+                .font(.subheadline)
+                .foregroundStyle(InkTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            }
 
-            if !viewModel.isInTrashSection {
+            if canCreate {
                 Button {
                     viewModel.isQuickCreatePresented = true
                 } label: {
@@ -277,20 +301,30 @@ private struct FolderGridCard: View {
     }
 }
 
-// MARK: - Note Card with O(1) Async Thumbnail Loader
+// MARK: - Note Card
 
 private struct NoteGridCard: View {
     let note: WorkspaceNote
+    let pictureRevision: UInt64
     let accentTheme: InkAccentTheme
     let isSelectionMode: Bool
     let isSelected: Bool
     let onTap: () -> Void
     let onToggleFavorite: () -> Void
     let onEnterSelection: () -> Void
+    let onRecover: () -> Void
+    let onDeletePermanently: () -> Void
 
-    @State private var thumbnailImage: UIImage?
+    @Environment(\.notePictureEnvironment) private var pictureEnvironment
+    @State private var picture: (key: NotePictureKey, image: CGImage)?
+
+    private struct PictureRequest: Equatable {
+        let key: NotePictureKey?
+        let revision: UInt64
+    }
 
     var body: some View {
+        let request = PictureRequest(key: NotePictureKey(note), revision: pictureRevision)
         VStack(alignment: .leading, spacing: 10) {
             Button(action: onTap) {
                 ZStack(alignment: .topTrailing) {
@@ -317,35 +351,10 @@ private struct NoteGridCard: View {
             }
             .buttonStyle(.plain)
 
-            HStack(alignment: .top, spacing: 6) {
-                Button(action: onTap) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(note.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(InkTheme.textPrimary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        Text("\(note.pageCount) \(note.pageCount == 1 ? "page" : "pages") • \(formattedDate)")
-                            .font(.caption)
-                            .foregroundStyle(InkTheme.textSecondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if !isSelectionMode {
-                    Button(action: onToggleFavorite) {
-                        Image(systemName: note.isFavorite ? "star.fill" : "star")
-                            .font(.subheadline)
-                            .foregroundStyle(note.isFavorite ? InkTheme.statusWarning : InkTheme.textTertiary)
-                            .inkMinimumTapTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(note.isFavorite ? "Remove from favorites" : "Add to favorites")
+            ZStack(alignment: .topTrailing) {
+                detailsButton
+                if showsFavoriteButton {
+                    favoriteButton
                 }
             }
             .padding(.horizontal, 10)
@@ -363,23 +372,34 @@ private struct NoteGridCard: View {
                 )
         )
         .contextMenu {
-            Button(action: onToggleFavorite) {
-                Label(note.isFavorite ? "Unfavorite" : "Favorite", systemImage: note.isFavorite ? "star.slash" : "star")
+            if note.trashedAtMs != nil {
+                Button(action: onRecover) {
+                    Label("Recover", systemImage: "arrow.uturn.backward")
+                }
+                Button(role: .destructive, action: onDeletePermanently) {
+                    Label("Delete Permanently", systemImage: "trash")
+                }
+            } else {
+                Button(action: onToggleFavorite) {
+                    Label(note.isFavorite ? "Unfavorite" : "Favorite", systemImage: note.isFavorite ? "star.slash" : "star")
+                }
             }
             Button(action: onEnterSelection) {
                 Label("Select", systemImage: "checkmark.circle")
             }
         }
-        .task(id: note.packageURL) {
-            guard let packageURL = note.packageURL else {
-                thumbnailImage = nil
-                return
-            }
-            thumbnailImage = await WorkspaceThumbnailLoader.shared.loadThumbnail(
-                forPackageURL: packageURL,
-                maxPixelSize: 440
-            )
+        .task(id: request) {
+            await loadPicture(request.key)
         }
+        .onDisappear { picture = nil }
+    }
+
+    private func loadPicture(_ key: NotePictureKey?) async {
+        if picture?.key != key { picture = nil }
+        guard let key else { return }
+        let image = await pictureEnvironment?.notePicture(key)
+        guard !Task.isCancelled else { return }
+        picture = image.map { (key, $0) }
     }
 
     @ViewBuilder
@@ -388,8 +408,8 @@ private struct NoteGridCard: View {
             RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous)
                 .fill(InkTheme.surfaceGrouped)
 
-            if let thumbnailImage {
-                Image(uiImage: thumbnailImage)
+            if let picture, picture.key == NotePictureKey(note) {
+                Image(decorative: picture.image, scale: 1)
                     .resizable()
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous))
@@ -410,9 +430,9 @@ private struct NoteGridCard: View {
                 .frame(height: 8)
 
             VStack(alignment: .leading, spacing: 6) {
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerStrong).frame(height: 3)
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtle).frame(height: 3)
-                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtle).frame(width: 90, height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerStrongToken.light.color).frame(height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtleToken.light.color).frame(height: 3)
+                RoundedRectangle(cornerRadius: 2).fill(InkTheme.dividerSubtleToken.light.color).frame(width: 90, height: 3)
             }
             .padding(.top, 8)
 
@@ -433,62 +453,53 @@ private struct NoteGridCard: View {
         .clipShape(RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous))
     }
 
+    private var showsFavoriteButton: Bool {
+        !isSelectionMode && note.trashedAtMs == nil
+    }
+
+    private var detailsButton: some View {
+        let favoriteSpace = InkTheme.HIG.minimumTapTarget
+        return Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(note.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(InkTheme.textPrimary)
+                        .lineLimit(2)
+
+                    Text("\(note.pageCount) \(note.pageCount == 1 ? "page" : "pages")")
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minHeight: showsFavoriteButton ? favoriteSpace : nil, alignment: .topLeading)
+                .padding(.trailing, showsFavoriteButton ? favoriteSpace + 6 : 0)
+
+                Text(formattedDate)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+            .foregroundStyle(InkTheme.textSecondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var favoriteButton: some View {
+        Button(action: onToggleFavorite) {
+            Image(systemName: note.isFavorite ? "star.fill" : "star")
+                .font(.subheadline)
+                .foregroundStyle(note.isFavorite ? InkTheme.statusWarning : InkTheme.textTertiary)
+                .inkMinimumTapTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(note.isFavorite ? "Remove from favorites" : "Add to favorites")
+    }
+
     private var formattedDate: String {
         let date = Date(timeIntervalSince1970: Double(note.updatedAtMs) / 1000.0)
         return date.formatted(date: .abbreviated, time: .omitted)
-    }
-}
-
-// MARK: - O(1) Background `thumb.webp` Loader (`ImageIO` Downsampled, Zero PDF/Chunk Access)
-
-@MainActor
-private final class WorkspaceThumbnailLoader {
-    static let shared = WorkspaceThumbnailLoader()
-
-    private let cache = NSCache<NSURL, UIImage>()
-
-    private init() {
-        cache.countLimit = 120
-    }
-
-    func loadThumbnail(forPackageURL packageURL: URL, maxPixelSize: Int) async -> UIImage? {
-        let key = packageURL as NSURL
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
-
-        let cgImage: CGImage? = await Task.detached(priority: .utility) {
-            WorkspaceThumbnailLoader.decodePackageThumbWebP(at: packageURL, maxPixelSize: maxPixelSize)
-        }.value
-
-        guard let cgImage else { return nil }
-        let image = UIImage(cgImage: cgImage)
-        cache.setObject(image, forKey: key)
-        return image
-    }
-
-    /// Reads ONLY `<packageURL>/thumb.webp` in O(1) time without touching `pages/`, `chunks/`, or `pdfs/`.
-    private nonisolated static func decodePackageThumbWebP(at packageURL: URL, maxPixelSize: Int) -> CGImage? {
-        let thumbURL = packageURL.appendingPathComponent("thumb.webp")
-        guard let data = try? Data(contentsOf: thumbURL, options: .mappedIfSafe),
-              data.count <= 8 * 1024 * 1024
-        else {
-            return nil
-        }
-
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
-            return nil
-        }
-
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize)
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 }

@@ -355,6 +355,18 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    pub fn delete_trashed_documents(&self, doc_ids: Vec<String>) -> Result<(), ColdCoreError> {
+        self.vault.delete_from_trash(|| {
+            Ok(lock_or_err(&self.engine)?.delete_trashed_documents(&doc_ids)?)
+        })
+    }
+
+    pub fn purge_expired_trash(&self) -> Result<(), ColdCoreError> {
+        self.vault.delete_from_trash(|| {
+            Ok(lock_or_err(&self.engine)?.purge_expired_trash(MetaDatabase::now_unix_ms())?)
+        })
+    }
+
     pub fn restore_document(&self, doc_id: String) -> Result<(), ColdCoreError> {
         lock_or_err(&self.engine)?.restore_document(&doc_id, MetaDatabase::now_unix_ms())?;
         Ok(())
@@ -2487,6 +2499,207 @@ mod tests {
             (found.folder_id, found.is_favorite),
             (Some(fb.folder_id), true)
         );
+    }
+
+    #[test]
+    fn trash_delete_is_atomic_and_invalidates_all_open_sessions() {
+        let dir = TestDir::new("trash_batch");
+        let (session, id, pid, _) = pending_note(&dir);
+        let other = DocumentSession::open(dir.path_str()).unwrap();
+        other.open_document(id.clone()).unwrap();
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        let create = || session.create_document("Note".into(), None).unwrap().doc_id;
+        let second = create();
+        let keep = create();
+        let package = |id: &str| dir.0.join(format!("{id}.lnote"));
+        let snapshot = || {
+            let mut files = BTreeMap::new();
+            let mut dirs = vec![package(&keep)];
+            while let Some(path) = dirs.pop() {
+                for entry in fs::read_dir(path).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else {
+                        files.insert(path.clone(), fs::read(path).unwrap());
+                    }
+                }
+            }
+            files
+        };
+        let before = snapshot();
+        let mut db = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+        db.index_fts_text(&id, &pid, "handwriting", "hello")
+            .unwrap();
+        db.insert_spatial_region(&ink_storage::SpatialRegionInput {
+            page_id: pid.clone(),
+            kind: "ocr_word".into(),
+            ref_id: "word".into(),
+            min_x: 0.,
+            max_x: 1.,
+            min_y: 0.,
+            max_y: 1.,
+        })
+        .unwrap();
+        store.soft_delete_document(id.clone()).unwrap();
+        assert!(store
+            .delete_trashed_documents(vec![id.clone(), keep.clone()])
+            .is_err());
+        assert!(package(&id).exists());
+        assert_eq!(db.list_trashed_documents().unwrap().len(), 1);
+        store.soft_delete_document(second.clone()).unwrap();
+        db.set_locked(&second, true, Some("v1")).unwrap();
+        let ids = vec![id.clone(), second.clone()];
+        assert!(store.delete_trashed_documents(ids.clone()).is_err());
+        db.set_locked(&second, false, None).unwrap();
+        store.delete_trashed_documents(ids).unwrap();
+        for table in ["ocr_fts5", "spatial_regions", "spatial_region_meta"] {
+            let sql = format!("SELECT count(*) FROM {table}");
+            assert_eq!(
+                db.conn()
+                    .query_row(&sql, [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(db.list_pages(&id).unwrap(), Vec::<PageRow>::new());
+        assert!(session.save_document_atomic(id.clone()).is_err());
+        assert!(other.write_page_strokes(id.clone(), pid, vec![]).is_err());
+        assert!(!package(&id).exists() && !package(&second).exists());
+        assert_eq!(snapshot(), before);
+        let reopened = WorkspaceStore::open(dir.path_str()).unwrap();
+        let notes = reopened.list_documents(true).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].doc_id, keep);
+    }
+
+    #[test]
+    fn trash_rejects_unsafe_ids_paths_and_links() {
+        let dir = TestDir::new("trash_path");
+        let ws = dir.0.join("store");
+        fs::create_dir(&ws).unwrap();
+        let outside = dir.0.join("victim.lnote");
+        fs::create_dir(&outside).unwrap();
+        let victim = outside.join("data");
+        fs::write(&victim, b"safe").unwrap();
+        let mut db = StorageEngine::open(ws.join("meta.sqlite")).unwrap();
+        link_dir(&outside, &ws.join("link.lnote"));
+        for (id, rel) in [
+            ("../victim", "../victim.lnote"),
+            ("bad", "./../victim.lnote"),
+            ("link", "link.lnote"),
+        ] {
+            db.create_document(&NewDocument::new(id, None, "Test", rel))
+                .unwrap();
+            db.soft_delete_document(id, 1).unwrap();
+            assert!(db.delete_trashed_documents(&[id.to_owned()]).is_err());
+            assert!(db.get_document(id).unwrap().is_some());
+            assert_eq!(fs::read(&victim).unwrap(), b"safe");
+        }
+    }
+
+    #[test]
+    fn trash_retries_interrupted_cleanup_without_scanning_or_deleting_live_packages() {
+        let dir = TestDir::new("trash_retry");
+        let (session, id, _, _) = pending_note(&dir);
+        let keep = session.create_document("Keep".into(), None).unwrap().doc_id;
+        let unknown = dir.0.join("unknown.lnote");
+        fs::create_dir(&unknown).unwrap();
+        let path = dir.0.join(format!("{id}.lnote"));
+        {
+            let mut db = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+            db.purge_expired_trash(0).unwrap();
+            db.soft_delete_document(&id, 1).unwrap();
+            // Simulate a crash immediately after the metadata transaction. Also simulate
+            // an old cleanup entry whose path has since been claimed by a live note.
+            let tx = db.conn_mut().transaction().unwrap();
+            tx.execute("DELETE FROM documents WHERE id = ?1", [&id])
+                .unwrap();
+            for key in [&id, &keep] {
+                tx.execute("INSERT INTO pending_package_deletes(id) VALUES (?1)", [key])
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        drop(session);
+        assert!(path.is_dir());
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        store.purge_expired_trash().unwrap();
+        assert!(!path.exists());
+        assert!(unknown.is_dir());
+        DocumentSession::open(dir.path_str())
+            .unwrap()
+            .open_document(keep)
+            .unwrap();
+    }
+
+    #[test]
+    fn trash_resumes_partial_removal_without_following_nested_links() {
+        let dir = TestDir::new("trash_staged");
+        let mut db = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+        db.purge_expired_trash(0).unwrap();
+        db.conn()
+            .execute("INSERT INTO pending_package_deletes(id) VALUES ('old')", [])
+            .unwrap();
+        let token: String = db
+            .conn()
+            .query_row("SELECT token FROM pending_package_deletes", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let staged = dir.0.join(format!(".trash-{token}"));
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("chunk"), b"left over").unwrap();
+        let outside = dir.0.join("keep");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), b"safe").unwrap();
+        link_dir(&outside, &staged.join("link"));
+        db.purge_expired_trash(0).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::read(outside.join("file")).unwrap(), b"safe");
+    }
+
+    #[test]
+    fn trash_selected_folders_must_be_trashed_and_empty_after_the_batch() {
+        use ink_storage::trash_repo::delete_trashed_items;
+        let mut db = StorageEngine::open_in_memory().unwrap();
+        db.create_folder(&NewFolder::new("folder", None, "Folder"))
+            .unwrap();
+        let folders = ["folder".to_owned()];
+        assert!(delete_trashed_items(db.conn_mut(), &[], &folders).is_err());
+        db.create_document(&NewDocument::new(
+            "note",
+            Some("folder".into()),
+            "Note",
+            "note.lnote",
+        ))
+        .unwrap();
+        db.soft_delete_folder("folder", 1).unwrap();
+        assert!(delete_trashed_items(db.conn_mut(), &[], &folders).is_err());
+        let report = delete_trashed_items(db.conn_mut(), &["note".into()], &folders).unwrap();
+        assert_eq!((report.purged_documents, report.purged_folders), (1, 1));
+    }
+
+    #[test]
+    fn trash_purge_removes_only_expired_packages() {
+        let dir = TestDir::new("trash_expiry");
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        let session = DocumentSession::open(dir.path_str()).unwrap();
+        let create = || session.create_document("Note".into(), None).unwrap().doc_id;
+        let old = create();
+        let recent = create();
+        let mut db = StorageEngine::open(dir.0.join("meta.sqlite")).unwrap();
+        db.create_document(&NewDocument::new("../bad", None, "Bad", "../bad.lnote"))
+            .unwrap();
+        db.soft_delete_document("../bad", 1).unwrap();
+        db.soft_delete_document(&old, 1).unwrap();
+        store.soft_delete_document(recent.clone()).unwrap();
+        store.purge_expired_trash().unwrap();
+        assert!(!dir.0.join(format!("{old}.lnote")).exists());
+        assert!(db.get_document(&old).unwrap().is_none());
+        assert!(db.get_document("../bad").unwrap().is_some());
+        assert!(db.get_document(&recent).unwrap().is_some());
+        session.open_document(recent).unwrap();
     }
 
     #[test]

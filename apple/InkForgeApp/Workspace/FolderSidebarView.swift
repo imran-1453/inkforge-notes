@@ -118,6 +118,7 @@ public struct FolderSidebarView: View {
                 Divider()
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .alert("New Folder", isPresented: $isNewFolderPromptPresented) {
             TextField("Folder name", text: $newFolderName)
             Button("Cancel", role: .cancel) {}

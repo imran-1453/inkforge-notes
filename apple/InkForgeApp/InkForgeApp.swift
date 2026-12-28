@@ -18,7 +18,12 @@ private struct LaunchView: View {
         Group {
             switch environment.phase {
             case .starting:
-                ProgressView("Starting…")
+                ProgressView {
+                    Text("Starting…")
+                        .foregroundStyle(InkTheme.textPrimary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(InkTheme.surfaceGrouped.ignoresSafeArea())
             case .ready(let services):
                 WindowRootView(environment: environment, services: services)
             case .failed(let message):
@@ -55,10 +60,14 @@ private struct WindowRootView: View {
                         .preferredColorScheme(router.workspace.preferredColorScheme)
                 } else {
                     WorkspaceRootView(viewModel: router.workspace)
+                        .environment(\.notePictureEnvironment, environment)
                 }
             } else {
                 ProgressView()
             }
+        }
+        .onChange(of: environment.workspaceRevision) {
+            router?.workspace.reload()
         }
         .task {
             if router == nil {

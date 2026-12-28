@@ -27,6 +27,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
         workspace = WorkspaceViewModel(library: services.library, appearance: services.appearance)
         workspace.vault = services.vault
         workspace.documentRouter = self
+        workspace.isNoteOpen = { [weak environment] id in environment?.isNoteOpen(id) == true }
     }
 
     func openDocument(note: WorkspaceNote) {
@@ -39,6 +40,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
         Task {
             defer { isOpening = false }
             do {
+                await environment.waitForPictureRead(note.id)
                 let document = try await library.openNote(id: note.id)
                 guard !document.pages.isEmpty else { throw NoteLibraryError.damaged }
                 if note.isLocked {
@@ -65,6 +67,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
         self.openedNote = nil
         // Page counts and dates changed while the editor was open.
         workspace.reload()
+        environment.workspaceDidChange()
     }
 
     // The workspace offers none of these while their features are missing.

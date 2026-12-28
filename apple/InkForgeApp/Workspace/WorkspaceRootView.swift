@@ -117,7 +117,7 @@ public struct WorkspaceRootView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if isCompact {
+            } else if isCompact && !viewModel.isInTrashSection {
                 PhoneQuickCreatePill(viewModel: viewModel)
                     .padding(.bottom, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -127,19 +127,19 @@ public struct WorkspaceRootView: View {
             InkTheme.interactiveAnimation(reduceMotion: reduceMotion),
             value: viewModel.isSelectionMode
         )
+        .alert(
+            deletionTitle, isPresented: deletionPresented, presenting: viewModel.pendingDeletion
+        ) { ids in
+            Button("Delete", role: .destructive) { viewModel.confirmDeletion(ids) }
+            Button("Cancel", role: .cancel) { viewModel.pendingDeletion = nil }
+        } message: { _ in
+            Text("This cannot be undone.")
+        }
         .navigationTitle(viewModel.currentSectionTitle)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !isCompact && !viewModel.isSelectionMode {
-                    Button {
-                        viewModel.isQuickCreatePresented = true
-                    } label: {
-                        Label("New Note", systemImage: "square.and.pencil")
-                            .inkMinimumTapTarget()
-                    }
-                    .accessibilityLabel("Create new note")
-                }
+                primaryToolbarAction(isCompact: isCompact)
 
                 Button {
                     if viewModel.isSelectionMode {
@@ -165,6 +165,39 @@ public struct WorkspaceRootView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func primaryToolbarAction(isCompact: Bool) -> some View {
+        if viewModel.isInTrashSection {
+            if viewModel.hasTrashedNotes {
+                Button(role: .destructive) {
+                    viewModel.requestEmptyTrash()
+                } label: {
+                    Text("Empty Trash").inkMinimumTapTarget()
+                }
+            }
+        } else if !isCompact && !viewModel.isSelectionMode {
+            Button {
+                viewModel.isQuickCreatePresented = true
+            } label: {
+                Label("New Note", systemImage: "square.and.pencil")
+                    .inkMinimumTapTarget()
+            }
+            .accessibilityLabel("Create new note")
+        }
+    }
+
+    private var deletionTitle: String {
+        let count = viewModel.pendingDeletion?.count ?? 0
+        return count == 1 ? "Delete 1 note permanently?" : "Delete \(count) notes permanently?"
+    }
+
+    private var deletionPresented: Binding<Bool> {
+        Binding(
+            get: { viewModel.pendingDeletion != nil },
+            set: { if !$0 { viewModel.pendingDeletion = nil } }
+        )
     }
 
     private var compactSectionMenu: some View {
