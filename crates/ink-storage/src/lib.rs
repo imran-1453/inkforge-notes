@@ -440,3 +440,6 @@ mod tests {
         assert!((ISO_A4_PT.height_pt - 841.89).abs() < 1e-3);
     }
 }
+
+/// Authenticated note storage and workspace vault sessions.
+pub mod vault;
