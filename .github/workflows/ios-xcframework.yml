@@ -1,4 +1,4 @@
-# THROWAWAY BRANCH, never merge: builds the finished Xcode package with Xcode 27.3.
+# THROWAWAY BRANCH, never merge: makes a folder that opens in Xcode without Rust or XcodeGen.
 name: iOS XCFramework & iPadOS Build
 
 on:
@@ -10,34 +10,77 @@ permissions:
 
 jobs:
   package:
-    name: Build the package with Xcode 27.3
-    runs-on: xcode-27
+    name: Xcode package for a personal team
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, xcode: "" }
+          - { os: xcode-27, xcode: /Applications/Xcode_27.3.app/Contents/Developer }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
-      - name: Fetch the package
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Xcode 27.3 and its separate Metal toolchain
+        if: matrix.xcode != ''
+        run: |
+          echo "DEVELOPER_DIR=${{ matrix.xcode }}" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=${{ matrix.xcode }} xcodebuild -downloadComponent MetalToolchain | tail -1
+
+      - name: Fetch the tested core
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          xcodebuild -version
-          gh run download 52318895957 -R "$GITHUB_REPOSITORY" -n InkForge-Xcode -D pkg
-          echo "9376cc11ba6a39cdb9a908c84123bcc7c3d1968f3117411d2fa6a77c8df7bab3  pkg/InkForge-Xcode.zip" | shasum -a 256 -c
-          ditto -x -k pkg/InkForge-Xcode.zip .
+          gh run download 52313063237 -R "$GITHUB_REPOSITORY" -n InkCore-xcframework -D core
+          ls -R core | head -30
+          mkdir -p apple/Frameworks apple/Generated
+          cp -R core/InkCore.xcframework apple/Frameworks/
+          cp core/uniffi/ink_ffi.swift apple/Generated/
 
-      - name: Install the Metal toolchain
+      - name: Prepare the project for a free Apple account
         run: |
-          time xcodebuild -downloadComponent MetalToolchain
-          xcodebuild -showComponent MetalToolchain
-          xcrun metal --version
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          python3 -m pip install --break-system-packages --quiet pyyaml
+          python3 - <<'PY'
+          import yaml
+          spec = yaml.safe_load(open("apple/project.yml"))
+          spec["targets"] = {k: v for k, v in spec["targets"].items() if k in ("InkColdBridge", "InkForgeApp")}
+          app = spec["targets"]["InkForgeApp"]
+          base = app["settings"]["base"]
+          # A free account has no iCloud, and the app does not use it yet.
+          del base["CODE_SIGN_ENTITLEMENTS"]
+          base["PRODUCT_BUNDLE_IDENTIFIER"] = "com.inkforge.notes.trial1453"
+          base["CODE_SIGN_STYLE"] = "Automatic"
+          spec["schemes"] = {"InkForgeApp": {
+              "build": {"targets": {"InkForgeApp": "all"}},
+              # Release, because a debug build is much slower to draw.
+              "run": {"config": "Release"},
+          }}
+          yaml.safe_dump(spec, open("apple/project.yml", "w"), sort_keys=False)
+          PY
+          xcodegen generate --spec apple/project.yml
 
-      - name: Build for a real iPad
+      - name: Check that the package builds for a real iPad
         run: |
-          set -o pipefail
-          cd InkForge
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/InkForge"
+          cp -R apple/InkForgeApp apple/InkForgeApp.xcodeproj apple/Frameworks apple/Generated "$RUNNER_TEMP/InkForge/"
+          rm -f "$RUNNER_TEMP/InkForge/InkForgeApp/InkForgeApp.entitlements"
+          cd "$RUNNER_TEMP/InkForge"
           xcodebuild build -project InkForgeApp.xcodeproj -scheme InkForgeApp -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|FAILED' "$RUNNER_TEMP/build.log" | sort -u | head -60; tail -20 "$RUNNER_TEMP/build.log"; exit 1; }
-          tail -3 "$RUNNER_TEMP/build.log"
-          grep -E 'warning:' "$RUNNER_TEMP/build.log" | sort -u | head -30 || true
-          plutil -p "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/InkForgeApp.app/Info.plist" | grep -E 'DTXcode|MinimumOS|DTSDK'
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E ' error: |FAILED' "$RUNNER_TEMP/build.log" | sort -u | cut -c1-400 | head -60; exit 1; }
+          xcodebuild -version; tail -2 "$RUNNER_TEMP/build.log"
+          grep ' warning: ' "$RUNNER_TEMP/build.log" | sort -u | cut -c1-300 | head -30 || true
+          ls -la
+          cd "$RUNNER_TEMP" && ditto -c -k --keepParent InkForge InkForge-Xcode.zip && ls -la InkForge-Xcode.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkForge-Xcode-${{ matrix.os }}
+          path: ${{ runner.temp }}/InkForge-Xcode.zip
+          retention-days: 14
