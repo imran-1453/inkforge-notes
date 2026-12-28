@@ -78,6 +78,35 @@ impl VaultSession {
         self.header.as_ref()
     }
 
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        self.unlocked.as_ref()?.1.checked_add(self.timeout)
+    }
+
+    /// Admit one operation before expiry. The workspace checks again before
+    /// publishing its result. Leave an expired key only for the final snapshot.
+    pub fn finish_io<T, E: From<VaultError>>(
+        &mut self,
+        io: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        if self.deadline().is_none_or(|d| Instant::now() >= d) {
+            return Err(VaultError::VaultLocked.into());
+        }
+        let mut scoped = std::mem::take(self);
+        let timeout = std::mem::replace(&mut scoped.timeout, Duration::MAX);
+        let result = io(&mut scoped);
+        scoped.timeout = timeout;
+        *self = scoped;
+        result
+    }
+
+    /// Consume the session for the final encrypted recovery write. Even a
+    /// failed write drops the key before the caller resumes.
+    pub fn lock_after(mut self, snapshot: impl FnOnce(&mut Self)) {
+        self.timeout = Duration::MAX;
+        snapshot(&mut self);
+    }
+
     pub fn status(&mut self) -> VaultStatus {
         if self
             .unlocked
