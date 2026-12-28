@@ -13,7 +13,7 @@ use core::mem::{align_of, size_of};
 use serde::{Deserialize, Serialize};
 
 pub mod render_backend;
-pub use render_backend::{BlendMode, CanvasRenderBackend, ViewportCamera};
+pub use render_backend::{CanvasRenderBackend, CompositeMode, DrawBlendMode, ViewportCamera};
 
 /// Current C-ABI contract version. Increment on any breaking `#[repr(C)]` layout change.
 pub const ABI_VERSION: u32 = 1;
