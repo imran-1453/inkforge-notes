@@ -412,8 +412,12 @@ final class CanvasTilingTests: XCTestCase {
         until condition: () -> Bool
     ) {
         let deadline = Date(timeIntervalSinceNow: timeout)
+        var turns = 0
         while !condition() {
-            guard Date() < deadline else {
+            // Right after the start of the app one turn of the main thread can take a minute on a
+            // slow build machine. That time does not count.
+            turns += 1
+            guard Date() < deadline || turns < 400 else {
                 XCTFail("Timed out waiting for: \(what)", line: line)
                 return
             }

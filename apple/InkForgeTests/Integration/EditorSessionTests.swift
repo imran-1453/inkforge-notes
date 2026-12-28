@@ -639,11 +639,14 @@ final class EditorSessionTests: XCTestCase {
         }
         session.brush = TestBrush.pen
         XCTAssertTrue(session.begin(wave(y: 50)))
-        let isLive = await eventually {
+        // Draws the only frame as soon as the canvas has collected the finished ink. The picture of
+        // that ink must not reach the screen after the frame and wipe the live stroke off it.
+        let end = ContinuousClock.now + .seconds(20)
+        while session.telemetry.snapshot().penDownFrames == 0, ContinuousClock.now < end {
             session.tick()
-            return session.telemetry.snapshot().penDownFrames > 0
+            await Task.yield()
         }
-        XCTAssertTrue(isLive, "no live frame")
+        XCTAssertGreaterThan(session.telemetry.snapshot().penDownFrames, 0, "no live frame")
         await bench.settle(page)
         // A slow computer shows the frame late. Nothing draws another one, so a live stroke that
         // was wiped off the screen stays away and still fails the comparison below.
@@ -685,6 +688,32 @@ final class EditorSessionTests: XCTestCase {
             try inkPixels(of: opened).symmetricDifference(ink).count, ink.count / 100,
             "the reopened page looks different"
         )
+    }
+
+    /// Quick writing: every stroke starts while the canvas still collects the ink before it.
+    func testLiveStrokeStaysOnScreenAfterQuickStrokes() async throws {
+        for round in 1...5 {
+            let bench = try await Bench()
+            let session = await bench.open(TestNote())
+            let page = try await bench.show(session)
+            session.brush = TestBrush.pen
+            XCTAssertTrue(session.draw(wave(y: 200)))
+            XCTAssertTrue(session.begin(wave(y: 50)))
+            let end = ContinuousClock.now + .seconds(20)
+            while session.telemetry.snapshot().penDownFrames == 0, ContinuousClock.now < end {
+                session.tick()
+                await Task.yield()
+            }
+            await bench.settle(page)
+            let live = try inkPixels(of: bench.snapshot(of: page), darkerThan: 60).count
+            session.end()
+            let isDrawn = await eventually { session.picture.count == 2 }
+            XCTAssertTrue(isDrawn)
+            await bench.settle(page)
+            let finished = try inkPixels(of: bench.snapshot(of: page), darkerThan: 60).count
+            XCTAssertGreaterThan(live, finished * 9 / 10, "round \(round): the live stroke is gone")
+            session.close()
+        }
     }
 
     func testPicturesOfTheEraser() async throws {
