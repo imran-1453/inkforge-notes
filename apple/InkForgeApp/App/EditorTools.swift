@@ -125,8 +125,8 @@ final class EditorTools {
 
         var touchOptions = InkTouchOptions()
         touchOptions.isEraserSelected = isEraser
-        // Step 2 enables hold-to-erase alongside palm rejection.
-        touchOptions.isHoldToEraseEnabled = false
+        touchOptions.isHoldToEraseEnabled = penCase.eraserPreferences.hold_to_erase_enabled
+        touchOptions.allowsFingerHoldToErase = false
         touchOptions.holdToEraseSensitivity = penCase.eraserPreferences.hold_to_erase_sensitivity
 
         let brush: BrushConfigC

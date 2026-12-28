@@ -298,12 +298,12 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(customColorButton.waitForExistence(timeout: 10), "Tool settings popover did not open")
         attach(XCUIScreen.main.screenshot(), named: "17-tool-settings-dark")
 
-        // Color request -> ColorPickerSheet (dark mode, no eyedropper in step 1).
+        // Color request -> ColorPickerSheet in dark mode.
         if !customColorButton.isHittable { app.otherElements["toolPopover.shell"].scrollViews.firstMatch.swipeUp() }
         customColorButton.tap()
         let addToPalette = app.buttons["Add to Palette"]
         XCTAssertTrue(addToPalette.waitForExistence(timeout: 10), "Color picker did not open")
-        XCTAssertFalse(app.buttons["Eyedropper"].exists, "Eyedropper must not be offered in step 1")
+        XCTAssertTrue(app.buttons["Eyedropper"].isHittable, "The color picker must offer the eyedropper")
         attach(XCUIScreen.main.screenshot(), named: "18-color-picker-dark")
         app.buttons["colorPicker.done"].tap()
         XCTAssertTrue(addToPalette.waitForNonExistence(timeout: 5))
@@ -331,6 +331,96 @@ final class AppFlowUITests: XCTestCase {
             XCTAssertFalse(app.buttons["addToolSheet.item.\(hidden)"].exists, "\(hidden) must be hidden")
         }
         app.buttons["addToolSheet.close"].tap()
+    }
+
+    func testRulerSnapsAndTwoFingerTapUndoesTheStroke() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        let rulerUnit = app.buttons["ruler.unitToggle"]
+        let undo = app.buttons["editor.undo"]
+        let redo = app.buttons["editor.redo"]
+        settle()
+        let blank = try pixels(of: page)
+
+        toggleRuler(in: app)
+        XCTAssertTrue(rulerUnit.waitForExistence(timeout: 5))
+        let unit = rulerUnit.frame
+        let edge = unit.midY - 36
+        let start = CGPoint(x: unit.midX - 96, y: edge - 6)
+        let end = CGPoint(x: unit.midX + 116, y: edge - 42)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        func coordinate(_ point: CGPoint) -> XCUICoordinate {
+            origin.withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
+        }
+        coordinate(start).press(forDuration: 0.05, thenDragTo: coordinate(end))
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "21-ruler-portrait")
+        XCTAssertTrue(undo.isEnabled)
+        toggleRuler(in: app)
+        XCTAssertTrue(rulerUnit.waitForNonExistence(timeout: 5))
+
+        // The drag ends well above the ruler. The ink must still run along its starting edge.
+        let screenshot = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let screen = try XCTUnwrap(Pixels(screenshot))
+        for fraction in [0.2, 0.4, 0.6, 0.8] {
+            let x = (start.x + (end.x - start.x) * fraction - app.frame.minX) / app.frame.width
+            let darkest = (-4...4).map {
+                screen.brightness(atX: x, y: (edge + CGFloat($0) - app.frame.minY) / app.frame.height)
+            }.min()
+            XCTAssertLessThan(try XCTUnwrap(darkest), 155, "The stroke left the ruler edge")
+        }
+        page.twoFingerTap()
+        try assertPage(page, looksLike: blank, within: 100, "Two-finger tap left the stroke on the page")
+        XCTAssertTrue(redo.isEnabled)
+        XCTAssertFalse(undo.isEnabled)
+
+        toggleRuler(in: app)
+        XCTAssertTrue(rulerUnit.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        settle()
+        XCTAssertTrue(rulerUnit.isHittable)
+        attach(XCUIScreen.main.screenshot(), named: "22-ruler-landscape")
+        toggleRuler(in: app)
+        XCTAssertTrue(rulerUnit.waitForNonExistence(timeout: 5))
+    }
+
+    func testEyedropperCanOpenAndCancel() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        _ = createNote(in: app)
+        let fountain = app.buttons["penCase.slot.slot-fountain-black"]
+        XCTAssertTrue(fountain.waitForExistence(timeout: 10))
+        XCTAssertTrue(fountain.isSelected)
+        let addColor = app.buttons["quickStrip.color.add"]
+        let swatches = app.scrollViews.containing(.button, identifier: "quickStrip.color.0").firstMatch
+        for _ in 0..<3 where !addColor.isHittable && swatches.exists { swatches.swipeLeft() }
+        XCTAssertTrue(addColor.isHittable, "The quick strip did not reveal Add color")
+        addColor.tap()
+        let eyedropper = app.buttons["Eyedropper"]
+        XCTAssertTrue(eyedropper.waitForExistence(timeout: 10))
+        XCTAssertTrue(eyedropper.isHittable, "The color popover must fit on screen")
+        eyedropper.tap()
+        let useColor = app.buttons["Use sampled color"]
+        XCTAssertTrue(useColor.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Add to Palette"].waitForNonExistence(timeout: 5))
+        attach(XCUIScreen.main.screenshot(), named: "23-eyedropper")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(useColor.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(fountain.isSelected)
+    }
+
+    private func toggleRuler(in app: XCUIApplication) {
+        let visible = app.buttons["editor.ruler"]
+        if visible.isHittable {
+            visible.tap()
+        } else {
+            app.buttons["toolbar.overflowMenu"].tap()
+            app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "editor.ruler", "Ruler"))
+                .firstMatch.tap()
+        }
     }
 
     // MARK: - Helpers

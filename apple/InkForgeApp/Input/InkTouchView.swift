@@ -8,6 +8,7 @@ public struct InkTouchOptions: Sendable, Equatable {
     public var brushFlags: UInt32 = 0
     /// `EraserPreferences.hold_to_erase_enabled`
     public var isHoldToEraseEnabled = true
+    var allowsFingerHoldToErase = true
     /// `EraserPreferences.hold_to_erase_sensitivity`, 0...100. Higher needs less pressure.
     public var holdToEraseSensitivity: UInt8 = 50
 
@@ -52,6 +53,11 @@ public final class InkTouchView: UIView {
         set { machine.onOneShotEraserUsed = newValue }
     }
 
+    var rulerGeometryAtStart: (() -> RulerGeometry?)?
+    var onStrokeBegan: ((CGPoint, InkInputSource) -> Void)?
+    var isDrawing: Bool { machine.hasStroke }
+
+    private var rulerSnap: RulerStrokeSnap?
     private let machine = InkStrokeMachine()
     private let packer = TouchSamplePacker()
 
@@ -69,6 +75,7 @@ public final class InkTouchView: UIView {
         if newWindow == nil {
             // The running touches may never report their end.
             machine.reset(at: ProcessInfo.processInfo.systemUptime)
+            rulerSnap = nil
         }
     }
 
@@ -76,9 +83,12 @@ public final class InkTouchView: UIView {
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // A subview that ignores its touch passes it up to here.
-        let ownTouches = touches.filter { $0.view === self }
-        let simultaneousCount = ownTouches.count
-        for touch in ownTouches {
+        let simultaneousCount = event?.allTouches?.reduce(into: 0) { count, contact in
+            if contact.type == .direct && contact.phase != .ended && contact.phase != .cancelled {
+                count += 1
+            }
+        } ?? touches.count
+        for touch in touches where touch.view === self {
             send(touch, of: event, phase: .began, simultaneousCount: simultaneousCount)
         }
     }
@@ -93,12 +103,14 @@ public final class InkTouchView: UIView {
         for touch in touches {
             send(touch, of: event, phase: .ended)
         }
+        if !machine.hasStroke { rulerSnap = nil }
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             machine.cancelled(InkContact.ID(touch), at: touch.timestamp)
         }
+        if !machine.hasStroke { rulerSnap = nil }
     }
 
     public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
@@ -119,9 +131,34 @@ public final class InkTouchView: UIView {
             radius: Double(touch.majorRadius),
             simultaneousCount: simultaneousCount
         )
-        packer.send(
-            touches, predicted: predicted ?? [], phase: phase, of: contact, to: machine
-        ) { TouchReading($0, in: self).sample(on: page) }
+        let snap: RulerStrokeSnap?
+        if phase == .began {
+            if !options.isEraserSelected, let geometry = rulerGeometryAtStart?(), let first = touches.first {
+                snap = RulerStrokeSnap(geometry: geometry, page: page, start: TouchReading(first, in: self))
+            } else {
+                snap = nil
+            }
+        } else {
+            snap = machine.isDrawing(contact.id) ? rulerSnap : nil
+        }
+        if let snap {
+            if phase == .moved, snap.hasMoved(fromStart: touch.preciseLocation(in: self)) {
+                machine.stopHolding()
+            }
+            packer.send(touches, predicted: predicted ?? [], phase: phase, of: contact, to: machine) {
+                var sample = TouchReading($0, in: self).sample(on: page)
+                snap.apply(to: &sample)
+                return sample
+            }
+        } else {
+            packer.send(touches, predicted: predicted ?? [], phase: phase, of: contact, to: machine) {
+                TouchReading($0, in: self).sample(on: page)
+            }
+        }
+        if phase == .began, machine.isDrawing(contact.id) {
+            rulerSnap = snap
+            onStrokeBegan?(touch.preciseLocation(in: self), contact.source)
+        }
     }
 }
 
@@ -160,7 +197,7 @@ final class InkStrokeMachine {
     }
 
     weak var handler: (any InkInputHandler)?
-    var filter: any ContactFilter = PencilFirstFilter()
+    var filter: any ContactFilter = PalmRejectionEngine()
     var options = InkTouchOptions()
     var onOneShotEraserUsed: (() -> Void)?
 
@@ -169,6 +206,8 @@ final class InkStrokeMachine {
     private var fingers: Set<InkContact.ID> = []
     /// A contact that rests perfectly still sends no events.
     private var holdTimer: Task<Void, Never>?
+
+    var hasStroke: Bool { stroke != nil }
 
     func isDrawing(_ id: InkContact.ID) -> Bool {
         stroke?.contact.id == id
@@ -219,6 +258,7 @@ final class InkStrokeMachine {
         let isEraser = options.isEraserSelected
         guard beginInk(samples, source: contact.source, erasing: isEraser) else { return }
         let mayTurnIntoEraser = options.isHoldToEraseEnabled && !isEraser
+            && (contact.source == .pencil || options.allowsFingerHoldToErase)
         stroke = Stroke(
             contact: contact,
             start: start,
@@ -343,13 +383,17 @@ final class InkStrokeMachine {
         }
     }
 
+    func stopHolding() {
+        stroke?.mayTurnIntoEraser = false
+        holdTimer?.cancel()
+    }
+
     private func asksForEraser(_ samples: [RawTouchSample]) -> Bool {
         guard let stroke, stroke.mayTurnIntoEraser else { return false }
         for sample in samples {
             let distance = hypot(sample.x - stroke.start.x, sample.y - stroke.start.y)
             guard distance * sample.zoom_scale <= Self.stillRadius else {
-                self.stroke?.mayTurnIntoEraser = false
-                holdTimer?.cancel()
+                stopHolding()
                 return false
             }
             let isHeld = sample.timestamp_sec - stroke.start.timestamp_sec >= Self.holdTime
@@ -368,16 +412,5 @@ final class InkStrokeMachine {
         if beginInk([start], source: eraser.contact.source, erasing: true) {
             stroke = eraser
         }
-    }
-}
-
-/// Used until T-020 brings palm rejection: fingers draw only while no pencil has been seen.
-@MainActor
-final class PencilFirstFilter: ContactFilter {
-    private var hasSeenPencil = false
-
-    func mayDraw(source: InkInputSource, contactRadius: Double) -> Bool {
-        if source == .pencil { hasSeenPencil = true }
-        return source == .pencil || !hasSeenPencil
     }
 }

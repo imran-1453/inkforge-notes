@@ -112,6 +112,34 @@ public struct RulerGeometry: Equatable, Sendable {
     }
 }
 
+/// Keeps the chosen edge in page coordinates for the life of a stroke.
+struct RulerStrokeSnap {
+    private let geometry: RulerGeometry
+    private let page: PagePlacement
+    private let edge: RulerEdge
+    private let start: CGPoint
+
+    init?(geometry: RulerGeometry, page: PagePlacement, start: TouchReading) {
+        var sample = start.sample(on: page)
+        guard let edge = geometry.snapSample(&sample, page: page) else { return nil }
+        var projection = geometry
+        projection.snapMarginPt = .infinity
+        self.geometry = projection
+        self.page = page
+        self.edge = edge
+        self.start = start.location
+    }
+
+    func apply(to sample: inout RawTouchSample) {
+        geometry.snapSample(&sample, page: page, lockedEdge: edge)
+    }
+
+    @MainActor
+    func hasMoved(fromStart point: CGPoint) -> Bool {
+        hypot(point.x - start.x, point.y - start.y) > CGFloat(InkStrokeMachine.stillRadius)
+    }
+}
+
 /// Interactive 1:1 physical cm/inch ruler overlay.
 /// Direct finger touches drag and two-finger rotate; pencil strokes near edges snap via `geometry(in:)`.
 @MainActor
@@ -196,6 +224,15 @@ public final class PhysicalRulerView: UIView {
     }
 
     public required init?(coder: NSCoder) { return nil }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let touches = event?.allTouches, touches.contains(where: {
+            guard $0.type == .pencil, $0.phase == .began else { return false }
+            let location = $0.location(in: self)
+            return hypot(location.x - point.x, location.y - point.y) < 1
+        }) { return nil }
+        return super.hitTest(point, with: event)
+    }
 
     public func geometry(in targetView: UIView) -> RulerGeometry {
         let c = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: targetView)

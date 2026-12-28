@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import InkCoreFFI
 import Metal
+import SwiftUI
 import UIKit
 import XCTest
 @testable import InkForgeApp
@@ -170,18 +171,19 @@ final class EditorToolsTests: XCTestCase {
         let document = StubDocument(pageCount: 2)
         let tools = EditorTools()
         let pages = EditorPages(
-            document: document, resources: resources, contactFilter: PencilFirstFilter(), tools: tools
+            document: document, resources: resources, contactFilter: PalmRejectionEngine(), tools: tools
         )
         defer { pages.close() }
 
         let page1 = pages.show(document.pages[0])
         XCTAssertEqual(page1.session.brush.brush_kind, 0)
         XCTAssertFalse(page1.touchView.options.isEraserSelected)
-        XCTAssertFalse(page1.touchView.options.isHoldToEraseEnabled)
+        XCTAssertTrue(page1.touchView.options.isHoldToEraseEnabled)
 
         XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
         XCTAssertTrue(tools.penCase.setAutoDeselectAfterUse(true))
         XCTAssertTrue(tools.penCase.setHoldToEraseSensitivity(75))
+        XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(false))
         XCTAssertTrue(tools.penCase.switchToEraser())
         XCTAssertTrue(tools.penCase.setEraserMode(.precision))
         XCTAssertTrue(tools.penCase.setEraserRadius(28))
@@ -208,6 +210,11 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertFalse(page2.touchView.options.isHoldToEraseEnabled)
         XCTAssertEqual(page2.touchView.options.holdToEraseSensitivity, 75)
         XCTAssertNotNil(page2.touchView.onOneShotEraserUsed)
+        XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(true))
+        for page in [page1, page2] {
+            XCTAssertTrue(page.touchView.options.isHoldToEraseEnabled)
+            XCTAssertFalse(page.touchView.options.allowsFingerHoldToErase)
+        }
 
         // Switching tools during a running stroke keeps that stroke intact and applies to the next.
         let isReady = await eventually {
@@ -235,6 +242,173 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertTrue(beganNext)
         [RawTouchSample]().withUnsafeBufferPointer { page1.session.inkEnded($0) }
         XCTAssertEqual(page1.session.store.strokes.map(\.brush.brush_kind), [5, 0])
+    }
+
+    func testUndoAndRedoTapsReachTheEditedPageAndStopUnderCover() async throws {
+        let tools = EditorTools()
+        let filter = PalmRejectionEngine()
+        let document = StubDocument(pageCount: 1)
+        let pages = EditorPages(
+            document: document, resources: try makeCanvasResources(), contactFilter: filter, tools: tools
+        )
+        defer { pages.close() }
+        let surface = EditorInputSurface(pages: pages, tools: tools, palmRejection: filter)
+        let scrollView = surface.scrollView
+        let page = pages.show(document.pages[0])
+        let ready = await eventually {
+            if case .ready = page.session.loadState { true } else { false }
+        }
+        XCTAssertTrue(ready)
+        XCTAssertTrue(strokeSamples(y: 80).withUnsafeBufferPointer {
+            page.session.inkBegan($0, source: .pencil, erasing: false)
+        })
+        [RawTouchSample]().withUnsafeBufferPointer { page.session.inkEnded($0) }
+        XCTAssertTrue(pages.canUndo)
+        XCTAssertTrue(surface.undoGestures.twoFingerUndoRecognizer.view === scrollView)
+        XCTAssertTrue(surface.undoGestures.threeFingerRedoRecognizer.view === scrollView)
+
+        surface.setInputEnabled(false)
+        XCTAssertFalse(surface.undoGestures.isEnabled)
+        surface.undoGestures.onUndo?()
+        XCTAssertEqual(page.session.store.strokes.count, 1)
+        surface.setInputEnabled(true)
+        surface.undoGestures.onUndo?()
+        XCTAssertTrue(pages.canRedo)
+        XCTAssertTrue(page.session.store.strokes.isEmpty)
+        surface.setInputEnabled(false)
+        surface.undoGestures.onRedo?()
+        XCTAssertTrue(page.session.store.strokes.isEmpty)
+        surface.setInputEnabled(true)
+        surface.undoGestures.onRedo?()
+        XCTAssertEqual(page.session.store.strokes.count, 1)
+        XCTAssertTrue(surface.scrollView === scrollView)
+    }
+
+    func testPencilActionsAndArcUseTheEditorPenCase() throws {
+        let tools = EditorTools()
+        let filter = PalmRejectionEngine()
+        let pages = EditorPages(
+            document: StubDocument(pageCount: 1), resources: try makeCanvasResources(),
+            contactFilter: filter, tools: tools
+        )
+        let surface = EditorInputSurface(pages: pages, tools: tools, palmRejection: filter)
+        let original = tools.penCase.activeSlot.slot_id
+        surface.pencil.preferredTapActionProvider = { .switchEraser }
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchEraser)
+        XCTAssertTrue(tools.penCase.isEraserActive)
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchEraser)
+        XCTAssertEqual(tools.penCase.activeSlot.slot_id, original)
+
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
+        surface.pencil.doubleTapAction = .switchLastTool
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .switchLastTool)
+        XCTAssertEqual(tools.penCase.activeSlot.slot_id, original)
+        var pickerSlot: String?
+        surface.openColorPicker = { pickerSlot = $0 }
+        surface.pencil.doubleTapAction = .showColorPalette
+        XCTAssertEqual(surface.pencil.triggerDoubleTap(), .showColorPalette)
+        XCTAssertEqual(pickerSlot, original)
+        surface.pencil.preferredTapActionProvider = { .ignore }
+        XCTAssertNil(surface.pencil.triggerDoubleTap())
+
+        let menu = tools.arcConfiguration(canUndo: false)
+        XCTAssertEqual(menu.slots.map(\.slotId), [original, "slot-ballpoint-blue", "slot-highlighter-yellow"])
+        XCTAssertEqual(menu.slots.filter(\.isSelected).map(\.slotId), [original])
+        XCTAssertEqual(menu.quickThicknesses, tools.penCase.activeSlot.quick_thickness_presets_pt.map { CGFloat($0) })
+        XCTAssertEqual(menu.quickColors, tools.penCase.activeQuickColors.prefix(5).map {
+            UIColor(InkPackedColor.color(from: $0))
+        })
+        XCTAssertFalse(menu.canUndo)
+    }
+
+    func testRulerLocksTheStartingEdgeInPageCoordinatesAtEveryZoom() throws {
+        let geometry = RulerGeometry(center: CGPoint(x: 260, y: 250), lengthPt: 260, thicknessPt: 60)
+        let zooms: [CGFloat] = [0.5, 1, 3]
+        for zoom in zooms {
+            let page = PagePlacement(origin: CGPoint(x: 20, y: 40), zoom: zoom)
+            let start = TouchReading(location: CGPoint(x: 200, y: 225))
+            let snap = try XCTUnwrap(RulerStrokeSnap(geometry: geometry, page: page, start: start))
+            for location in [start.location, CGPoint(x: 314, y: 258), CGPoint(x: 415, y: 297)] {
+                var sample = TouchReading(location: location).sample(on: page)
+                snap.apply(to: &sample)
+                XCTAssertEqual(sample.x, Float((location.x - 20) / zoom), accuracy: 0.001)
+                XCTAssertEqual(sample.y, Float(180 / zoom), accuracy: 0.001)
+            }
+            XCTAssertNil(RulerStrokeSnap(geometry: geometry, page: page, start: TouchReading(location: geometry.center)))
+        }
+    }
+
+    func testEyedropperCommitsThroughPaletteAndCancelLeavesItAlone() throws {
+        let tools = EditorTools()
+        let slot = tools.penCase.activeSlot
+        let image = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }.cgImage)
+        let eyedropper = EditorEyedropper(image: image, slotID: slot.slot_id, oldColor: slot.rgba_packed)
+        let initialLibrary = tools.palettes.library
+        eyedropper.finish(with: nil, tools: tools)
+        XCTAssertEqual(tools.palettes.library, initialLibrary)
+        XCTAssertEqual(tools.penCase.activeSlot, slot)
+
+        let color = InkPackedColor.packBytes(13, 66, 145)
+        eyedropper.finish(with: color, tools: tools)
+        XCTAssertEqual(tools.penCase.activeSlot.rgba_packed, color)
+        XCTAssertEqual(tools.palettes.library.recent_colors_rgba_packed.first, color)
+        XCTAssertTrue(tools.palettes.canUndoColor(for: .fountain, current: color))
+    }
+
+    func testEditorScreenToolSwitchPersistsWithRealLibraryAndWindow() async throws {
+        let folder = URL.temporaryDirectory.appending(
+            path: "EditorScreenTools \(UUID().uuidString)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let resources = try makeCanvasResources()
+        let library = try RustNoteLibrary(folder: folder)
+        let storage = try AppearanceStorage(folder: folder)
+        let appearance = AppearanceSettings(config: await storage.load(), storage: storage)
+        let tools = EditorTools(loaded: await EditorTools.load(from: storage), storage: storage)
+        let health = AppHealth(frames: resources.frames)
+        let vault = VaultController(
+            vault: RustNoteVault(workspaceFolder: folder),
+            biometrics: KeychainEnclaveBridge(workspaceID: folder.lastPathComponent)
+        )
+        let services = AppServices(
+            resources: resources, library: library, appearance: appearance, tools: tools,
+            contactFilter: PalmRejectionEngine(), telemetry: health.telemetry,
+            vault: vault, openEditors: OpenEditors()
+        )
+
+        let created = try await library.createNote(title: "Live Tools", folderID: nil)
+        let document = try await library.openNote(id: created.id)
+        let opened = AppDocumentRouter.OpenedNote(
+            id: created.id, title: created.title, isInVault: false, document: document
+        )
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let size = CGSize(width: 1024, height: 768)
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.frame = CGRect(origin: .zero, size: size)
+        let host = UIHostingController(rootView: EditorScreen(note: opened, services: services, onClose: {}))
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-highlighter-yellow"))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(tools.penCase.selectSlot(id: "slot-ballpoint-blue"))
+        try await Task.sleep(for: .milliseconds(500))
+        await tools.flush()
+
+        let reopenedStorage = try AppearanceStorage(folder: folder)
+        let reloaded = EditorTools(loaded: await EditorTools.load(from: reopenedStorage), storage: reopenedStorage)
+        XCTAssertEqual(reloaded.penCase.activeSlot.slot_id, "slot-ballpoint-blue")
     }
 
     // MARK: - Helpers

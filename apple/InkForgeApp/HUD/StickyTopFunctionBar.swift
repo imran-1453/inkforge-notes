@@ -156,7 +156,12 @@ struct ToolbarOverflowMenuButton: View {
                 Section("More Tools") {
                     preparedToolItems(overflowIDs, id: \.self) { id in
                         if let item = byID[id] {
-                            Button(action: item.action) { Label(item.title, systemImage: item.systemImage) }.disabled(!item.isEnabled)
+                            Button(action: item.action) {
+                                Label(item.title, systemImage: item.isSelected ? "checkmark" : item.systemImage)
+                            }
+                            .disabled(!item.isEnabled)
+                            .accessibilityAddTraits(item.isSelected ? .isSelected : [])
+                            .accessibilityIdentifier(item.accessibilityIdentifier ?? item.id)
                         }
                     }
                 }

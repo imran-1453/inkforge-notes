@@ -9,6 +9,7 @@ struct EditorScreen: View {
     private let vault: VaultController
     private let appearance: AppearanceSettings
     private let tools: EditorTools
+    private let palmRejection: PalmRejectionEngine
     private let isInVault: Bool
     private let onClose: () -> Void
 
@@ -20,6 +21,10 @@ struct EditorScreen: View {
     @State private var isChoosingPaper = false
     @State private var isUnlocking = false
     @State private var activePopup: ActiveToolPopup?
+    @State private var inputReference = EditorInputReference()
+    @State private var showsRuler = false
+    @State private var eyedropper: EditorEyedropper?
+    @State private var showsCaptureFailure = false
     @State private var hostGlobalFrame: CGRect = .zero
     @State private var toolbarFrames = ToolbarFrameStore()
     @State private var popupAnchor = CGPoint(x: 200, y: 120)
@@ -34,6 +39,7 @@ struct EditorScreen: View {
         vault = services.vault
         appearance = services.appearance
         tools = services.tools
+        palmRejection = services.contactFilter
         isInVault = note.isInVault
         self.onClose = onClose
         _pages = StateObject(wrappedValue: {
@@ -48,6 +54,8 @@ struct EditorScreen: View {
     }
 
     private var isLockedAway: Bool { isInVault && vault.status != .unlocked }
+    private var showsVaultCover: Bool { isInVault && (isLockedAway || scenePhase != .active) }
+    private var isInputAvailable: Bool { !isLeaving && !showsVaultCover && eyedropper == nil }
 
     private var accentTheme: InkAccentTheme {
         InkAccentTheme(rawValue: appearance.config.accent_theme_id) ?? InkTheme.defaultAccent
@@ -61,9 +69,14 @@ struct EditorScreen: View {
         }
     }
 
+    private var popupArrowEdge: Edge {
+        popupAnchor.y > hostGlobalFrame.height / 2 ? .bottom : .top
+    }
+
     private var popupMaxHeight: CGFloat {
-        let available = hostGlobalFrame.height > 0 ? hostGlobalFrame.height - 96 : 560
-        return min(560, max(280, available))
+        guard hostGlobalFrame.height > 0 else { return 560 }
+        let available = max(popupAnchor.y, hostGlobalFrame.height - popupAnchor.y)
+        return min(560, max(280, available - 32))
     }
 
     private var toolbarItems: [ToolbarItemSpec] {
@@ -79,6 +92,12 @@ struct EditorScreen: View {
                 isEnabled: !isLeaving && pages.canRedo, accessibilityIdentifier: "editor.redo"
             ) {
                 pages.redo()
+            },
+            ToolbarItemSpec(
+                id: "ruler", title: "Ruler", systemImage: "ruler", isEnabled: isInputAvailable,
+                isSelected: showsRuler, accessibilityIdentifier: "editor.ruler"
+            ) {
+                showsRuler.toggle()
             },
         ]
         if pages.canChangePaper {
@@ -100,7 +119,7 @@ struct EditorScreen: View {
                 penCaseModel: tools.penCase,
                 availableItems: toolbarItems,
                 accentTheme: accentTheme,
-                showsToolbar: !isLockedAway,
+                showsToolbar: !showsVaultCover && eyedropper == nil,
                 allowedToolKinds: EditorTools.supportedToolKinds,
                 allowedEraserModes: EditorTools.supportedEraserModes,
                 onOpenSlotSettings: { slot in
@@ -122,7 +141,18 @@ struct EditorScreen: View {
                     )
                 }
             ) {
-                PageScrollView(pages: pages, isEnabled: !isLeaving && !isLockedAway)
+                PageScrollView(
+                    pages: pages, tools: tools, palmRejection: palmRejection, inputReference: inputReference,
+                    isEnabled: isInputAvailable, showsRuler: showsRuler,
+                    openColorPicker: { slotID in
+                        openPopup(.toolPanel(slotID: slotID, initial: .colorPicker(fromSettings: false)), anchor: .quickStrip)
+                    }
+                )
+                .overlay {
+                    if let eyedropper {
+                        EditorEyedropperView(eyedropper: eyedropper, onFinish: finishEyedropper)
+                    }
+                }
             }
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
                 .background { keyboardShortcuts }
@@ -143,7 +173,7 @@ struct EditorScreen: View {
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
                         // Anchor to the 1 pt source before position expands to the editor bounds.
-                        .popover(item: $activePopup) { popup in
+                        .popover(item: $activePopup, arrowEdge: popupArrowEdge) { popup in
                             popupContent(for: popup)
                                 .tint(accentTheme.override.primaryColor)
                                 .preferredColorScheme(preferredColorScheme)
@@ -193,12 +223,15 @@ struct EditorScreen: View {
                     Text("Keep the note open to try again, for example after freeing some storage.")
                 }
         }
+        .alert("Could Not Open Eyedropper", isPresented: $showsCaptureFailure) {
+            Button("OK", role: .cancel) {}
+        }
         .sheet(isPresented: $isChoosingPaper) {
             TemplateSwitcherSheet(initialTemplate: pages.currentPaper, switcher: pages)
         }
         .overlay {
             // Also hides the note from the picture that the app switcher keeps.
-            if isInVault, isLockedAway || scenePhase != .active {
+            if showsVaultCover {
                 vaultCover
             }
         }
@@ -206,6 +239,9 @@ struct EditorScreen: View {
             VaultUnlockSheet(controller: vault) {
                 Task { await pages.flush() }
             }
+        }
+        .onChange(of: showsVaultCover) { _, covered in
+            if covered { eyedropper = nil }
         }
         .onChange(of: isLockedAway) { _, isLocked in
             if isLocked { closeLockedNote() }
@@ -280,10 +316,10 @@ struct EditorScreen: View {
     private var keyboardShortcuts: some View {
         HStack(spacing: 0) {
             Button("") { pages.undo() }
-                .disabled(isLeaving || isLockedAway || !pages.canUndo)
+                .disabled(!isInputAvailable || !pages.canUndo)
                 .keyboardShortcut("z", modifiers: .command)
             Button("") { pages.redo() }
-                .disabled(isLeaving || isLockedAway || !pages.canRedo)
+                .disabled(!isInputAvailable || !pages.canRedo)
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         .frame(width: 0, height: 0)
@@ -293,7 +329,7 @@ struct EditorScreen: View {
     }
 
     private func openPopup(_ popup: ActiveToolPopup, anchor: PopupAnchorKind) {
-        guard !isLockedAway else { return }
+        guard isInputAvailable else { return }
         popupAnchor = anchorPoint(for: anchor, in: toolbarFrames.frames)
         activePopup = popup
     }
@@ -312,6 +348,19 @@ struct EditorScreen: View {
         return CGPoint(x: localX, y: localY)
     }
 
+    private func startEyedropper(for slotID: String) {
+        activePopup = nil
+        guard isInputAvailable, let surface = inputReference.surface else { return }
+        // The capture covers the canvas view, outside the toolbar popover.
+        eyedropper = EditorEyedropper.capture(in: surface, slotID: slotID, tools: tools)
+        showsCaptureFailure = eyedropper == nil
+    }
+
+    private func finishEyedropper(_ color: UInt32?) {
+        if !isLeaving, !showsVaultCover { eyedropper?.finish(with: color, tools: tools) }
+        eyedropper = nil
+    }
+
     @ViewBuilder
     private func popupContent(for popup: ActiveToolPopup) -> some View {
         switch popup {
@@ -322,6 +371,7 @@ struct EditorScreen: View {
                 initial: initial,
                 accentTheme: accentTheme,
                 maxHeight: popupMaxHeight,
+                onRequestEyedropper: { startEyedropper(for: slotID) },
                 onDismiss: { activePopup = nil }
             )
 
@@ -365,6 +415,7 @@ struct EditorScreen: View {
 
     private func leave() {
         activePopup = nil
+        eyedropper = nil
         isLeaving = true
         Task {
             await tools.flush()
@@ -425,15 +476,18 @@ private struct ToolPanelPopoverView: View {
     let slotID: String
     let accentTheme: InkAccentTheme
     let maxHeight: CGFloat
+    let onRequestEyedropper: () -> Void
     let onDismiss: () -> Void
     @State private var destination: ActiveToolPopup.ToolPanelDestination
 
     init(
         tools: EditorTools, slotID: String, initial: ActiveToolPopup.ToolPanelDestination,
-        accentTheme: InkAccentTheme, maxHeight: CGFloat, onDismiss: @escaping () -> Void
+        accentTheme: InkAccentTheme, maxHeight: CGFloat,
+        onRequestEyedropper: @escaping () -> Void, onDismiss: @escaping () -> Void
     ) {
         self.tools = tools; self.slotID = slotID; self.accentTheme = accentTheme
         self.maxHeight = maxHeight; self.onDismiss = onDismiss
+        self.onRequestEyedropper = onRequestEyedropper
         _destination = State(initialValue: initial)
     }
 
@@ -467,7 +521,7 @@ private struct ToolPanelPopoverView: View {
                 ColorPickerSheet(
                     model: tools.palettes, tool: slotKind, color: colorBinding,
                     onManagePalettes: { destination = .paletteManager(fromSettings: fromSettings) },
-                    onRequestEyedropper: nil
+                    onRequestEyedropper: onRequestEyedropper
                 )
             }
             .frame(width: 300, height: min(520, maxHeight))
