@@ -6,6 +6,8 @@ import UIKit
 struct EditorScreen: View {
     private let title: String
     private let telemetry: TelemetryHUDModel
+    private let vault: VaultController
+    private let isInVault: Bool
     private let onClose: () -> Void
 
     @AppStorage(AppHealth.showsPanelKey) private var showsPerformancePanel = false
@@ -13,6 +15,8 @@ struct EditorScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLeaving = false
     @State private var isAskingToDiscard = false
+    @State private var isChoosingPaper = false
+    @State private var isUnlocking = false
 
     init(
         note: AppDocumentRouter.OpenedNote,
@@ -21,16 +25,24 @@ struct EditorScreen: View {
     ) {
         title = note.title
         telemetry = services.telemetry
+        vault = services.vault
+        isInVault = note.isInVault
         self.onClose = onClose
-        _pages = StateObject(wrappedValue: EditorPages(
-            document: note.document, resources: services.resources,
-            contactFilter: services.contactFilter, telemetry: services.telemetry
-        ))
+        _pages = StateObject(wrappedValue: {
+            let pages = EditorPages(
+                document: note.document, resources: services.resources,
+                contactFilter: services.contactFilter, telemetry: services.telemetry
+            )
+            services.openEditors.add(pages)
+            return pages
+        }())
     }
+
+    private var isLockedAway: Bool { isInVault && vault.status != .unlocked }
 
     var body: some View {
         NavigationStack {
-            PageScrollView(pages: pages, isEnabled: !isLeaving)
+            PageScrollView(pages: pages, isEnabled: !isLeaving && !isLockedAway)
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
                 .overlay {
                     if let error = pages.loadError {
@@ -67,6 +79,17 @@ struct EditorScreen: View {
                                 .foregroundStyle(InkTheme.statusWarning)
                         }
                     }
+                    if pages.canChangePaper {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                isChoosingPaper = true
+                            } label: {
+                                Label("Change Paper", systemImage: "doc.text").inkMinimumTapTarget()
+                            }
+                            .disabled(isLeaving)
+                            .accessibilityIdentifier("editor.paper")
+                        }
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
                             pages.undo()
@@ -94,6 +117,30 @@ struct EditorScreen: View {
                     Text("Keep the note open to try again, for example after freeing some storage.")
                 }
         }
+        .sheet(isPresented: $isChoosingPaper) {
+            TemplateSwitcherSheet(initialTemplate: pages.currentPaper, switcher: pages)
+        }
+        .overlay {
+            // Also hides the note from the picture that the app switcher keeps.
+            if isInVault, isLockedAway || scenePhase != .active {
+                vaultCover
+            }
+        }
+        .sheet(isPresented: $isUnlocking) {
+            VaultUnlockSheet(controller: vault) {
+                Task { await pages.flush() }
+            }
+        }
+        .onChange(of: isLockedAway) { _, isLocked in
+            if isLocked { closeLockedNote() }
+        }
+        .task {
+            // Rust locks the vault by itself after some time and cannot tell the screen.
+            while isInVault, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                await vault.syncStatus()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Nothing guarantees that the app gets as far as the background.
             if phase != .active {
@@ -115,6 +162,38 @@ struct EditorScreen: View {
             }
         }
         .background(InkTheme.surfaceGrouped)
+    }
+
+    private var vaultCover: some View {
+        ContentUnavailableView {
+            Label("Vault Locked", systemImage: "lock.fill")
+        } description: {
+            Text("Unlock the vault to go on with this note.")
+        } actions: {
+            if isLockedAway {
+                Button {
+                    isUnlocking = true
+                } label: {
+                    Text("Unlock Vault").inkMinimumTapTarget()
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    leave()
+                } label: {
+                    Text("Close Note").inkMinimumTapTarget()
+                }
+            }
+        }
+        .background(InkTheme.surfaceGrouped.ignoresSafeArea())
+    }
+
+    /// The note goes away with the key, unless its newest ink could not be saved in time. That ink
+    /// waits behind the cover until the vault is open again.
+    private func closeLockedNote() {
+        isChoosingPaper = false
+        Task {
+            if await pages.flush(), isLockedAway { close() }
+        }
     }
 
     private var lowMemoryNotice: some View {
@@ -178,7 +257,7 @@ final class EditorPage {
 /// that undo works on.
 @MainActor
 final class EditorPages: ObservableObject {
-    let notePages: [NotePage]
+    @Published private(set) var notePages: [NotePage]
 
     /// Counts the changes of the sessions, so that the screen follows them.
     @Published private var sessionChanges = 0
@@ -188,6 +267,7 @@ final class EditorPages: ObservableObject {
 
     private let document: any NoteDocument
     private let resources: CanvasResources
+    private let paperSource: any PaperTemplateSource
     private let contactFilter: any ContactFilter
     private let telemetry: TelemetryHUDModel?
     private let memory: MemoryBudgetGuard
@@ -198,9 +278,11 @@ final class EditorPages: ObservableObject {
 
     init(
         document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter,
-        telemetry: TelemetryHUDModel? = nil, memory: MemoryBudgetGuard = .shared
+        telemetry: TelemetryHUDModel? = nil, memory: MemoryBudgetGuard = .shared,
+        paperSource: any PaperTemplateSource = RustPaperTemplateSource()
     ) {
         self.document = document
+        self.paperSource = paperSource
         self.resources = resources
         self.contactFilter = contactFilter
         self.telemetry = telemetry
@@ -287,6 +369,7 @@ final class EditorPages: ObservableObject {
             self?.sessionChanges += 1
         }
         alive[notePage.id] = page
+        showPaper(onPage: notePage.id)
         return page
     }
 
@@ -343,9 +426,47 @@ final class EditorPages: ObservableObject {
     }
 }
 
+// MARK: - Paper
+
+extension EditorPages: TemplateSwitching {
+    var canChangePaper: Bool { document is any PaperNoteDocument }
+
+    var currentPaper: PaperTemplate {
+        notePages.first { $0.id == currentPageID }?.paper ?? .blank
+    }
+
+    func applyTemplate(_ template: PaperTemplate, scope: PaperTemplateScope) async throws {
+        guard let document = document as? any PaperNoteDocument, let id = currentPageID else {
+            throw NoteLibraryError.notFound
+        }
+        notePages = try await document.setPaper(template, scope: scope, onPage: id)
+        for id in alive.keys {
+            showPaper(onPage: id)
+        }
+    }
+
+    /// The page the user worked on last, while it is in view.
+    private var currentPageID: String? {
+        if let lastEditedID, onScreen.contains(lastEditedID) { return lastEditedID }
+        return notePages.first { onScreen.contains($0.id) }?.id
+    }
+
+    private func showPaper(onPage id: String) {
+        guard let notePage = notePages.first(where: { $0.id == id }), let paper = notePage.paper else {
+            return
+        }
+        Task {
+            guard let shapes = try? await paperSource.shapes(for: paper.fitted(to: notePage.size)),
+                  notePages.first(where: { $0.id == id })?.paper == paper
+            else { return }
+            alive[id]?.canvas.setPaper(shapes)
+        }
+    }
+}
+
 /// Time from the system to finish some work after the app left the screen.
 @MainActor
-private final class ExtraRunningTime {
+final class ExtraRunningTime {
     private var identifier = UIBackgroundTaskIdentifier.invalid
 
     init(name: String) {

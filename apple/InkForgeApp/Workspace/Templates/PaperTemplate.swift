@@ -117,6 +117,14 @@ extension PaperTemplate {
         self = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
     }
 
+    /// The same paper for a page whose size is already fixed.
+    func fitted(to size: CGSize) -> PaperTemplate {
+        var paper = self
+        paper.paperSize = Size(.custom, width: Float(size.width), height: Float(size.height))
+        paper.orientation = .portrait
+        return paper
+    }
+
     public func json() throws -> String {
         String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
     }

@@ -46,10 +46,13 @@ public struct NotePage: Sendable, Equatable, Identifiable {
     public let id: String
     /// Page points.
     public let size: CGSize
+    /// `nil` is plain white paper.
+    public let paper: PaperTemplate?
 
-    public init(id: String, size: CGSize) {
+    public init(id: String, size: CGSize, paper: PaperTemplate? = nil) {
         self.id = id
         self.size = size
+        self.paper = paper
     }
 }
 
@@ -93,7 +96,19 @@ public protocol NoteDocument: Sendable {
     func save(_ strokes: [StoredStroke], onPage pageID: String) async throws
 }
 
+/// A note whose paper can be changed. Ink and page sizes stay as they are.
+public protocol PaperNoteDocument: NoteDocument {
+    /// Writes the change to disk.
+    ///
+    /// - Returns: all pages with the paper they have now.
+    func setPaper(
+        _ paper: PaperTemplate, scope: PaperTemplateScope, onPage pageID: String
+    ) async throws -> [NotePage]
+}
+
 public enum NoteLibraryError: Error, Sendable, Equatable {
+    /// The note is in the vault, and the vault is locked.
+    case locked
     /// Written by a newer version of the app. It must not be opened or overwritten.
     case needsNewerApp
     case damaged

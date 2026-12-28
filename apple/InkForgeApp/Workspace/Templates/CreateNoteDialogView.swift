@@ -19,10 +19,11 @@ public struct CreateNoteDialogView: View {
     public init(
         initialTemplate: PaperTemplate = .blank, source: any PaperTemplateSource = RustPaperTemplateSource(),
         creator: any TemplatedNoteCreating, folders: [WorkspaceFolder] = [], initialFolderID: String? = nil,
-        allowsVault: Bool = false, onCreated: @escaping (WorkspaceNote) -> Void
+        allowsVault: Bool = false, startsInVault: Bool = false, onCreated: @escaping (WorkspaceNote) -> Void
     ) {
         _template = State(initialValue: initialTemplate)
         _folderID = State(initialValue: initialFolderID)
+        _inVault = State(initialValue: allowsVault && startsInVault)
         self.source = source
         self.creator = creator
         self.folders = folders

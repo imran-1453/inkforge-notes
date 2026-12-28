@@ -63,6 +63,7 @@ public final class PageCanvasView: UIView {
     private let resources: CanvasResources
     private let highlighterTiles = InkPlaneView(plane: .highlighter)
     private let inkTiles = InkPlaneView(plane: .ink)
+    private var paperPattern: PaperPatternView?
     private let bridgeView = UIView()
     private let bridge: VectorTemporaryLayer
     private var bridgeObservation: NSKeyValueObservation?
@@ -138,6 +139,25 @@ public final class PageCanvasView: UIView {
             }
         }
         showBridgeIfNeeded()
+    }
+
+    /// Shows the drawing list of a paper template, made for the size of this page. The first shape is
+    /// the background.
+    public func setPaper(_ shapes: [PaperShape]) {
+        paperPattern?.removeFromSuperview()
+        paperPattern = nil
+        var pattern = shapes[...]
+        if case .fillRect(_, _, _, _, let rgba)? = shapes.first {
+            paperColor = UIColor(
+                red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 255) / 255,
+                blue: CGFloat(rgba >> 8 & 255) / 255, alpha: 1
+            )
+            pattern = shapes.dropFirst()
+        }
+        guard !pattern.isEmpty else { return }
+        let view = PaperPatternView(shapes: Array(pattern), frame: paperView.bounds)
+        paperView.addSubview(view)
+        paperPattern = view
     }
 
     /// Reports a change that did not come from the live canvas: undo, sync, stroke eraser. Update
