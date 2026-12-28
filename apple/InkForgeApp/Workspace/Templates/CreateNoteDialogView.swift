@@ -67,19 +67,37 @@ public struct CreateNoteDialogView: View {
 
     private var preview: some View {
         VStack(spacing: 12) {
-            if showsCover {
-                Text(displayTitle)
-                    .font(.title2).multilineTextAlignment(.center)
-                    .padding(20).frame(maxWidth: .infinity, minHeight: 220)
-                    .background(InkTheme.accentTintFill(), in: RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard))
-            } else {
-                LivePaperPreviewCanvas(template: template, source: source).frame(maxHeight: 360)
-                Text(displayTitle).font(.headline).multilineTextAlignment(.center)
-            }
+            // Keep the paper and its title in the layout when showing the cover.
+            LivePaperPreviewCanvas(template: template, source: source)
+                .frame(maxHeight: 360)
+                .opacity(showsCover ? 0 : 1)
+                .accessibilityHidden(showsCover)
+                .overlay {
+                    if showsCover { coverPreview }
+                }
+
+            Text(displayTitle)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .opacity(showsCover ? 0 : 1)
+                .accessibilityHidden(showsCover)
             Button(showsCover ? "Show Paper" : "Show Cover") { showsCover.toggle() }.inkMinimumTapTarget()
         }
         .foregroundStyle(InkTheme.textPrimary)
         .padding(16).frame(maxWidth: .infinity)
+    }
+
+    private var coverPreview: some View {
+        RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard)
+            .fill(InkTheme.accentTintFill())
+            .overlay {
+                Text(displayTitle)
+                    .font(.title2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(12)
+            }
+            .clipped()
     }
 
     private var settings: some View {

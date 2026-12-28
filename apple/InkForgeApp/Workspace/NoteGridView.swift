@@ -75,25 +75,8 @@ public struct NoteGridView: View {
                         }
 
                         LazyVGrid(columns: Self.adaptiveColumns, spacing: InkTheme.HIG.gridSpacing) {
-                            ForEach(viewModel.visibleNotes) { note in
-                                NoteGridCard(
-                                    note: note,
-                                    accentTheme: viewModel.activeAccentTheme,
-                                    isSelectionMode: viewModel.isSelectionMode,
-                                    isSelected: viewModel.selectedNoteIDs.contains(note.id)
-                                ) {
-                                    viewModel.openNote(note)
-                                } onToggleFavorite: {
-                                    viewModel.toggleFavorite(noteID: note.id)
-                                } onEnterSelection: {
-                                    viewModel.enterSelectionMode(selecting: note.id)
-                                }
-                                .draggable(note.id)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard let draggedID = items.first else { return false }
-                                    viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
-                                    return true
-                                }
+                            preparedToolItems(viewModel.visibleNotes, id: \.id) { note in
+                                noteCard(for: note)
                             }
                         }
                     }
@@ -108,6 +91,27 @@ public struct NoteGridView: View {
             placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: "Search notes, tags, or OCR text"
         )
+    }
+
+    private func noteCard(for note: WorkspaceNote) -> some View {
+        NoteGridCard(
+            note: note,
+            accentTheme: viewModel.activeAccentTheme,
+            isSelectionMode: viewModel.isSelectionMode,
+            isSelected: viewModel.selectedNoteIDs.contains(note.id)
+        ) {
+            viewModel.openNote(note)
+        } onToggleFavorite: {
+            viewModel.toggleFavorite(noteID: note.id)
+        } onEnterSelection: {
+            viewModel.enterSelectionMode(selecting: note.id)
+        }
+        .draggable(note.id)
+        .dropDestination(for: String.self) { items, _ in
+            guard let draggedID = items.first else { return false }
+            viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
+            return true
+        }
     }
 
     // MARK: - Top Control Row (Zero Nested Horizontal ScrollView)
@@ -182,8 +186,23 @@ public struct NoteGridView: View {
         .padding(.vertical, 48)
     }
 
+    static func allowsEmptyStateCreation(
+        in section: WorkspaceNavigationSection, vaultStatus: NoteVaultStatus?, canChooseTemplate: Bool
+    ) -> Bool {
+        switch section {
+        case .vault: vaultStatus == .unlocked && canChooseTemplate
+        case .trash: false
+        case .allNotes, .favorites, .folder, .tag: true
+        }
+    }
+
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
+        let canCreate = Self.allowsEmptyStateCreation(
+            in: viewModel.selectedSection,
+            vaultStatus: viewModel.vault?.status,
+            canChooseTemplate: viewModel.canChooseTemplate
+        )
+        return VStack(spacing: 12) {
             Image(systemName: viewModel.isInTrashSection ? "trash" : "doc.text")
                 .font(.largeTitle)
                 .foregroundStyle(InkTheme.textTertiary)
@@ -192,17 +211,19 @@ public struct NoteGridView: View {
                 .font(.headline)
                 .foregroundStyle(InkTheme.textPrimary)
 
-            Text(
-                viewModel.isInTrashSection
-                    ? "Deleted notes remain here for 30 days before permanent removal."
-                    : "Create a new notebook to start writing with Apple Pencil."
-            )
-            .font(.subheadline)
-            .foregroundStyle(InkTheme.textSecondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 320)
+            if viewModel.isInTrashSection || canCreate {
+                Text(
+                    viewModel.isInTrashSection
+                        ? "Deleted notes remain here for 30 days before permanent removal."
+                        : "Create a new notebook to start writing with Apple Pencil."
+                )
+                .font(.subheadline)
+                .foregroundStyle(InkTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            }
 
-            if !viewModel.isInTrashSection {
+            if canCreate {
                 Button {
                     viewModel.isQuickCreatePresented = true
                 } label: {
@@ -317,35 +338,10 @@ private struct NoteGridCard: View {
             }
             .buttonStyle(.plain)
 
-            HStack(alignment: .top, spacing: 6) {
-                Button(action: onTap) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(note.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(InkTheme.textPrimary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        Text("\(note.pageCount) \(note.pageCount == 1 ? "page" : "pages") • \(formattedDate)")
-                            .font(.caption)
-                            .foregroundStyle(InkTheme.textSecondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if !isSelectionMode {
-                    Button(action: onToggleFavorite) {
-                        Image(systemName: note.isFavorite ? "star.fill" : "star")
-                            .font(.subheadline)
-                            .foregroundStyle(note.isFavorite ? InkTheme.statusWarning : InkTheme.textTertiary)
-                            .inkMinimumTapTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(note.isFavorite ? "Remove from favorites" : "Add to favorites")
+            ZStack(alignment: .topTrailing) {
+                detailsButton
+                if showsFavoriteButton {
+                    favoriteButton
                 }
             }
             .padding(.horizontal, 10)
@@ -431,6 +427,51 @@ private struct NoteGridCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(InkTheme.paperPureWhite.color.opacity(0.92))
         .clipShape(RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard - 2, style: .continuous))
+    }
+
+    private var showsFavoriteButton: Bool {
+        !isSelectionMode && note.trashedAtMs == nil
+    }
+
+    private var detailsButton: some View {
+        let favoriteSpace = InkTheme.HIG.minimumTapTarget
+        return Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(note.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(InkTheme.textPrimary)
+                        .lineLimit(2)
+
+                    Text("\(note.pageCount) \(note.pageCount == 1 ? "page" : "pages")")
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minHeight: showsFavoriteButton ? favoriteSpace : nil, alignment: .topLeading)
+                .padding(.trailing, showsFavoriteButton ? favoriteSpace + 6 : 0)
+
+                Text(formattedDate)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+            .foregroundStyle(InkTheme.textSecondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var favoriteButton: some View {
+        Button(action: onToggleFavorite) {
+            Image(systemName: note.isFavorite ? "star.fill" : "star")
+                .font(.subheadline)
+                .foregroundStyle(note.isFavorite ? InkTheme.statusWarning : InkTheme.textTertiary)
+                .inkMinimumTapTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(note.isFavorite ? "Remove from favorites" : "Add to favorites")
     }
 
     private var formattedDate: String {
