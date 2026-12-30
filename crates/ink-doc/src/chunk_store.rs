@@ -144,6 +144,12 @@ fn read_chunk_file(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> 
     Ok(decoded)
 }
 
+fn pdf_matches(file: impl Read, len: u64, hash: &str) -> bool {
+    let mut digest = Sha256::new();
+    matches!(io::copy(&mut file.take(len.saturating_add(1)), &mut digest), Ok(n) if n == len)
+        && format!("{:x}", digest.finalize()) == hash
+}
+
 /// Deduplicates raw PDF bytes by SHA-256 under `pdfs/<sha256>.pdf`.
 ///
 /// If the target file matches, returns its hash with zero disk writes
@@ -153,14 +159,13 @@ pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, 
     path_guard::check_package_dir(package_dir, "pdfs")?;
     crate::packager::reject_vault_header(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
-    if let Some((mut file, len)) = path_guard::open_file(&target)? {
-        if len == pdf_bytes.len() as u64 {
-            let mut digest = Sha256::new();
-            io::copy(&mut file, &mut digest)?;
-            if format!("{:x}", digest.finalize()) == hash {
-                return Ok(hash);
-            }
-        }
+    let matches = match path_guard::open_file(&target) {
+        Ok(Some((file, len))) => len == pdf_bytes.len() as u64 && pdf_matches(file, len, &hash),
+        Ok(None) | Err(DocError::Io(_)) => false,
+        Err(error) => return Err(error),
+    };
+    if matches {
+        return Ok(hash);
     }
 
     atomic_io::ensure_disk_space(package_dir, pdf_bytes.len() as u64)?;
@@ -393,6 +398,14 @@ mod tests {
         let absent_hash = sha256_hex(b"not-written");
         let missing = read_chunk(dir.path(), &absent_hash);
         assert!(matches!(missing, Err(DocError::MissingChunk(_))));
+    }
+
+    #[test]
+    fn pdf_comparison_stops_after_one_extra_byte() {
+        let mut data = &b"abc-extra"[..];
+        assert!(!pdf_matches(&mut data, 3, &sha256_hex(b"abc")));
+        assert_eq!(data, b"extra");
+        assert!(!pdf_matches(std::io::empty(), 3, &sha256_hex(b"abc")));
     }
 
     #[test]
