@@ -371,19 +371,58 @@ impl<'a> SealedPackage<'a> {
         pdfs: &Blobs,
     ) -> Result<PathBuf> {
         path_guard::metadata_without_links(dir)?;
-        let target = dir.join(format!("{}.lnote", ulid::Ulid::new()));
+        let target = crate::recovery::next_snapshot_path(dir, "")?;
         self.commit(&target, base, dirty, chunks, pdfs)?;
+        let mut guard = RecoveryCleanupGuard::new(target.clone());
         let source = std::mem::replace(&mut self.root, target.clone());
         let verified = self.verify_full();
         self.root = source;
         verified?;
-        let header = self.key.header();
-        crate::recovery::prune_snapshots(dir, &target, &base.document_id, "", false, |path| {
-            path != self.root
-                && path.file_stem().and_then(|name| name.to_str()) != Some(&base.document_id)
-                && Self::header(path, &base.document_id).is_ok_and(|(_, h)| h == header)
-        });
+        guard.defuse();
+        self.mark_and_prune(dir, &target, &base.document_id);
         Ok(target)
+    }
+
+    fn mark_and_prune(&mut self, dir: &Path, target: &Path, id: &str) {
+        const MARKER: &str = "recovery-sealed";
+        let Ok(live) = self.root.canonicalize() else {
+            return;
+        };
+        let marker = |path: &Path| {
+            format!(
+                "snapshot:{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        };
+        let Ok(bytes) = self
+            .key
+            .seal(RecordKind::Attachment, marker(target).as_bytes())
+        else {
+            return;
+        };
+        if write_atomic(&target.join(MARKER), &bytes).is_err() {
+            return;
+        }
+        let header = self.key.header();
+        crate::recovery::prune_snapshots(dir, target, id, "", false, |path| {
+            if !path.canonicalize().is_ok_and(|p| p != live)
+                || !Self::header(path, id).is_ok_and(|(_, h)| h == header)
+            {
+                return false;
+            }
+            let Ok(Some((file, len))) = path_guard::open_file(&path.join(MARKER)) else {
+                return false;
+            };
+            if len != bytes.len() as u64 {
+                return false;
+            }
+            let mut data = Vec::new();
+            file.take(len).read_to_end(&mut data).is_ok()
+                && self
+                    .key
+                    .open(RecordKind::Attachment, &data)
+                    .is_ok_and(|plain| plain == marker(path).as_bytes())
+        });
     }
 
     fn check_blobs(

@@ -141,19 +141,12 @@ fn sealed_generations_recovery_and_authentication() {
     assert_eq!(before, times());
     assert_eq!(pkg.gc().unwrap(), 0);
     base.title.push_str("-dirty");
-    let oldest = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
-    for _ in 0..4 {
-        pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
-    }
-    let snap = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
+    let personal = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
+    let marker = personal.join("recovery-sealed");
+    fs::remove_file(marker).unwrap();
+    let live = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
     drop(pkg);
-    assert!(!oldest.exists());
-    assert_eq!(fs::read_dir(&recovery).unwrap().count(), 5);
-    let mut backup = vault.open_package(&snap, "doc").unwrap();
-    assert_eq!(backup.base().unwrap().title, base.title);
-    backup.verify_full().unwrap();
-    assert_eq!(backup.base().unwrap().stroke_count_before_saving, 2);
-    drop(backup);
+    verify_snapshot_retention(&mut vault, &recovery, &base, &personal, &live);
     let mut pkg = vault.open_package(&root, "doc").unwrap();
     assert_eq!(pkg.base().unwrap().title, "secret-title-two");
     assert_eq!(pkg.base().unwrap().default_template, base.default_template);
@@ -175,6 +168,33 @@ fn sealed_generations_recovery_and_authentication() {
     drop(previous);
     assert_sealed(&temp.0);
     verify_access(&temp.0, &mut vault, base, &pages, &chunks, &pdfs);
+}
+
+fn verify_snapshot_retention(
+    vault: &mut VaultSession,
+    recovery: &Path,
+    base: &BaseNoteMeta,
+    personal: &Path,
+    live: &Path,
+) {
+    let alias = recovery
+        .join("..")
+        .join(recovery.file_name().unwrap())
+        .join(live.file_name().unwrap());
+    let mut pkg = vault.open_package(&alias, "doc").unwrap();
+    let oldest = pkg.snapshot(recovery, base, &[], &[], &[]).unwrap();
+    for _ in 0..4 {
+        pkg.snapshot(recovery, base, &[], &[], &[]).unwrap();
+    }
+    let snap = pkg.snapshot(recovery, base, &[], &[], &[]).unwrap();
+    drop(pkg);
+    assert!(!oldest.exists());
+    assert!(personal.exists() && live.exists());
+    assert_eq!(fs::read_dir(recovery).unwrap().count(), 7);
+    let mut backup = vault.open_package(&snap, "doc").unwrap();
+    assert_eq!(backup.base().unwrap().title, base.title);
+    backup.verify_full().unwrap();
+    assert_eq!(backup.base().unwrap().stroke_count_before_saving, 2);
 }
 
 fn assert_auth<T>(result: Result<T, DocError>) {
