@@ -141,8 +141,14 @@ fn sealed_generations_recovery_and_authentication() {
     assert_eq!(before, times());
     assert_eq!(pkg.gc().unwrap(), 0);
     base.title.push_str("-dirty");
+    let oldest = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
+    for _ in 0..4 {
+        pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
+    }
     let snap = pkg.snapshot(&recovery, &base, &[], &[], &[]).unwrap();
     drop(pkg);
+    assert!(!oldest.exists());
+    assert_eq!(fs::read_dir(&recovery).unwrap().count(), 5);
     let mut backup = vault.open_package(&snap, "doc").unwrap();
     assert_eq!(backup.base().unwrap().title, base.title);
     backup.verify_full().unwrap();

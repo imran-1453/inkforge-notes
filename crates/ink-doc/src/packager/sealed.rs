@@ -373,6 +373,16 @@ impl<'a> SealedPackage<'a> {
         path_guard::metadata_without_links(dir)?;
         let target = dir.join(format!("{}.lnote", ulid::Ulid::new()));
         self.commit(&target, base, dirty, chunks, pdfs)?;
+        let source = std::mem::replace(&mut self.root, target.clone());
+        let verified = self.verify_full();
+        self.root = source;
+        verified?;
+        let header = self.key.header();
+        crate::recovery::prune_snapshots(dir, &target, &base.document_id, "", false, |path| {
+            path != self.root
+                && path.file_stem().and_then(|name| name.to_str()) != Some(&base.document_id)
+                && Self::header(path, &base.document_id).is_ok_and(|(_, h)| h == header)
+        });
         Ok(target)
     }
 

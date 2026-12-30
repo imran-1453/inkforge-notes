@@ -122,6 +122,7 @@ fn write_snapshot(
 ) -> Result<PathBuf, DocError> {
     crate::packager::require_plain_base(base)?;
     base.validate()?;
+    path_guard::metadata_without_links(recovery_dir)?;
     let mut plan = plan_snapshot(source, base, dirty_pages, new_chunks, min_reader_floor)?;
     let key = plan.key(new_chunks)?;
     let prefix = format!("{}_", sanitize_dir_component(&base.document_id));
@@ -182,8 +183,8 @@ fn write_snapshot(
     }
     write_atomic(&snapshot_dir.join(KEY_FILE), key.as_bytes())?;
 
-    let snapshot_base = plan.base;
-    let base_bytes = serde_json::to_vec_pretty(&snapshot_base)
+    let snapshot_base = &plan.base;
+    let base_bytes = serde_json::to_vec_pretty(snapshot_base)
         .map_err(|e| DocError::MalformedBaseNote(e.to_string()))?;
     let base_path = snapshot_dir.join(basenote_filename(Some(SNAPSHOT_GENERATION)));
     write_atomic(&base_path, &base_bytes)?;
@@ -215,7 +216,103 @@ fn write_snapshot(
     sync_dir(recovery_dir)?;
 
     guard.defuse();
+    if plan.is_stored_at(&snapshot_dir, &key) {
+        prune_snapshots(
+            recovery_dir,
+            &snapshot_dir,
+            &base.document_id,
+            &prefix,
+            !plan.missing.is_empty(),
+            |path| owns_plain_snapshot(path, &base.document_id),
+        );
+    }
     Ok(snapshot_dir)
+}
+
+fn owns_plain_snapshot(path: &Path, id: &str) -> bool {
+    let Ok(Some((mut file, 64))) = path_guard::open_file(&path.join(KEY_FILE)) else {
+        return false;
+    };
+    let mut key = [0; 64];
+    file.read_exact(&mut key).is_ok()
+        && std::str::from_utf8(&key).is_ok_and(crate::manifest::is_valid_sha256_hex)
+        && LnotePackager::open_basenote(path).is_ok_and(|base| base.document_id == id)
+}
+
+/// Only consider completed snapshots for the same document. Cleanup is best effort.
+pub(crate) fn prune_snapshots(
+    dir: &Path,
+    current: &Path,
+    id: &str,
+    prefix: &str,
+    partial: bool,
+    owns: impl Fn(&Path) -> bool,
+) {
+    const LIMIT: usize = 5;
+    let Ok(Some(_)) = path_guard::metadata_without_links(dir) else {
+        return;
+    };
+    let Ok(paths) = list_recovery_snapshots(dir) else {
+        return;
+    };
+    let mut older = Vec::new();
+    for path in paths {
+        if path == current {
+            continue;
+        }
+        let Some(suffix) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(prefix))
+            .and_then(|n| n.strip_suffix(".lnote"))
+        else {
+            continue;
+        };
+        let Ok(stamp) = suffix.parse::<ulid::Ulid>() else {
+            continue;
+        };
+        if stamp.to_string() != suffix {
+            continue;
+        }
+        let Ok(Some(meta)) = path_guard::metadata_without_links(&path) else {
+            continue;
+        };
+        let Ok(manifest) = LnotePackager::open_manifest(&path) else {
+            continue;
+        };
+        if manifest.document_id == id
+            && manifest.active_generation == Some(SNAPSHOT_GENERATION)
+            && owns(&path)
+        {
+            older.push((stamp.timestamp_ms(), meta.created().ok(), path));
+        }
+    }
+    if older.len() < LIMIT {
+        return;
+    }
+    older.sort_unstable_by(|a, b| b.cmp(a));
+    // Even a verified partial snapshot may lack pages, blobs or recordings.
+    let protected = partial
+        .then(|| {
+            older.iter().position(|(_, _, path)| {
+                matches!(
+                    path_guard::metadata_without_links(&path.join("recovery-missing.json")),
+                    Ok(None)
+                ) && LnotePackager::verify_health(path, true).is_ok_and(|h| h.healthy)
+            })
+        })
+        .flatten();
+    let mut slots = LIMIT - 1 - usize::from(protected.is_some());
+    for (index, (_, _, path)) in older.into_iter().enumerate() {
+        if Some(index) == protected {
+            continue;
+        }
+        if slots > 0 {
+            slots -= 1;
+        } else {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 impl SnapshotPlan {
@@ -705,6 +802,49 @@ mod tests {
                 .unwrap();
         assert_eq!(missing["missingPages"], serde_json::json!(["lost"]));
         assert_eq!(missing["missingChunks"], serde_json::json!([hash]));
+    }
+
+    #[test]
+    fn keeps_five_newest_snapshots_per_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        let save =
+            |base: &BaseNoteMeta| write_recovery_snapshot(dir.path(), base, &[], &[]).unwrap();
+        let mut other = base.clone();
+        other.document_id.push_str("_other");
+        let keep = save(&other);
+        let lookalike = dir
+            .path()
+            .join(format!("{}_manual.lnote", base.document_id));
+        fs::create_dir(&lookalike).unwrap();
+        let mut paths = Vec::new();
+        for n in 0..7 {
+            base.title = format!("Copy {n}");
+            paths.push(save(&base));
+        }
+        assert!(keep.exists() && lookalike.exists());
+        assert!(paths[..2].iter().all(|p| !p.exists()));
+        assert!(paths[2..].iter().all(|p| p.exists()));
+    }
+
+    #[test]
+    fn partial_snapshots_preserve_the_last_complete_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        let mut clean = page(&base.page_order[0], String::new());
+        clean.layers[0].stroke_chunk = None;
+        let complete = write_recovery_snapshot(dir.path(), &base, &[clean], &[]).unwrap();
+        assert!(
+            LnotePackager::verify_health(&complete, true)
+                .unwrap()
+                .healthy
+        );
+        for n in 0..6 {
+            base.title = format!("Partial {n}");
+            write_recovery_snapshot(dir.path(), &base, &[], &[]).unwrap();
+        }
+        assert!(complete.exists());
+        assert_eq!(list_recovery_snapshots(dir.path()).unwrap().len(), 5);
     }
 
     #[test]
