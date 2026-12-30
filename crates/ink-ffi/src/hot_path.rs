@@ -3421,6 +3421,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn stroke_end_detects_auto_shape_and_scribble_to_erase() {
         let engine = ink_engine_create(16_384, 128);
         let brush = BrushConfigC {

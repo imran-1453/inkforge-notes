@@ -615,18 +615,13 @@ fn stored_strokes_match_the_finished_geometry_and_patch() {
             strokes.push(("long", endless(1_100)));
             strokes.push((
                 "shape",
-                along(
+                held(along(
                     &[(20.0, 20.0), (180.0, 20.0), (100.0, 158.0), (20.0, 20.0)],
                     20,
-                ),
+                )),
             ));
         }
         for (stroke, samples) in strokes {
-            let samples = if stroke == "shape" {
-                held(samples)
-            } else {
-                samples
-            };
             let case = format!("{name} / {stroke}");
             let done = Engine::drawing(&cfg, &samples).end();
             if stroke == "shape" {
