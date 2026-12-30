@@ -356,7 +356,6 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertFalse(viewModel.canRecordVoice)
         XCTAssertFalse(viewModel.canUseVault)
         XCTAssertFalse(viewModel.canAdjustPaperTone)
-        XCTAssertFalse(viewModel.canChangeAppIcon)
         XCTAssertEqual(
             viewModel.availableSettingsCategories, [.appearanceAndIcons, .cloudAndSync, .privacyAndVault]
         )

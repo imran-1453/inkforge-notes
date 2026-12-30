@@ -899,6 +899,7 @@ public final class WorkspaceViewModel {
     var pendingDeletion: [String]?
     public var alertMessage: String?
     public var iconStatusMessage: String?
+    public private(set) var isChangingAppIcon = false
 
     // MARK: - Cold-Path Synced Preferences (`CONTRACTS.md` §8)
 
@@ -977,6 +978,7 @@ public final class WorkspaceViewModel {
         self.loadState = library == nil ? .loaded : .loading
 
         loadPreferencesFromStore()
+        appearanceConfig.alternate_app_icon_name = self.iconApplicator.currentAlternateIconName
         reload()
     }
 
@@ -994,8 +996,7 @@ public final class WorkspaceViewModel {
     public var canCustomizeTools: Bool { library == nil }
     /// Paper tones and Smart Dark Paper arrive with T-016.
     public var canAdjustPaperTone: Bool { library == nil }
-    /// The app contains no alternate icons yet.
-    public var canChangeAppIcon: Bool { library == nil }
+    public var canChangeAppIcon: Bool { iconApplicator.supportsAlternateIcons }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
     public var canSync: Bool { library == nil }
     var hasTrashedNotes: Bool { notes.contains { $0.trashedAtMs != nil } }
@@ -1338,24 +1339,18 @@ public final class WorkspaceViewModel {
     // MARK: - Zero-Restart Alternate App Icon Selection
 
     public func selectAlternateAppIcon(_ option: AlternateAppIconOption) async {
+        guard !isChangingAppIcon, canChangeAppIcon else { return }
         let targetName = option.alternateIconName
-
-        if iconApplicator.supportsAlternateIcons {
-            do {
-                try await iconApplicator.setAlternateIconName(targetName)
-                appearanceConfig.alternate_app_icon_name = targetName
-                persistAppearanceConfig()
-                iconStatusMessage = "App icon updated to \(option.displayName)."
-            } catch {
-                // Keep UI preference responsive while informing the user if the OS declined the icon asset.
-                appearanceConfig.alternate_app_icon_name = targetName
-                persistAppearanceConfig()
-                iconStatusMessage = "Saved \(option.displayName) icon preference."
-            }
-        } else {
+        iconStatusMessage = nil
+        guard iconApplicator.currentAlternateIconName != targetName else { return }
+        isChangingAppIcon = true
+        defer { isChangingAppIcon = false }
+        do {
+            try await iconApplicator.setAlternateIconName(targetName)
             appearanceConfig.alternate_app_icon_name = targetName
             persistAppearanceConfig()
-            iconStatusMessage = "Saved \(option.displayName) icon preference (device supports instant switching)."
+        } catch {
+            iconStatusMessage = "Could not change the app icon to \(option.displayName). \(error.localizedDescription)"
         }
     }
 

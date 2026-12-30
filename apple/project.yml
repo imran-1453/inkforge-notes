@@ -49,6 +49,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.inkforge.notes
         INFOPLIST_FILE: InkForgeApp/Info.plist
         CODE_SIGN_ENTITLEMENTS: InkForgeApp/InkForgeApp.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: >-
+          AppIconMidnightGlass AppIconForestStudio AppIconDeepIndigo AppIconPlumCalligraphy
+          AppIconCoralDraft AppIconGraphiteMono AppIconWarmPaper AppIconBlueprint AppIconAmberInk
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
     dependencies:

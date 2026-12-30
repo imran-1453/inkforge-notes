@@ -138,10 +138,8 @@ public struct WorkspaceSettingsSplitView: View {
                 paperToneSection
             }
 
-            if viewModel.canChangeAppIcon {
-                Section("App Icon") {
-                    AlternateIconPickerView(viewModel: viewModel)
-                }
+            Section("App Icon") {
+                AlternateIconPickerView(viewModel: viewModel)
             }
         }
     }

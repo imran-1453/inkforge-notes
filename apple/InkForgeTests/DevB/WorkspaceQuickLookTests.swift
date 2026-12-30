@@ -6,9 +6,11 @@ import XCTest
 private final class MockAlternateIconApplicator: AlternateIconApplying {
     var supportsAlternateIcons: Bool = true
     var currentAlternateIconName: String?
+    var rejectsChanges = false
     private(set) var appliedIconNames: [String?] = []
 
     func setAlternateIconName(_ name: String?) async throws {
+        if rejectsChanges { throw CocoaError(.featureUnsupported) }
         appliedIconNames.append(name)
         currentAlternateIconName = name
     }
@@ -85,6 +87,20 @@ final class WorkspaceQuickLookTests: XCTestCase {
         XCTAssertEqual(mockIcons.appliedIconNames.count, 2)
         XCTAssertNil(mockIcons.currentAlternateIconName)
         XCTAssertNil(viewModel.appearanceConfig.alternate_app_icon_name)
+    }
+
+    func testFailedIconChangeKeepsTheAppliedIconAndShowsAnError() async {
+        let applicator = MockAlternateIconApplicator()
+        let old = AlternateAppIconOption.curatedAlternates[0]
+        let new = AlternateAppIconOption.curatedAlternates[1]
+        let model = WorkspaceViewModel(iconApplicator: applicator)
+
+        await model.selectAlternateAppIcon(old)
+        applicator.rejectsChanges = true
+        await model.selectAlternateAppIcon(new)
+
+        XCTAssertEqual(model.appearanceConfig.alternate_app_icon_name, old.alternateIconName)
+        XCTAssertTrue(model.iconStatusMessage?.contains("Could not change the app icon") == true)
     }
 
     func testThemeTokensAccentOverrideIsolationAndHIGConstants() {

@@ -137,6 +137,25 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertGreaterThan(lines, 2_000, "The lines of the paper were not drawn")
     }
 
+    func testAppIconPickerShowsCuratedIcons() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        if !dark.waitForExistence(timeout: 5) {
+            app.staticTexts["Appearance & Icons"].firstMatch.tap()
+            XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        }
+
+        let amber = app.buttons["app-icon-amber-ink"].firstMatch
+        if !amber.isHittable { app.swipeUp() }
+        XCTAssertTrue(amber.isHittable)
+        XCTAssertTrue(app.buttons["app-icon-default"].firstMatch.isHittable)
+        attach(XCUIScreen.main.screenshot(), named: "24-app-icon-picker")
+    }
+
     func testVaultHidesItsNoteWhenItIsLocked() throws {
         let app = launchApp()
         let newNote = app.buttons["Create new note"].firstMatch
