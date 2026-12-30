@@ -35,7 +35,7 @@ final class RustNoteLibraryTests: XCTestCase {
         }
 
         let model = makeModel()
-        defer { model.resetPaperPreferences() }
+        defer { UserDefaults.standard.removeObject(forKey: "InkPaperDefaults.\(workspaceID)") }
         XCTAssertTrue(model.availableSettingsCategories.contains(.paperAndDefaults))
         model.defaultPaperSize = .a5
         model.defaultPaperTemplate = .collegeRule
@@ -302,6 +302,25 @@ final class RustNoteLibraryTests: XCTestCase {
         XCTAssertEqual(notes["Second"]?.folderID, school.id)
         XCTAssertNil(try XCTUnwrap(notes["Third"]).folderID)
         XCTAssertNil(try XCTUnwrap(notes["Third"]).trashedAtMs)
+    }
+
+    func testRestoredFolderSurvivesReopening() async throws {
+        let id: String
+        do {
+            let library = try RustNoteLibrary(folder: folder)
+            let school = try await library.createFolder(name: "School", parentID: nil, colorHex: "#34C759")
+            let maths = try await library.createFolder(name: "Maths", parentID: school.id, colorHex: "#FF9500")
+            id = try await library.createNote(title: "Sums", folderID: maths.id).id
+            try await library.trashFolder(id: school.id)
+            try await library.restoreFolder(id: school.id)
+        }
+
+        let contents = try await RustNoteLibrary(folder: folder).contents()
+        XCTAssertEqual(contents.folders.count, 2)
+        XCTAssertTrue(contents.folders.allSatisfy { $0.trashedAtMs == nil })
+        let note = try XCTUnwrap(contents.notes.first { $0.id == id })
+        XCTAssertNil(note.trashedAtMs)
+        XCTAssertEqual(note.folderID, contents.folders.first { $0.name == "Maths" }?.id)
     }
 
     // MARK: - Appearance

@@ -203,6 +203,11 @@ actor InMemoryNoteLibrary: NoteLibrary {
         for index in folders.indices where subtree.contains(folders[index].id) {
             folders[index].trashedAtMs = nil
         }
+        let restored = try folderIndex(id)
+        if let parentID = folders[restored].parentID,
+           folders.contains(where: { $0.id == parentID && $0.trashedAtMs != nil }) {
+            folders[restored].parentID = nil
+        }
         for index in notes.indices {
             if let folderID = notes[index].folderID, subtree.contains(folderID) {
                 notes[index].trashedAtMs = nil

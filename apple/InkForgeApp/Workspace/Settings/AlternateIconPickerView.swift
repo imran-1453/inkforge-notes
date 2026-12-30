@@ -5,9 +5,12 @@ import SwiftUI
 public struct AlternateIconPickerView: View {
     @Bindable private var viewModel: WorkspaceViewModel
 
-    private static let iconColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 84, maximum: 120), spacing: 12)
-    ]
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var iconColumns: [GridItem] {
+        let isLarge = textSize.isAccessibilitySize
+        return [GridItem(.adaptive(minimum: isLarge ? 150 : 84, maximum: isLarge ? 220 : 120), spacing: 12)]
+    }
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -15,7 +18,7 @@ public struct AlternateIconPickerView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: Self.iconColumns, spacing: 12) {
+            LazyVGrid(columns: iconColumns, spacing: 12) {
                 preparedToolItems(AlternateAppIconOption.allOptions, id: \.id) { option in
                     let isSelected = viewModel.appearanceConfig.alternate_app_icon_name == option.alternateIconName
 

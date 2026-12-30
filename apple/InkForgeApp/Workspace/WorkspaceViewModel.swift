@@ -1283,7 +1283,10 @@ public final class WorkspaceViewModel {
         guard !isChangingAppIcon, canChangeAppIcon else { return }
         let targetName = option.alternateIconName
         iconStatusMessage = nil
-        guard iconApplicator.currentAlternateIconName != targetName else { return }
+        guard iconApplicator.currentAlternateIconName != targetName else {
+            appearanceConfig.alternate_app_icon_name = targetName
+            return
+        }
         isChangingAppIcon = true
         defer { isChangingAppIcon = false }
         do {
@@ -1500,6 +1503,12 @@ public final class WorkspaceViewModel {
             let subtree = contents.folderSubtree(folderID)
             for idx in contents.folders.indices where subtree.contains(contents.folders[idx].id) {
                 contents.folders[idx].trashedAtMs = nil
+            }
+            // Another window can have deleted the parent since. Below it the folder would be out of reach.
+            if let idx = contents.folders.firstIndex(where: { $0.id == folderID }),
+               let parentID = contents.folders[idx].parentID,
+               contents.folders.contains(where: { $0.id == parentID && $0.trashedAtMs != nil }) {
+                contents.folders[idx].parentID = nil
             }
             for idx in contents.notes.indices {
                 if let fid = contents.notes[idx].folderID, subtree.contains(fid) {

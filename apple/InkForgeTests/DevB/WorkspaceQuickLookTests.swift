@@ -1,5 +1,6 @@
 import Foundation
 import InkColdBridge
+import UIKit
 import XCTest
 @testable import InkForgeApp
 
@@ -88,6 +89,17 @@ final class WorkspaceQuickLookTests: XCTestCase {
         XCTAssertEqual(mockIcons.appliedIconNames.count, 2)
         XCTAssertNil(mockIcons.currentAlternateIconName)
         XCTAssertNil(viewModel.appearanceConfig.alternate_app_icon_name)
+    }
+
+    func testEveryIconIsInTheApp() throws {
+        let icons = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleIcons~ipad"] as? [String: Any]
+            ?? Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any])
+        XCTAssertNotNil(icons["CFBundlePrimaryIcon"])
+        let alternates = try XCTUnwrap(icons["CFBundleAlternateIcons"] as? [String: Any])
+        for option in AlternateAppIconOption.allOptions {
+            XCTAssertNotNil(UIImage(named: "\(option.alternateIconName ?? "AppIcon")Preview"), option.displayName)
+            if let name = option.alternateIconName { XCTAssertNotNil(alternates[name], name) }
+        }
     }
 
     func testFailedIconChangeKeepsTheAppliedIconAndShowsAnError() async {
