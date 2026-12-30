@@ -200,7 +200,7 @@ public struct QuickCreateNoteSheet: View {
             Section("Destination Folder") {
                 Picker("Folder", selection: $selectedFolderID) {
                     Text("All Notes").tag(String?.none)
-                    ForEach(viewModel.activeFolders) { folder in
+                    preparedToolItems(viewModel.activeFolders, id: \.id) { folder in
                         Text(folder.name).tag(String?.some(folder.id))
                     }
                 }
@@ -210,7 +210,7 @@ public struct QuickCreateNoteSheet: View {
             if viewModel.canChooseTemplate {
                 Section("Paper Template") {
                     Picker("Template", selection: $selectedTemplate) {
-                        ForEach(PaperTemplate.Style.allCases, id: \.self) { option in
+                        preparedToolItems(PaperTemplate.Style.allCases, id: \.self) { option in
                             Text(option.name).tag(option)
                         }
                     }

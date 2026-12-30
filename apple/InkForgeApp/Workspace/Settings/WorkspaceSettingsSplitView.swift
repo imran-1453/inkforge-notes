@@ -12,11 +12,14 @@ public struct WorkspaceSettingsSplitView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(viewModel.availableSettingsCategories, selection: selectionBinding) { category in
-                NavigationLink(value: category) {
-                    Label(category.title, systemImage: category.systemImage)
-                        .font(.body)
-                        .inkMinimumTapTarget(alignment: .leading)
+            List(selection: selectionBinding) {
+                preparedToolItems(viewModel.availableSettingsCategories, id: \.id) { category in
+                    NavigationLink(value: category) {
+                        Label(category.title, systemImage: category.systemImage)
+                            .font(.body)
+                            .inkMinimumTapTarget(alignment: .leading)
+                    }
+                    .tag(category)
                 }
             }
             .listStyle(.sidebar)
@@ -100,7 +103,7 @@ public struct WorkspaceSettingsSplitView: View {
                         columns: [GridItem(.adaptive(minimum: 52, maximum: 76), spacing: 8)],
                         spacing: 8
                     ) {
-                        ForEach(InkAccentTheme.allCases) { theme in
+                        preparedToolItems(InkAccentTheme.allCases, id: \.id) { theme in
                             let isSelected = viewModel.activeAccentTheme == theme
                             Button {
                                 viewModel.appearanceConfig.accent_theme_id = theme.rawValue
