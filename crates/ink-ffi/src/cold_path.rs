@@ -2574,6 +2574,39 @@ mod tests {
     }
 
     #[test]
+    fn trash_clears_stale_job_before_deleting_same_id() {
+        let dir = TestDir::new("trash_same_id");
+        let (session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        store.soft_delete_document(id.clone()).unwrap();
+        store.purge_expired_trash().unwrap();
+        sql(
+            &session,
+            &format!("INSERT INTO pending_package_deletes(id) VALUES ('{id}')"),
+        );
+        store.delete_trashed_documents(vec![id.clone()]).unwrap();
+        assert!(!dir.0.join(format!("{id}.lnote")).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trash_refuses_transient_manifest_io_errors() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TestDir::new("trash_io");
+        let (_session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        store.soft_delete_document(id.clone()).unwrap();
+        let path = dir.0.join(format!("{id}.lnote/manifest.lnm"));
+        let _busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(store.delete_trashed_documents(vec![id]).is_err());
+        assert_eq!(store.list_documents(true).unwrap().len(), 1);
+    }
+
+    #[test]
     fn trash_deletes_damaged_and_healthy_notes_together() {
         let dir = TestDir::new("trash_damaged");
         let (session, id, _, _) = pending_note(&dir);

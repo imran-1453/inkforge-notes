@@ -245,7 +245,8 @@ fn remove(
     // A WAL commit must reach disk before a package can disappear, even on power loss.
     let previous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
-    let result = commit_removals(conn, documents, folders, cutoff);
+    let result =
+        finish_cleanup(conn).and_then(|()| commit_removals(conn, documents, folders, cutoff));
     if conn.pragma_update(None, "synchronous", previous).is_err() {
         eprintln!("Could not restore the database sync setting.");
     }
@@ -264,11 +265,6 @@ fn commit_removals(
     cutoff: Option<i64>,
 ) -> Result<TrashPurgeReport, StorageError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Private cleanup journal, also created for existing workspaces on the first purge.
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pending_package_deletes (
-        id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT (hex(randomblob(16))))",
-    )?;
     let candidates = if let Some(ms) = cutoff {
         let mut stmt = tx.prepare(
             "SELECT id FROM documents WHERE trashed_at_ms < ?1
@@ -406,8 +402,7 @@ fn package(
     match LnotePackager::open_manifest(&path) {
         Ok(manifest) if manifest.document_id == id && !manifest.encrypted_vault => {}
         // Only explicit deletion or its journaled retry may rely on the unique database path.
-        Err(DocError::MissingManifest | DocError::MalformedManifest(_) | DocError::Io(_))
-            if allow_damaged => {}
+        Err(DocError::MissingManifest | DocError::MalformedManifest(_)) if allow_damaged => {}
         _ => return Err(unsafe_package()),
     }
     Ok(Some(path))
@@ -416,6 +411,11 @@ fn package(
 fn finish_cleanup(conn: &mut Connection) -> Result<(), StorageError> {
     // Keep other writers out between the ownership check and the rename.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Private cleanup journal, also created for existing workspaces on the first purge.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_package_deletes (
+        id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT (hex(randomblob(16))))",
+    )?;
     let jobs = {
         let mut stmt = tx.prepare("SELECT id, token FROM pending_package_deletes")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
