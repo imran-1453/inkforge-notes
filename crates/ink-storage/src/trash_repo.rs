@@ -175,6 +175,12 @@ pub fn restore_folder(
          WHERE id IN (SELECT id FROM folder_tree)",
         params![folder_id, now_ms],
     )?;
+    // Below a parent that is still in the Trash, no list would reach the folder.
+    tx.execute(
+        "UPDATE folders SET parent_id = NULL
+         WHERE id = ?1 AND parent_id IN (SELECT id FROM folders WHERE trashed_at_ms IS NOT NULL)",
+        params![folder_id],
+    )?;
 
     tx.execute(
         "WITH RECURSIVE folder_tree(id) AS (
