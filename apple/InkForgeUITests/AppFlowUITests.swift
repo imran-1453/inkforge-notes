@@ -173,6 +173,32 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "14-vault-locked")
     }
 
+    func testLassoErasesOnLiftAndUndoRestoresInk() throws {
+        // XCUICoordinate sends straight drags. Supply the third corner of the triangle.
+        let app = launchApp(with: ["-InkUITestLassoCorner"])
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        settle()
+        drag(on: page, from: CGVector(dx: 0.32, dy: 0.33), to: CGVector(dx: 0.64, dy: 0.33))
+        settle()
+        app.buttons["penCase.slot.slot-eraser"].tap()
+        let lasso = app.buttons["quickStrip.eraserMode.lasso"]
+        XCTAssertTrue(lasso.waitForExistence(timeout: 5))
+        lasso.tap()
+        XCTAssertTrue(lasso.isSelected)
+        app.buttons["toolbar.floating.quickExtensionToggle"].tap()
+        settle()
+        let drawn = try pixels(of: page)
+        drag(on: page, from: CGVector(dx: 0.15, dy: 0.22), to: CGVector(dx: 0.85, dy: 0.22))
+        settle()
+        let erased = try pixels(of: page)
+        XCTAssertGreaterThan(try XCTUnwrap(erased.differingPixels(from: drawn)), 250)
+        attach(XCUIScreen.main.screenshot(), named: "lasso-erased")
+        app.buttons["editor.undo"].tap()
+        try assertPage(page, looksLike: drawn, within: 100, "One undo must restore the stroke")
+        attach(XCUIScreen.main.screenshot(), named: "lasso-restored")
+    }
+
     func testEditorToolsDrawEraseAndPersistAcrossRestart() throws {
         let app = launchApp()
         let newNote = app.buttons["Create new note"].firstMatch
@@ -217,7 +243,7 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(eraser.isSelected)
         strip.tap()
         XCTAssertTrue(app.buttons["quickStrip.eraserMode.stroke"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["quickStrip.eraserMode.lasso"].exists)
+        XCTAssertTrue(app.buttons["quickStrip.eraserMode.lasso"].exists)
         strip.tap()
         drag(on: page, from: CGVector(dx: 0.45, dy: 0.28), to: CGVector(dx: 0.45, dy: 0.44))
         try assertPage(

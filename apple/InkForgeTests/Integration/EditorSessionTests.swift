@@ -325,6 +325,33 @@ final class EditorSessionTests: XCTestCase {
 
     // MARK: - 3. Eraser
 
+    func testLassoCommitsOnLiftAndUndoesBothCutsTogether() async throws {
+        let bench = try await Bench()
+        let session = await bench.open(TestNote())
+        XCTAssertTrue(session.draw(wave(y: 100)))
+        XCTAssertTrue(session.draw(wave(y: 200)))
+        let original = session.ids
+        let box = [
+            sample(x: 150, y: 50, time: 0), sample(x: 250, y: 50, time: 0.1),
+            sample(x: 250, y: 250, time: 0.2), sample(x: 150, y: 250, time: 0.3)
+        ]
+        session.eraser = InkEraser(mode: .lasso)
+        XCTAssertTrue(session.begin(box, erasing: true))
+        session.tick()
+        XCTAssertEqual(session.ids, original)
+        session.inkCancelled()
+        XCTAssertEqual(session.ids, original)
+        XCTAssertTrue(session.draw(box, erasing: true))
+        let saved = await session.flush()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(session.ids.count, 4)
+        let split = session.ids
+        session.undo()
+        XCTAssertEqual(session.ids, original)
+        session.redo()
+        XCTAssertEqual(session.ids, split)
+    }
+
     func testErasingThroughAStrokeSplitsIt() async throws {
         let bench = try await Bench()
         let note = TestNote()

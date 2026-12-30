@@ -38,7 +38,8 @@ use ink_contracts::{
 use ink_eraser::{
     build_eraser_capsule, index_stroke_chunks, slice_stroke_points_by_capsule,
     slice_stroke_polygon, stroke_points_to_ribbon_polygon, EntityKind, EraserConfig,
-    EraserContentFilter, EraserEngine, EraserMode, PageSpatialIndex, SplitStrokeResult,
+    EraserContentFilter, EraserEngine, EraserMode, PageSpatialIndex, SplitStrokePiece,
+    SplitStrokeResult,
 };
 use ink_math::width::pack_tilt;
 use ink_math::{
@@ -1330,6 +1331,14 @@ impl InkEngine {
         out: EraserOutputBuffers,
     ) -> InkFfiStatus {
         let splits = self.collect_precision_splits(center, radius);
+        self.apply_splits(splits, out)
+    }
+
+    fn apply_splits(
+        &mut self,
+        splits: Vec<SplitStrokeResult>,
+        out: EraserOutputBuffers,
+    ) -> InkFfiStatus {
         let affected_count = splits
             .iter()
             .filter(|s| self.stored_strokes.contains_key(&s.removed_stroke_id))
@@ -2081,6 +2090,180 @@ pub unsafe extern "C" fn ink_eraser_move_slice(
     unsafe { with_engine_status(eng, op) }
 }
 
+/// Cuts a closed, implicitly joined lasso on lift. Like precision erase, this stages all
+/// replacements before making any change, so a short output buffer can be retried.
+///
+/// # Safety
+/// The engine must be exclusively held. All buffers must be aligned and disjoint.
+/// Provide two readable floats per point, two writable ID arrays of length
+/// `out_cap` and a writable `out_written` count.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_lasso_slice(
+    eng: *mut InkEngine,
+    points_xy: *const f32,
+    point_count: usize,
+    highlighter_only: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus {
+    let op = |engine: &mut InkEngine| {
+        if !(3..=4096).contains(&point_count)
+            || highlighter_only > 1
+            || engine.active_stroke.is_some()
+        {
+            return InkFfiStatus::InvalidArgument;
+        }
+        if let Err(status) = validate_slice_input(points_xy, point_count * 2)
+            .and_then(|()| validate_output_ptr(out_written))
+            .and_then(|()| validate_slice_output(out_affected_ids_lo, out_cap))
+            .and_then(|()| validate_slice_output(out_affected_ids_hi, out_cap))
+        {
+            return status;
+        }
+        // SAFETY: The count is bounded, and pairs have the same alignment as f32.
+        let path = unsafe { slice::from_raw_parts(points_xy.cast::<[f32; 2]>(), point_count) };
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for &[x, y] in path {
+            if !x.is_finite() || !y.is_finite() {
+                return InkFfiStatus::InvalidArgument;
+            }
+            min = [min[0].min(x), min[1].min(y)];
+            max = [max[0].max(x), max[1].max(y)];
+        }
+        let mut ids: Vec<_> = engine
+            .spatial_index
+            .query_aabb(min, max)
+            .into_iter()
+            .filter(|entity| highlighter_only == 0 || entity.kind == EntityKind::Highlighter)
+            .map(|entity| entity.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let splits = ids
+            .into_iter()
+            .filter_map(|id| {
+                let stroke = engine.stored_strokes.get(&id)?;
+                lasso_split(path, id, stroke)
+            })
+            .collect();
+        engine.apply_splits(
+            splits,
+            EraserOutputBuffers {
+                ids_lo: out_affected_ids_lo,
+                ids_hi: out_affected_ids_hi,
+                cap: out_cap,
+                written: out_written,
+            },
+        )
+    };
+    // SAFETY: Caller owns the handle for this call.
+    unsafe { with_engine_status(eng, op) }
+}
+
+// Sweep the line through each segment from minus infinity. Half-open crossings count a
+// vertex once. Nonzero winding preserves both lobes even when their signed areas cancel.
+fn lasso_split(path: &[[f32; 2]], id: u64, stroke: &StoredPageStroke) -> Option<SplitStrokeResult> {
+    let mut pieces = Vec::new();
+    let mut current = Vec::new();
+    let mut crossings = Vec::new();
+    let mut hit = false;
+    let mut a = *stroke.points.first()?;
+    for &b in stroke
+        .points
+        .iter()
+        .skip(usize::from(stroke.points.len() > 1))
+    {
+        let dx = f64::from(b.x) - f64::from(a.x);
+        let dy = f64::from(b.y) - f64::from(a.y);
+        let dot = dx == 0. && dy == 0.;
+        let dx = if dot { 1. } else { dx };
+        let relative =
+            |[x, y]: [f32; 2]| (f64::from(x) - f64::from(a.x), f64::from(y) - f64::from(a.y));
+        let (mut x, mut y) = relative(*path.last()?);
+        let mut side = dx * y - dy * x;
+        crossings.clear();
+        for &vertex in path {
+            let (end_x, end_y) = relative(vertex);
+            let next = dx * end_y - dy * end_x;
+            if (side > 0.) != (next > 0.) {
+                let t = (x * end_y - y * end_x) / (next - side);
+                crossings.push((t, if next > 0. { 1 } else { -1 }));
+            }
+            (x, y, side) = (end_x, end_y, next);
+        }
+        crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0;
+        let mut start = 0.;
+        for (t, delta) in crossings.iter().copied().chain([(f64::INFINITY, 0)]) {
+            let end = if dot {
+                f64::from(t > 0.)
+            } else {
+                t.clamp(0., 1.)
+            };
+            if end > start {
+                if winding == 0 {
+                    if current.is_empty() {
+                        current.push(lasso_point(a, b, start, 0.));
+                    }
+                    if !dot {
+                        current.push(lasso_point(a, b, end, start));
+                    }
+                } else {
+                    hit = true;
+                    if !current.is_empty() {
+                        pieces.push(std::mem::take(&mut current));
+                    }
+                }
+            }
+            winding += delta;
+            start = end;
+            if start >= 1. {
+                break;
+            }
+        }
+        a = b;
+    }
+    if !hit {
+        return None;
+    }
+    if !current.is_empty() {
+        pieces.push(current);
+    }
+    Some(SplitStrokeResult {
+        removed_stroke_id: id,
+        layer_id: stroke.layer_id,
+        whole_removed: pieces.is_empty(),
+        remaining_polygons: Vec::new(),
+        replacement_strokes: pieces
+            .into_iter()
+            .map(|points| SplitStrokePiece {
+                stroke_id: 0,
+                points,
+                polygon: None,
+            })
+            .collect(),
+    })
+}
+
+fn lasso_point(a: StrokePoint, b: StrokePoint, t: f64, start: f64) -> StrokePoint {
+    let mix = |x: f32, y: f32| (f64::from(x) * (1. - t) + f64::from(y) * t) as f32;
+    StrokePoint {
+        x: mix(a.x, b.x),
+        y: mix(a.y, b.y),
+        width: mix(a.width, b.width),
+        force: mix(a.force, b.force),
+        tilt_packed: if t < 0.5 {
+            a.tilt_packed
+        } else {
+            b.tilt_packed
+        },
+        dt_micros: (f64::from(b.dt_micros) * (t - start)).round() as u32,
+    }
+}
+
 /// Queries the page R*-Tree spatial index for all strokes whose bounding box intersects the
 /// rectangle `[min_x, min_y]..[max_x, max_y]`.
 ///
@@ -2808,6 +2991,166 @@ mod tests {
             force: 0.5,
             tilt_packed: 0,
             dt_micros,
+        }
+    }
+
+    const BOX: [f32; 8] = [25., 0., 75., 0., 75., 100., 25., 100.];
+
+    #[test]
+    fn lasso_interpolates_surviving_width_and_force() {
+        let engine = ink_engine_create(1024, 256);
+        let mut pts = [stroke_pt(0., 50., 2., 0), stroke_pt(100., 50., 6., 4000)];
+        pts[0].force = 0.;
+        pts[1].force = 1.;
+        let (mut lo, mut hi, mut written) = (0, 0, 0);
+        // SAFETY: Live engine and disjoint buffers of the indicated sizes.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 11, 22, 0, &fountain_brush(), pts.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    BOX.as_ptr(),
+                    4,
+                    0,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+            assert_eq!((lo, hi, written), (11, 22, 1));
+            assert_eq!((*engine).pending_eraser_splits.len(), 2);
+            let points = &(*engine).pending_eraser_points;
+            assert_eq!(points.len(), 4);
+            assert_eq!(
+                (points[1].x, points[1].width, points[1].force),
+                (25., 3., 0.25)
+            );
+            assert_eq!(
+                (points[2].x, points[2].width, points[2].force),
+                (75., 5., 0.75)
+            );
+            assert_eq!((points[0].x, points[3].x), (0., 100.));
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_both_loops_filter_and_atomic_retry() {
+        let engine = ink_engine_create(1024, 256);
+        let bow = [0., 0., 100., 100., 0., 100., 100., 0.];
+        let (mut lo, mut hi, mut written) = ([0; 128], [0; 128], 0);
+        let pen = fountain_brush();
+        let marker = highlighter_brush();
+        // SAFETY: Live engine and disjoint buffers of the indicated sizes.
+        unsafe {
+            for id in 1..=128 {
+                let pt = stroke_pt(50., if id % 2 == 0 { 20. } else { 80. }, 3., 0);
+                let brush = if id == 1 { &marker } else { &pen };
+                assert_eq!(
+                    ink_page_upsert_stroke(engine, id, 1, 0, brush, &raw const pt, 1),
+                    InkFfiStatus::Ok
+                );
+            }
+            let mut cut = |filter, cap, w: &mut usize| {
+                ink_eraser_lasso_slice(
+                    engine,
+                    bow.as_ptr(),
+                    4,
+                    filter,
+                    lo.as_mut_ptr(),
+                    hi.as_mut_ptr(),
+                    cap,
+                    w,
+                )
+            };
+            assert_eq!(cut(1, 1, &mut written), InkFfiStatus::Ok);
+            assert_eq!(written, 1);
+            assert_eq!(cut(0, 64, &mut written), InkFfiStatus::BufferTooSmall);
+            assert_eq!(written, 127);
+            assert_eq!((*engine).stored_strokes.len(), 127);
+            assert_eq!((*engine).pending_eraser_splits.len(), 1);
+            assert_eq!(
+                (*engine)
+                    .pending_eraser_splits
+                    .first()
+                    .unwrap()
+                    .removed_id_lo,
+                1
+            );
+            assert_eq!(cut(0, 127, &mut written), InkFfiStatus::Ok);
+            assert_eq!(written, 127);
+            assert!((*engine).stored_strokes.is_empty());
+            assert_eq!((*engine).pending_eraser_splits.len(), 128);
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_rejects_invalid_input_and_ignores_zero_area() {
+        let engine = ink_engine_create(1024, 256);
+        let (mut lo, mut hi, mut written) = (0, 0, 99);
+        let pen = fountain_brush();
+        let pt = stroke_pt(50., 50., 3., 0);
+        // SAFETY: Invalid counts are checked before dereferencing; all other buffers are valid.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 1, 2, 0, &raw const pen, &raw const pt, 1),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    core::ptr::null(),
+                    3,
+                    0,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    &raw mut written
+                ),
+                InkFfiStatus::NullPointer
+            );
+            let mut cut = |xy: &[f32], count, filter, w: &mut usize| {
+                ink_eraser_lasso_slice(
+                    engine,
+                    xy.as_ptr(),
+                    count,
+                    filter,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    w,
+                )
+            };
+            for (xy, count, filter) in [
+                (&BOX, 2, 0),
+                (&BOX, 4097, 0),
+                (&BOX, 4, 2),
+                (&[f32::NAN; 8], 4, 0),
+            ] {
+                assert_eq!(
+                    cut(xy, count, filter, &mut written),
+                    InkFfiStatus::InvalidArgument
+                );
+            }
+            assert_eq!(
+                cut(&[0., 0., 50., 50., 100., 100.], 3, 0, &mut written),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(written, 0);
+            assert_eq!(
+                ink_stroke_begin(engine, 4, 5, 1, &raw const pen),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(cut(&BOX, 4, 0, &mut written), InkFfiStatus::InvalidArgument);
+            assert_eq!((*engine).stored_strokes.len(), 1);
+            assert_eq!((*engine).pending_eraser_splits.len(), 0);
+            ink_engine_destroy(engine);
         }
     }
 

@@ -24,7 +24,7 @@ final class EditorTools {
         .fountain, .ballpoint, .pencil, .highlighter,
         .technical, .calligraphy, .watercolor, .dashed, .eraser,
     ]
-    static let supportedEraserModes: [EraserMode] = [.stroke, .precision]
+    static let supportedEraserModes: [EraserMode] = EraserMode.allCases
 
     struct LoadedPreferences: Sendable {
         var toolbar: ToolbarLayoutPayload?
@@ -125,6 +125,7 @@ final class EditorTools {
 
         var touchOptions = InkTouchOptions()
         touchOptions.isEraserSelected = isEraser
+        touchOptions.usesLassoEraser = eraser.mode == .lasso
         touchOptions.isHoldToEraseEnabled = penCase.eraserPreferences.hold_to_erase_enabled
         touchOptions.allowsFingerHoldToErase = false
         touchOptions.holdToEraseSensitivity = penCase.eraserPreferences.hold_to_erase_sensitivity

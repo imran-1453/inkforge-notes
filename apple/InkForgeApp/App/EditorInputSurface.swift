@@ -192,7 +192,7 @@ final class EditorInputSurface: UIView {
         hover.followBarrelRoll = !eraser && tools.penCase.activeSlot.follow_barrel_roll
         let color = eraser ? UIColor.label : UIColor(InkPackedColor.color(from: tools.penCase.activeSlot.rgba_packed))
         hover.updateHover(
-            state: state, brushWidthPt: CGFloat(eraser ? 2 * tool.eraser.radius : tool.brush.base_width),
+            state: state, brushWidthPt: CGFloat(eraser ? (tool.eraser.mode == .lasso ? 2 : 2 * tool.eraser.radius) : tool.brush.base_width),
             zoomScale: scrollView.zoomScale, brushColor: color
         )
     }
