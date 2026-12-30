@@ -190,6 +190,44 @@ final class EditorSessionTests: XCTestCase {
         pages.close()
     }
 
+    func testUndoAndRedoRevealOnlyOffscreenChanges() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 3)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let scroll = PageStackScrollView(pages: pages)
+        scroll.frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+        scroll.layoutIfNeeded()
+        let first = pages.show(note.pages[0]).session
+        let ready = await eventually { first.isReady }
+        XCTAssertTrue(ready)
+        XCTAssertTrue(first.draw(wave(y: 100)))
+        let zoom = scroll.zoomScale
+        func scrollTo(_ y: CGFloat) {
+            scroll.contentOffset = CGPoint(x: 0, y: y)
+            scroll.layoutIfNeeded()
+        }
+        scrollTo(640)
+        pages.undo()
+        XCTAssertTrue(first.ids.isEmpty)
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        scrollTo(640)
+        pages.redo()
+        XCTAssertEqual(first.ids.count, 1)
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        scrollTo(40)
+        pages.undo()
+        XCTAssertEqual(scroll.contentOffset.y, 40, accuracy: 1)
+        var paper = PaperTemplate.blank
+        paper.style = .grid
+        try await pages.applyTemplate(paper, scope: .currentPage)
+        scrollTo(640)
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        XCTAssertEqual(scroll.zoomScale, zoom)
+    }
+
     func testPaperAndInkShareOneHistoryAcrossPages() async throws {
         let bench = try await Bench()
         let note = TestNote(pageCount: 2)

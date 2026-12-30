@@ -672,6 +672,7 @@ final class EditorPages: ObservableObject {
     private var hasShownLowMemoryNotice = false
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
+    var revealHistoryPage: ((String) -> Void)?
 
     init(
         document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter,
@@ -778,6 +779,7 @@ final class EditorPages: ObservableObject {
         }
         didEdit(id)
         sessionChanges += 1
+        revealHistoryPage?(id)
     }
 
     private func endStep() {
