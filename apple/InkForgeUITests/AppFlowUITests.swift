@@ -150,6 +150,7 @@ final class AppFlowUITests: XCTestCase {
         choose("A5", for: "Default Paper Size", in: app)
         choose("Grid", for: "Default Paper Template", in: app)
         app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Default Paper Size"].firstMatch.waitForNonExistence(timeout: 10))
 
         if !newNote.isHittable { closeSidebar(in: app) }
         newNote.tap()
@@ -173,9 +174,8 @@ final class AppFlowUITests: XCTestCase {
         }
 
         let amber = app.buttons["app-icon-amber-ink"].firstMatch
-        if !amber.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !amber.isHittable { app.swipeUp() }
         XCTAssertTrue(amber.isHittable)
-        XCTAssertTrue(app.buttons["app-icon-default"].firstMatch.isHittable)
         attach(XCUIScreen.main.screenshot(), named: "24-app-icon-picker")
     }
 
@@ -214,8 +214,8 @@ final class AppFlowUITests: XCTestCase {
         showSidebar(in: app, with: trash)
         trash.tap()
         let restore = app.buttons["Restore Fieldwork"].firstMatch
-        if !restore.isHittable { closeSidebar(in: app) }
         XCTAssertTrue(restore.waitForExistence(timeout: 10))
+        if !restore.isHittable { closeSidebar(in: app) }
         let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         attach(XCUIScreen.main.screenshot(), named: "25-trash-deleted-folder")

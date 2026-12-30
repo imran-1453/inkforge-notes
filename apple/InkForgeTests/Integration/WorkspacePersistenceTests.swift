@@ -122,6 +122,19 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertTrue(model.deleteFolder(id: root.id))
         XCTAssertEqual(model.trashedFolders.map(\.id), [root.id])
 
+        // As a second window does that still shows the child in its Trash.
+        model.restoreFolder(id: child.id)
+        XCTAssertEqual(model.rootFolders.map(\.id), [child.id])
+        XCTAssertEqual(model.trashedFolders.map(\.id), [root.id])
+        XCTAssertNil(model.notes.first?.trashedAtMs)
+    }
+
+    func testRestoringAFolderBringsBackItsTree() {
+        let root = WorkspaceFolder(id: "root", name: "Root", orderKey: "0|h00000:")
+        let child = WorkspaceFolder(id: "child", parentID: root.id, name: "Child", orderKey: "0|h00000:")
+        let model = WorkspaceViewModel(folders: [root, child], notes: [note("nested", folderID: child.id)])
+        XCTAssertTrue(model.deleteFolder(id: root.id))
+
         model.restoreFolder(id: root.id)
         XCTAssertTrue(model.trashedFolders.isEmpty)
         XCTAssertEqual(model.childFolders(of: root.id).map(\.id), [child.id])
