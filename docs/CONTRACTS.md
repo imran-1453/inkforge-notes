@@ -393,6 +393,21 @@ pub unsafe extern "C" fn ink_eraser_move_slice(
     out_written: *mut usize,
 ) -> InkFfiStatus;
 
+/// Kement silgisi: kapalı alanın içinde kalan mürekkebi tek seferde siler (T-020, bkz. §3.3).
+/// points_xy: [x0, y0, x1, y1, ...] sayfa puntosu, point_count nokta sayısı.
+/// highlighter_only: 0=bütün kalemler, 1=yalnız fosforlu.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_lasso_slice(
+    eng: *mut InkEngine,
+    points_xy: *const f32,
+    point_count: usize,
+    highlighter_only: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
 /// R*-Tree hızlı alan/kement sorgusu (< 10 us @ 100k stroke).
 #[no_mangle]
 pub unsafe extern "C" fn ink_hit_test_rect(
@@ -500,6 +515,15 @@ let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
 - Her iki giriş de yazmadan önce motor kapasitesini, `u32` sayaçlarını ve çağıranın `out_cap` değerini denetler. Kapasite hatasında çıktı tamponuna ve yamaya hiçbir şey yazılmaz. Hata dönüşü `u64::MAX` olur ve geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
   - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`; alan `max_vertex_capacity` ve `max_stamp_capacity` değerlerinden türetilir, ama bu değerler tek başına vuruş sınırı değildir) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
   - **Yalnızca** motor çıktıyı üretebildiği halde `out_cap` gereken eleman sayısından küçükse `BufferTooSmall (-2)` döner. Çağıran yalnız bu durumda aynı kimlikle ve daha büyük bir tamponla yeniden deneyebilir.
+
+### 3.3. Kement silgisi (T-020)
+
+`ink_eraser_lasso_slice` kalem kalkınca bir kez çağrılır, 240 Hz akışında çağrılmaz. Alan son noktadan ilk noktaya kendiliğinden kapanır. Kendini kesen çizgide herhangi bir halkanın içi silinir.
+
+- Alanın içindeki parçalar silinir, dışındaki parçalar yerinde, aynı kalınlık ve basınçla kalır. Sonuç `ink_eraser_move_slice` mod 1 ile aynı kurala uyar: etkilenen kimlikler çıktıya, kalan alt vuruşlar `ink_eraser_drain_splits` çağrısına yazılır. Bir kement tek geri alma adımıdır.
+- `point_count` 3 ile 4.096 arasındadır. Sonlu olmayan nokta, sınır dışı sayı, 0 ve 1 dışında `highlighter_only` veya açık bir vuruş `InvalidArgument` verir ve sayfa değişmez. Alanı sıfır olan kement `Ok` ve 0 kimlik döndürür.
+- `out_cap` yetmezse `BufferTooSmall` döner, `*out_written` gereken sayıyı taşır, sayfa ve bekleyen parçalar değişmez. Çağıran büyük tamponla yineler.
+- §2.7 işaretçi kuralları ve `catch_unwind` geçerlidir. `ABI_VERSION` değişmez, çünkü mevcut hiçbir giriş değişmedi.
 
 ---
 
