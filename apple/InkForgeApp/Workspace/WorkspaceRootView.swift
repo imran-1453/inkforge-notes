@@ -175,7 +175,7 @@ public struct WorkspaceRootView: View {
                 Button(role: .destructive) {
                     viewModel.requestEmptyTrash()
                 } label: {
-                    Text("Empty Trash").inkMinimumTapTarget()
+                    Text("Delete All Trashed Notes").inkMinimumTapTarget()
                 }
             }
         } else if !isCompact && !viewModel.isSelectionMode {

@@ -179,6 +179,55 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "24-app-icon-picker")
     }
 
+    func testTrashRestoresAFolderAndItsNote() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+
+        let newFolder = app.buttons["New Folder"].firstMatch
+        showSidebar(in: app, with: newFolder)
+        newFolder.tap()
+        let folderField = app.textFields["Folder name"].firstMatch
+        XCTAssertTrue(folderField.waitForExistence(timeout: 10))
+        folderField.tap()
+        folderField.typeText("Fieldwork")
+        app.alerts.buttons["Create"].tap()
+
+        let folder = app.buttons["Fieldwork"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        choose("Fieldwork", for: "Folder", in: app)
+        app.buttons["Create"].firstMatch.tap()
+        let editorBack = app.buttons["editor.back"]
+        XCTAssertTrue(editorBack.waitForExistence(timeout: 20))
+        editorBack.tap()
+        XCTAssertTrue(newNote.waitForExistence(timeout: 20))
+
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.press(forDuration: 1.1)
+        let delete = app.buttons["Delete Folder"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+
+        let trash = app.buttons["Trash"].firstMatch
+        showSidebar(in: app, with: trash)
+        trash.tap()
+        let restore = app.buttons["Restore Fieldwork"].firstMatch
+        if !restore.isHittable { closeSidebar(in: app) }
+        XCTAssertTrue(restore.waitForExistence(timeout: 10))
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        attach(XCUIScreen.main.screenshot(), named: "25-trash-deleted-folder")
+
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(note.waitForNonExistence(timeout: 10))
+        showSidebar(in: app, with: folder)
+        folder.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+    }
+
     func testVaultHidesItsNoteWhenItIsLocked() throws {
         let app = launchApp()
         let newNote = app.buttons["Create new note"].firstMatch

@@ -1153,6 +1153,17 @@ public final class WorkspaceViewModel {
         activeFolders.filter { $0.parentID == nil }
     }
 
+    /// Restoring a folder also restores its subtree.
+    var trashedFolders: [WorkspaceFolder] {
+        let trashed = folders.filter { $0.trashedAtMs != nil }
+        let ids = Set(trashed.map(\.id))
+        return trashed.filter { folder in
+            guard let parentID = folder.parentID else { return true }
+            return !ids.contains(parentID)
+        }
+        .sorted { ($0.trashedAtMs ?? 0) > ($1.trashedAtMs ?? 0) }
+    }
+
     public func childFolders(of parentID: String) -> [WorkspaceFolder] {
         activeFolders.filter { $0.parentID == parentID }
     }
@@ -1531,7 +1542,8 @@ public final class WorkspaceViewModel {
 
     /// Brings back a trashed folder with everything inside it.
     public func restoreFolder(id folderID: String) {
-        guard folders.contains(where: { $0.id == folderID }) else { return }
+        guard folders.contains(where: { $0.id == folderID && $0.trashedAtMs != nil }) else { return }
+        let now = Self.nowUnixMs()
         commit("Could not restore the folder.") { contents in
             let subtree = contents.folderSubtree(folderID)
             for idx in contents.folders.indices where subtree.contains(contents.folders[idx].id) {
@@ -1540,6 +1552,7 @@ public final class WorkspaceViewModel {
             for idx in contents.notes.indices {
                 if let fid = contents.notes[idx].folderID, subtree.contains(fid) {
                     contents.notes[idx].trashedAtMs = nil
+                    contents.notes[idx].updatedAtMs = now
                 }
             }
         } write: { library in

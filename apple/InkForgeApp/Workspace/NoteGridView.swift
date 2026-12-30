@@ -6,6 +6,7 @@ import SwiftUI
 /// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and lazy note pictures).
 public struct NoteGridView: View {
     @Bindable private var viewModel: WorkspaceViewModel
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private static let adaptiveColumns: [GridItem] = [
         GridItem(
@@ -22,9 +23,14 @@ public struct NoteGridView: View {
     }
 
     public var body: some View {
+        let trashedFolders = viewModel.isInTrashSection ? viewModel.trashedFolders : []
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 20) {
                 headerControlsRow
+
+                if !trashedFolders.isEmpty {
+                    trashedFolderList(trashedFolders)
+                }
 
                 if !viewModel.visibleSubfolders.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
@@ -61,12 +67,14 @@ public struct NoteGridView: View {
                             .padding(.vertical, 48)
                     case .failed(let reason):
                         loadFailureView(reason)
-                    case .loaded:
+                    case .loaded where trashedFolders.isEmpty:
                         emptyStateView
+                    case .loaded:
+                        EmptyView()
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !viewModel.visibleSubfolders.isEmpty {
+                        if !viewModel.visibleSubfolders.isEmpty || !trashedFolders.isEmpty {
                             Text("Notes")
                                 .font(.headline)
                                 .foregroundStyle(InkTheme.textPrimary)
@@ -89,6 +97,40 @@ public struct NoteGridView: View {
             placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: "Search notes, tags, or OCR text"
         )
+    }
+
+    private func trashedFolderList(_ folders: [WorkspaceFolder]) -> some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Deleted Folders")
+                .font(.headline)
+                .foregroundStyle(InkTheme.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+
+            preparedToolItems(folders, id: \.id) { folder in
+                layout {
+                    Label(folder.name, systemImage: folder.iconName)
+                        .font(.body)
+                        .foregroundStyle(InkTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        viewModel.restoreFolder(id: folder.id)
+                    } label: {
+                        Label("Restore", systemImage: "arrow.uturn.backward")
+                            .inkMinimumTapTarget()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Restore \(folder.name)")
+                    .accessibilityHint("Restores this folder and its contents")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(InkTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard))
+            }
+        }
+        .disabled(viewModel.isSelectionMode)
     }
 
     private func noteCard(for note: WorkspaceNote) -> some View {
@@ -217,7 +259,7 @@ public struct NoteGridView: View {
             if viewModel.isInTrashSection || canCreate {
                 Text(
                     viewModel.isInTrashSection
-                        ? "Deleted notes remain here for 30 days before permanent removal."
+                        ? "Deleted notes and folders remain here for 30 days before permanent removal."
                         : "Create a new notebook to start writing with Apple Pencil."
                 )
                 .font(.subheadline)
