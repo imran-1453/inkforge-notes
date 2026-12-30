@@ -22,6 +22,42 @@ final class RustNoteLibraryTests: XCTestCase {
 
     // MARK: - Paper
 
+    @MainActor
+    func testWorkspacePaperDefaultsPersistAndReachQuickCreation() async throws {
+        let library = try RustNoteLibrary(folder: folder)
+        let presets = try await RustPaperTemplateSource().presets()
+        XCTAssertEqual(presets.map(\.style), PaperTemplate.Style.allCases)
+
+        let workspaceID = folder.lastPathComponent
+        func makeModel() -> WorkspaceViewModel {
+            let defaults = PaperDefaultsSettings(workspaceID: workspaceID, presets: presets)
+            return WorkspaceViewModel(library: library, appearance: AppearanceSettings(paperDefaults: defaults))
+        }
+
+        let model = makeModel()
+        defer { model.resetPaperPreferences() }
+        XCTAssertTrue(model.availableSettingsCategories.contains(.paperAndDefaults))
+        model.defaultPaperSize = .a5
+        model.defaultPaperTemplate = .collegeRule
+
+        let reopened = makeModel()
+        let preset = try XCTUnwrap(presets.first { $0.style == .collegeRule })
+        var expected = preset
+        expected.paperSize = .init(.a5)
+        XCTAssertEqual(reopened.newNotePaper, expected)
+
+        let created = await reopened.createNote(title: "Lecture")
+        let note = try XCTUnwrap(created)
+        let document = try await library.openNote(id: note.id)
+        XCTAssertEqual(document.pages.first?.paper, expected)
+
+        reopened.eraserPrefs.hold_to_erase_enabled = true
+        reopened.resetPaperPreferences()
+        XCTAssertTrue(reopened.eraserPrefs.hold_to_erase_enabled)
+        XCTAssertEqual(makeModel().defaultPaperSize, .a4)
+        XCTAssertEqual(makeModel().defaultPaperTemplate, .ruled)
+    }
+
     func testPaperIsKeptAndChanged() async throws {
         let library = try RustNoteLibrary(folder: folder)
         let presets = try await RustPaperTemplateSource().presets()

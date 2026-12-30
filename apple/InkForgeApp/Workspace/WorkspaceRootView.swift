@@ -31,6 +31,7 @@ public struct WorkspaceRootView: View {
         .sheet(isPresented: $viewModel.isQuickCreatePresented) {
             if viewModel.canChooseTemplate, let vault = viewModel.vault {
                 CreateNoteDialogView(
+                    initialTemplate: viewModel.newNotePaper,
                     creator: viewModel, folders: viewModel.activeFolders,
                     initialFolderID: viewModel.selectedFolderID,
                     allowsVault: vault.status == .unlocked,
@@ -174,7 +175,7 @@ public struct WorkspaceRootView: View {
                 Button(role: .destructive) {
                     viewModel.requestEmptyTrash()
                 } label: {
-                    Text("Empty Trash").inkMinimumTapTarget()
+                    Text("Delete All Trashed Notes").inkMinimumTapTarget()
                 }
             }
         } else if !isCompact && !viewModel.isSelectionMode {
@@ -230,7 +231,7 @@ public struct WorkspaceRootView: View {
 
             if !viewModel.activeFolders.isEmpty {
                 Section("Folders") {
-                    ForEach(viewModel.activeFolders) { folder in
+                    preparedToolItems(viewModel.activeFolders, id: \.id) { folder in
                         Button {
                             viewModel.selectedSection = .folder(folder.id)
                         } label: {
@@ -245,7 +246,7 @@ public struct WorkspaceRootView: View {
 
             if !viewModel.allTags.isEmpty {
                 Section("Tags") {
-                    ForEach(viewModel.allTags, id: \.self) { tag in
+                    preparedToolItems(viewModel.allTags, id: \.self) { tag in
                         Button {
                             viewModel.selectedSection = .tag(tag)
                         } label: {
@@ -281,7 +282,7 @@ private struct MoveSelectedNotesSheet: View {
                 }
 
                 Section("Folders") {
-                    ForEach(viewModel.activeFolders) { folder in
+                    preparedToolItems(viewModel.activeFolders, id: \.id) { folder in
                         Button {
                             viewModel.moveSelectedNotes(toFolderID: folder.id)
                             dismiss()

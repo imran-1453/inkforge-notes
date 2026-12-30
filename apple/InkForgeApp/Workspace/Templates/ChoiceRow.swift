@@ -23,7 +23,7 @@ struct ChoiceRow<Value: Hashable>: View {
             if !isLarge { Spacer(minLength: 12) }
             Menu {
                 Picker(title, selection: $selection) {
-                    ForEach(options, id: \.value) { Text($0.name).tag($0.value) }
+                    preparedToolItems(options, id: \.value) { Text($0.name).tag($0.value) }
                 }
             } label: {
                 HStack(spacing: 4) {

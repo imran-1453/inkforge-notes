@@ -12,11 +12,14 @@ public struct WorkspaceSettingsSplitView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(viewModel.availableSettingsCategories, selection: selectionBinding) { category in
-                NavigationLink(value: category) {
-                    Label(category.title, systemImage: category.systemImage)
-                        .font(.body)
-                        .inkMinimumTapTarget(alignment: .leading)
+            List(selection: selectionBinding) {
+                preparedToolItems(viewModel.availableSettingsCategories, id: \.id) { category in
+                    NavigationLink(value: category) {
+                        Label(category.title, systemImage: category.systemImage)
+                            .font(.body)
+                            .inkMinimumTapTarget(alignment: .leading)
+                    }
+                    .tag(category)
                 }
             }
             .listStyle(.sidebar)
@@ -100,7 +103,7 @@ public struct WorkspaceSettingsSplitView: View {
                         columns: [GridItem(.adaptive(minimum: 52, maximum: 76), spacing: 8)],
                         spacing: 8
                     ) {
-                        ForEach(InkAccentTheme.allCases) { theme in
+                        preparedToolItems(InkAccentTheme.allCases, id: \.id) { theme in
                             let isSelected = viewModel.activeAccentTheme == theme
                             Button {
                                 viewModel.appearanceConfig.accent_theme_id = theme.rawValue
@@ -138,10 +141,8 @@ public struct WorkspaceSettingsSplitView: View {
                 paperToneSection
             }
 
-            if viewModel.canChangeAppIcon {
-                Section("App Icon") {
-                    AlternateIconPickerView(viewModel: viewModel)
-                }
+            Section("App Icon") {
+                AlternateIconPickerView(viewModel: viewModel)
             }
         }
     }
@@ -388,24 +389,11 @@ public struct WorkspaceSettingsSplitView: View {
     private var paperAndDefaultsForm: some View {
         Form {
             Section("New Notebook Defaults") {
-                Picker("Default Paper Size", selection: $viewModel.defaultPaperSize) {
-                    ForEach(WorkspacePaperSizeOption.allCases) { size in
-                        Text(size.rawValue).tag(size)
-                    }
-                }
-                .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-
-                Picker("Default Paper Template", selection: $viewModel.defaultPaperTemplate) {
-                    ForEach(WorkspacePaperTemplateOption.allCases) { template in
-                        Text(template.rawValue).tag(template)
-                    }
-                }
-                .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-
-                Toggle("Horizontal Page Scrolling", isOn: $viewModel.defaultScrollDirectionHorizontal)
-                    .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+                ChoiceRow("Default Paper Size", selection: $viewModel.defaultPaperSize,
+                          options: PaperDefaultsSettings.sizes.map { (value: $0, name: $0.name) })
+                ChoiceRow("Default Paper Template", selection: $viewModel.defaultPaperTemplate,
+                          options: PaperTemplate.Style.allCases.map { (value: $0, name: $0.name) })
             }
-            .disabled(!viewModel.canChooseNoteDefaults)
 
             Section("Export Defaults") {
                 Toggle(
@@ -420,9 +408,9 @@ public struct WorkspaceSettingsSplitView: View {
 
             Section("Reset") {
                 Button(role: .destructive) {
-                    viewModel.resetPreferences()
+                    viewModel.resetPaperPreferences()
                 } label: {
-                    Text("Reset Interface Preferences to Defaults")
+                    Text("Reset Paper Preferences")
                         .inkMinimumTapTarget(alignment: .leading)
                 }
             }
@@ -464,18 +452,19 @@ public struct WorkspaceSettingsSplitView: View {
 
     private var privacyAndVaultForm: some View {
         Form {
-            Section {
-                Toggle("Unlock Vault with Face ID / Touch ID", isOn: $viewModel.biometricVaultEnabled)
-                    .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+            if viewModel.canAdjustVaultPreferences {
+                Section {
+                    Toggle("Unlock Vault with Face ID / Touch ID", isOn: $viewModel.biometricVaultEnabled)
+                        .frame(minHeight: InkTheme.HIG.minimumTapTarget)
 
-                Toggle("Exclude Locked Notes from Search", isOn: $viewModel.excludeLockedFromSearch)
-                    .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-            } header: {
-                Text("Encrypted Note Vault")
-            } footer: {
-                Text("Locked notes are encrypted locally and excluded from full-text search indexes unless explicitly enabled.")
+                    Toggle("Exclude Locked Notes from Search", isOn: $viewModel.excludeLockedFromSearch)
+                        .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+                } header: {
+                    Text("Encrypted Note Vault")
+                } footer: {
+                    Text("Locked notes are encrypted locally and excluded from full-text search indexes unless explicitly enabled.")
+                }
             }
-            .disabled(!viewModel.canAdjustVaultPreferences)
 
             Section("Network Privacy") {
                 Toggle("Local Wi-Fi Transfer", isOn: $viewModel.localWiFiTransferEnabled)

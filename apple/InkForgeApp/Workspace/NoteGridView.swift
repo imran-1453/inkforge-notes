@@ -6,6 +6,7 @@ import SwiftUI
 /// strict 1:1 pt scaling, >= 44x44pt tap targets, LexoRank reorder hooks, and lazy note pictures).
 public struct NoteGridView: View {
     @Bindable private var viewModel: WorkspaceViewModel
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private static let adaptiveColumns: [GridItem] = [
         GridItem(
@@ -22,9 +23,15 @@ public struct NoteGridView: View {
     }
 
     public var body: some View {
+        let trashedFolders = viewModel.isInTrashSection ? viewModel.trashedFolders : []
+        let visibleNotes = viewModel.visibleNotes
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 20) {
-                headerControlsRow
+                headerControlsRow(noteCount: visibleNotes.count)
+
+                if !trashedFolders.isEmpty {
+                    trashedFolderList(trashedFolders)
+                }
 
                 if !viewModel.visibleSubfolders.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
@@ -33,7 +40,7 @@ public struct NoteGridView: View {
                             .foregroundStyle(InkTheme.textPrimary)
 
                         LazyVGrid(columns: Self.adaptiveColumns, spacing: InkTheme.HIG.gridSpacing) {
-                            ForEach(viewModel.visibleSubfolders) { folder in
+                            preparedToolItems(viewModel.visibleSubfolders, id: \.id) { folder in
                                 FolderGridCard(
                                     folder: folder,
                                     accentTheme: viewModel.activeAccentTheme
@@ -53,7 +60,7 @@ public struct NoteGridView: View {
                     }
                 }
 
-                if viewModel.visibleNotes.isEmpty {
+                if visibleNotes.isEmpty {
                     switch viewModel.loadState {
                     case .loading:
                         ProgressView("Loading notes…")
@@ -61,21 +68,21 @@ public struct NoteGridView: View {
                             .padding(.vertical, 48)
                     case .failed(let reason):
                         loadFailureView(reason)
-                    case .loaded:
+                    case .loaded where trashedFolders.isEmpty:
                         emptyStateView
+                    case .loaded:
+                        EmptyView()
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !viewModel.visibleSubfolders.isEmpty {
+                        if !viewModel.visibleSubfolders.isEmpty || !trashedFolders.isEmpty {
                             Text("Notes")
                                 .font(.headline)
                                 .foregroundStyle(InkTheme.textPrimary)
                         }
 
                         LazyVGrid(columns: Self.adaptiveColumns, spacing: InkTheme.HIG.gridSpacing) {
-                            preparedToolItems(viewModel.visibleNotes, id: \.id) { note in
-                                noteCard(for: note)
-                            }
+                            ForEach(visibleNotes, content: NoteGridItem.builder(for: viewModel))
                         }
                     }
                 }
@@ -91,37 +98,45 @@ public struct NoteGridView: View {
         )
     }
 
-    private func noteCard(for note: WorkspaceNote) -> some View {
-        NoteGridCard(
-            note: note,
-            pictureRevision: viewModel.pictureRevision,
-            accentTheme: viewModel.activeAccentTheme,
-            isSelectionMode: viewModel.isSelectionMode,
-            isSelected: viewModel.selectedNoteIDs.contains(note.id)
-        ) {
-            viewModel.openNote(note)
-        } onToggleFavorite: {
-            viewModel.toggleFavorite(noteID: note.id)
-        } onEnterSelection: {
-            viewModel.enterSelectionMode(selecting: note.id)
-        } onRecover: {
-            viewModel.recoverNotes([note.id])
-        } onDeletePermanently: {
-            viewModel.requestDeletion(of: [note.id])
+    private func trashedFolderList(_ folders: [WorkspaceFolder]) -> some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Deleted Folders")
+                .font(.headline)
+                .foregroundStyle(InkTheme.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+
+            preparedToolItems(folders, id: \.id) { folder in
+                layout {
+                    Label(folder.name, systemImage: folder.iconName)
+                        .font(.body)
+                        .foregroundStyle(InkTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        viewModel.restoreFolder(id: folder.id)
+                    } label: {
+                        Label("Restore", systemImage: "arrow.uturn.backward")
+                            .inkMinimumTapTarget()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Restore \(folder.name)")
+                    .accessibilityHint("Restores this folder and its contents")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(InkTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard))
+            }
         }
-        .draggable(note.id)
-        .dropDestination(for: String.self) { items, _ in
-            guard let draggedID = items.first else { return false }
-            viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
-            return true
-        }
+        .disabled(viewModel.isSelectionMode)
     }
 
     // MARK: - Top Control Row (Zero Nested Horizontal ScrollView)
 
-    private var headerControlsRow: some View {
+    private func headerControlsRow(noteCount: Int) -> some View {
         HStack(spacing: 12) {
-            Text("\(viewModel.visibleNotes.count) note\(viewModel.visibleNotes.count == 1 ? "" : "s")")
+            Text("\(noteCount) note\(noteCount == 1 ? "" : "s")")
                 .font(.subheadline)
                 .foregroundStyle(InkTheme.textSecondary)
                 .monospacedDigit()
@@ -130,7 +145,7 @@ public struct NoteGridView: View {
 
             Menu {
                 Picker("Sort By", selection: $viewModel.sortOption) {
-                    ForEach(WorkspaceSortOption.allCases) { option in
+                    preparedToolItems(WorkspaceSortOption.allCases, id: \.id) { option in
                         Label(option.title, systemImage: option.systemImage)
                             .tag(option)
                     }
@@ -217,7 +232,7 @@ public struct NoteGridView: View {
             if viewModel.isInTrashSection || canCreate {
                 Text(
                     viewModel.isInTrashSection
-                        ? "Deleted notes remain here for 30 days before permanent removal."
+                        ? "Deleted notes and folders remain here for 30 days before permanent removal."
                         : "Create a new notebook to start writing with Apple Pencil."
                 )
                 .font(.subheadline)
@@ -302,6 +317,47 @@ private struct FolderGridCard: View {
 }
 
 // MARK: - Note Card
+
+private struct NoteGridItem: View {
+    let note: WorkspaceNote
+    let viewModel: WorkspaceViewModel
+
+    nonisolated init(note: WorkspaceNote, viewModel: WorkspaceViewModel) {
+        self.note = note
+        self.viewModel = viewModel
+    }
+
+    // AsyncRenderer can create a row without reading the model or building its card.
+    nonisolated static func builder(for viewModel: WorkspaceViewModel) -> @Sendable (WorkspaceNote) -> Self {
+        { note in Self(note: note, viewModel: viewModel) }
+    }
+
+    var body: some View {
+        NoteGridCard(
+            note: note,
+            pictureRevision: viewModel.pictureRevision,
+            accentTheme: viewModel.activeAccentTheme,
+            isSelectionMode: viewModel.isSelectionMode,
+            isSelected: viewModel.selectedNoteIDs.contains(note.id)
+        ) {
+            viewModel.openNote(note)
+        } onToggleFavorite: {
+            viewModel.toggleFavorite(noteID: note.id)
+        } onEnterSelection: {
+            viewModel.enterSelectionMode(selecting: note.id)
+        } onRecover: {
+            viewModel.recoverNotes([note.id])
+        } onDeletePermanently: {
+            viewModel.requestDeletion(of: [note.id])
+        }
+        .draggable(note.id)
+        .dropDestination(for: String.self) { items, _ in
+            guard let draggedID = items.first else { return false }
+            viewModel.reorderNote(draggedID: draggedID, targetID: note.id)
+            return true
+        }
+    }
+}
 
 private struct NoteGridCard: View {
     let note: WorkspaceNote
