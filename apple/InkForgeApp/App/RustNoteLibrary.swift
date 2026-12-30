@@ -201,10 +201,12 @@ actor RustNoteLibrary: NoteLibrary {
 
     fileprivate func stepPaper(noteID: String, actorID: String, redo: Bool) throws -> [NotePage] {
         let result = try mappingErrors {
-            if redo {
-                return try documents.redoScoped(docId: noteID, actorId: actorID)
+            try reopening(noteID) {
+                if redo {
+                    return try documents.redoScoped(docId: noteID, actorId: actorID)
+                }
+                return try documents.undoScoped(docId: noteID, actorId: actorID)
             }
-            return try documents.undoScoped(docId: noteID, actorId: actorID)
         }
         guard result.lastActionTag != nil else { throw NoteLibraryError.notFound }
         do {

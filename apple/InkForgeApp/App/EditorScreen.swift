@@ -654,6 +654,7 @@ final class EditorPages: ObservableObject {
     private var past: [Step] = []
     private var future: [Step] = []
     private var pendingStep: Task<Void, Never>?
+    private var loadingHistoryPageID: String?
     @Published private(set) var historyBusy = false
     @Published var historyError = false
     /// Used to pick the current page when two pages are visible.
@@ -738,19 +739,29 @@ final class EditorPages: ObservableObject {
                 complete(.ink(session.applyHistory(changes)), on: target.id, redo: redo)
                 return
             }
+            session.open()
             historyBusy = true
+            loadingHistoryPageID = target.id
             pendingStep = Task {
                 defer { endStep() }
                 await session.waitForLoad()
                 guard !Task.isCancelled else { return }
                 guard case .ready = session.loadState, alive[target.id]?.session === session else {
+                    if !onScreen.contains(target.id), target.id != lastEditedID,
+                       alive[target.id]?.session === session {
+                        session.close()
+                        alive[target.id] = nil
+                    }
                     historyError = true
                     return
                 }
                 complete(.ink(session.applyHistory(changes)), on: target.id, redo: redo)
             }
         case .paper:
-            guard let document = document as? any PaperNoteDocument else { return }
+            guard let document = document as? any PaperNoteDocument else {
+                forgetPaperSteps()
+                return
+            }
             historyBusy = true
             pendingStep = Task {
                 defer { endStep() }
@@ -760,8 +771,8 @@ final class EditorPages: ObservableObject {
                     refreshPaper(restored)
                     complete(.paper, on: next.pageID, redo: redo)
                 } catch {
-                    // Rust discards template history when pending writes have to be discarded.
-                    if error as? NoteLibraryError == .notFound { forgetPaperSteps() }
+                    // Never let a lost or failed paper step block ink undo.
+                    forgetPaperSteps()
                     historyError = true
                 }
             }
@@ -784,6 +795,7 @@ final class EditorPages: ObservableObject {
 
     private func endStep() {
         pendingStep = nil
+        loadingHistoryPageID = nil
         historyBusy = false
     }
 
@@ -794,6 +806,7 @@ final class EditorPages: ObservableObject {
         }
         past.removeAll(where: isPaper)
         future.removeAll(where: isPaper)
+        sessionChanges += 1
     }
 
     private func didEdit(_ id: String) {
@@ -862,7 +875,7 @@ final class EditorPages: ObservableObject {
         guard let page = alive[id] else { return }
         Task {
             guard await page.session.flush(), !onScreen.contains(id), id != lastEditedID,
-                  alive[id] === page
+                  id != loadingHistoryPageID, alive[id] === page
             else { return }
             page.session.close()
             alive[id] = nil
