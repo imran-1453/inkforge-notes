@@ -644,8 +644,8 @@ impl DocumentSession {
     }
 
     /// Forgets the page strokes and paper templates that were changed but not saved. The next read
-    /// comes from the disk, which stays untouched. The template undo steps go too: they lead to and
-    /// from values that no longer exist.
+    /// comes from the disk, which stays untouched. Template undo steps are cleared only when
+    /// unsaved template edits are discarded.
     pub fn discard_pending_changes(&self, doc_id: String) -> Result<(), ColdCoreError> {
         self.vault
             .document(&doc_id, |_| self.discard_pending_changes_inner(&doc_id))
@@ -927,9 +927,11 @@ impl DocumentSession {
         let doc_lock = self.get_open_doc_lock(doc_id)?;
         let mut state = lock_or_err(&doc_lock)?;
         state.pending_strokes = HashMap::new();
-        state.pending_templates = HashMap::new();
-        state.pending_default = None;
-        state.template_history = HashMap::new();
+        if !state.pending_templates.is_empty() || state.pending_default.is_some() {
+            state.pending_templates = HashMap::new();
+            state.pending_default = None;
+            state.template_history = HashMap::new();
+        }
         Ok(())
     }
 
@@ -3050,6 +3052,24 @@ mod tests {
         assert_eq!(again.undo_depth, 1);
         s.undo_scoped(id.clone(), "writer".into()).unwrap();
         assert_eq!(styles(&s, &id), saved);
+    }
+
+    #[test]
+    fn discarding_pending_strokes_preserves_saved_template_history() {
+        let dir = TestDir::new("paper_keep_on_ink_discard");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        change(&s, &id, &pid, TemplateApplyScope::CurrentPage, "grid").unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(styles(&s, &id), ["grid"]);
+
+        s.write_page_strokes(id.clone(), pid.clone(), vec![stroke])
+            .unwrap();
+        s.discard_pending_changes(id.clone()).unwrap();
+
+        let undone = s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert!(undone.last_action_tag.is_some());
+        assert_eq!(styles(&s, &id), ["empty"]);
     }
 
     #[test]

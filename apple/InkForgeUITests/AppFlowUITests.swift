@@ -302,7 +302,8 @@ final class AppFlowUITests: XCTestCase {
     }
 
     func testLaserLeavesTheReopenedPageBlank() throws {
-        let app = launchApp()
+        // Use a 5 s fade so slow CI simulators still capture the live trail before expiry.
+        let app = launchApp(with: ["-InkUITestLongLaserFade"])
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
         let page = createNote(in: app)
         settle()
@@ -333,21 +334,31 @@ final class AppFlowUITests: XCTestCase {
         let app = launchApp(with: ["-InkUITestLassoCorner"])
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
         let page = createNote(in: app)
+        let strip = app.buttons["toolbar.floating.quickExtensionToggle"]
+        strip.tap()
         settle()
+        let blank = try pixels(of: page)
         drag(on: page, from: CGVector(dx: 0.32, dy: 0.33), to: CGVector(dx: 0.64, dy: 0.33))
         settle()
         app.buttons["penCase.slot.slot-eraser"].tap()
+        strip.tap()
         let lasso = app.buttons["quickStrip.eraserMode.lasso"]
         XCTAssertTrue(lasso.waitForExistence(timeout: 5))
         lasso.tap()
         XCTAssertTrue(lasso.isSelected)
-        app.buttons["toolbar.floating.quickExtensionToggle"].tap()
+        strip.tap()
         settle()
         let drawn = try pixels(of: page)
+        let drawnInk = try XCTUnwrap(drawn.differingPixels(from: blank))
+        XCTAssertGreaterThan(drawnInk, 250)
         drag(on: page, from: CGVector(dx: 0.15, dy: 0.22), to: CGVector(dx: 0.85, dy: 0.22))
         settle()
         let erased = try pixels(of: page)
         XCTAssertGreaterThan(try XCTUnwrap(erased.differingPixels(from: drawn)), 250)
+        XCTAssertLessThan(
+            try XCTUnwrap(erased.differingPixels(from: blank)), drawnInk / 2,
+            "Lasso must remove the stroke rather than add ink"
+        )
         attach(XCUIScreen.main.screenshot(), named: "lasso-erased")
         app.buttons["editor.undo"].tap()
         try assertPage(page, looksLike: drawn, within: 100, "One undo must restore the stroke")

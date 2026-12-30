@@ -154,29 +154,30 @@ final class EditorSessionTests: XCTestCase {
         let bench = try await Bench()
         let note = TestNote(pageCount: 2)
         let pages = bench.makePages(of: note)
-        let first = pages.show(note.pages[0]).session
-        let second = pages.show(note.pages[1]).session
-        let isReady = await eventually { first.isReady && second.isReady }
+        weak var first = pages.show(note.pages[0]).session
+        weak var second = pages.show(note.pages[1]).session
+        let isReady = await eventually { first?.isReady == true && second?.isReady == true }
         XCTAssertTrue(isReady)
         XCTAssertFalse(pages.canUndo)
 
-        XCTAssertTrue(first.draw(wave(y: 60)))
-        XCTAssertTrue(second.draw(wave(y: 60)))
+        XCTAssertEqual(first?.draw(wave(y: 60)), true)
+        XCTAssertEqual(second?.draw(wave(y: 60)), true)
         pages.undo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 0])
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 0])
         XCTAssertTrue(pages.canUndo, "The first page is next in the note history")
         XCTAssertTrue(pages.canRedo)
         pages.redo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 1])
 
-        XCTAssertTrue(first.draw(wave(y: 160)))
+        XCTAssertEqual(first?.draw(wave(y: 160)), true)
         pages.undo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 1])
 
-        // Both leave the screen. The page that changed last can still be undone.
+        // Both leave the screen. Page 2 is evicted while page 1 stays as lastEditedID.
         pages.release(note.pages[0].id)
         pages.release(note.pages[1].id)
-        try await Task.sleep(for: .milliseconds(200))
+        let secondEvicted = await eventually { second == nil }
+        XCTAssertTrue(secondEvicted)
         XCTAssertTrue(pages.canUndo)
         pages.undo()
         let isSaved = await pages.flush()
@@ -188,6 +189,99 @@ final class EditorSessionTests: XCTestCase {
         let count = await note.strokes["page 1"]?.count
         XCTAssertEqual(count, 0)
         pages.close()
+    }
+
+    func testReleaseDoesNotInterruptLoadingUndoAndFailedOffscreenLoadClears() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        weak var first = pages.show(note.pages[0]).session
+        let second = pages.show(note.pages[1]).session
+        let ready = await eventually { first?.isReady == true && second.isReady }
+        XCTAssertTrue(ready)
+
+        XCTAssertEqual(first?.draw(wave(y: 60)), true)
+        XCTAssertTrue(second.draw(wave(y: 80)))
+        pages.release(note.pages[0].id)
+        let evicted = await eventually { first == nil }
+        XCTAssertTrue(evicted)
+
+        // Undo page 2, then pause page 1's reload while release runs for it.
+        pages.undo()
+        await note.hold()
+        pages.undo()
+        _ = pages.show(note.pages[0])
+        pages.release(note.pages[0].id)
+        await note.release()
+        let saved = await pages.flush()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(pages.historyError)
+        let page1Count = await note.strokes["page 1"]?.count
+        XCTAssertEqual(page1Count, 0)
+
+        // Re-apply via redo, switch back to page 2, evict page 1, and fail its reload.
+        weak var reloadedFirst = pages.show(note.pages[0]).session
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        pages.release(note.pages[0].id)
+        let evictedAgain = await eventually { reloadedFirst == nil }
+        XCTAssertTrue(evictedAgain)
+        pages.undo()
+        await note.fail(with: .storage("offline"))
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(pages.historyError)
+        XCTAssertNil(pages.loadError, "Failed offscreen undo reload must not cover visible pages")
+    }
+
+    func testRealLibraryInkUndoSurvivesVaultLockAndPaperLoss() async throws {
+        let folder = URL.temporaryDirectory.appending(
+            path: "EditorPagesVault-\(UUID().uuidString)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let library = try RustNoteLibrary(folder: folder)
+        let vault = RustNoteVault(workspaceFolder: folder)
+        let recovery = try await vault.create(passphrase: Data("Sample1234".utf8), deviceKey: nil)
+        let created = try await library.createNote(
+            title: "Vault", folderID: nil, template: .blank, inVault: true
+        )
+        let note = try await library.openNote(id: created.id)
+        let bench = try await Bench()
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+
+        let session = pages.show(note.pages[0]).session
+        let ready = await eventually { session.isReady }
+        XCTAssertTrue(ready)
+
+        XCTAssertTrue(session.draw(wave(y: 60)))
+        let initialSaved = await pages.flush()
+        XCTAssertTrue(initialSaved)
+
+        var grid = PaperTemplate.blank
+        grid.style = .grid
+        try await pages.applyTemplate(grid, scope: .currentPage)
+
+        // Lock and unlock the vault with no unsaved ink: Rust drops template history and closes the doc.
+        try await vault.lock()
+        try await vault.unlock(method: .recovery, secret: recovery)
+
+        // Paper undo reports the lost history and drops dead paper steps so ink undo works next.
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(pages.historyError)
+        XCTAssertTrue(pages.canUndo)
+
+        pages.undo()
+        XCTAssertTrue(session.ids.isEmpty)
+        let undoneSaved = await pages.flush()
+        XCTAssertTrue(undoneSaved)
+        let stored = try await note.strokes(onPage: note.pages[0].id)
+        XCTAssertTrue(stored.isEmpty)
     }
 
     func testUndoAndRedoRevealOnlyOffscreenChanges() async throws {
@@ -1254,7 +1348,7 @@ private final class Bench {
     }
 
     func makePages(
-        of note: TestNote, contactFilter: PalmRejectionEngine = PalmRejectionEngine(),
+        of note: any NoteDocument, contactFilter: PalmRejectionEngine = PalmRejectionEngine(),
         memory: MemoryBudgetGuard = MemoryBudgetGuard()
     ) -> EditorPages {
         EditorPages(
