@@ -31,6 +31,7 @@ public struct WorkspaceRootView: View {
         .sheet(isPresented: $viewModel.isQuickCreatePresented) {
             if viewModel.canChooseTemplate, let vault = viewModel.vault {
                 CreateNoteDialogView(
+                    initialTemplate: viewModel.newNotePaper,
                     creator: viewModel, folders: viewModel.activeFolders,
                     initialFolderID: viewModel.selectedFolderID,
                     allowsVault: vault.status == .unlocked,

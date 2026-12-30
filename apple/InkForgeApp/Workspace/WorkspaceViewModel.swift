@@ -577,26 +577,6 @@ public struct AlternateAppIconOption: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum WorkspacePaperSizeOption: String, CaseIterable, Identifiable, Codable, Sendable {
-    case a4 = "A4"
-    case a5 = "A5"
-    case letter = "Letter"
-    case legal = "Legal"
-    case infinite = "Infinite Canvas"
-
-    public var id: String { rawValue }
-}
-
-public enum WorkspacePaperTemplateOption: String, CaseIterable, Identifiable, Codable, Sendable {
-    case blank = "Blank"
-    case ruled = "Ruled"
-    case grid = "Grid"
-    case dotted = "Dotted"
-    case cornell = "Cornell"
-
-    public var id: String { rawValue }
-}
-
 // MARK: - Protocols for Cold-Path UniFFI, App Icon Application & Dev A Editor Routing
 
 @MainActor
@@ -913,9 +893,20 @@ public final class WorkspaceViewModel {
 
     // MARK: - Workspace Local Settings (Paper, Cloud & Privacy)
 
-    public var defaultPaperSize: WorkspacePaperSizeOption = .a4
-    public var defaultPaperTemplate: WorkspacePaperTemplateOption = .ruled
-    public var defaultScrollDirectionHorizontal: Bool = false
+    public var defaultPaperSize: PaperTemplate.Size.Kind {
+        get { appearance.paperDefaults.selection.size }
+        set {
+            guard PaperDefaultsSettings.sizes.contains(newValue) else { return }
+            appearance.paperDefaults.selection.size = newValue
+        }
+    }
+
+    public var defaultPaperTemplate: PaperTemplate.Style {
+        get { appearance.paperDefaults.selection.style }
+        set { appearance.paperDefaults.selection.style = newValue }
+    }
+
+    var newNotePaper: PaperTemplate { appearance.paperDefaults.paper() }
     public var iCloudSyncEnabled: Bool = true
     public var cellularSyncEnabled: Bool = false
     public var biometricVaultEnabled: Bool = true
@@ -990,8 +981,7 @@ public final class WorkspaceViewModel {
     /// The switches in the settings are not connected to the vault.
     public var canAdjustVaultPreferences: Bool { library == nil }
     public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
-    /// Default paper and scroll direction are not connected yet.
-    public var canChooseNoteDefaults: Bool { library == nil }
+    public var canChooseNoteDefaults: Bool { canChooseTemplate }
     /// The editor has one pen until the pen case and the eraser settings arrive with T-020.
     public var canCustomizeTools: Bool { library == nil }
     /// Paper tones and Smart Dark Paper arrive with T-016.
@@ -1307,21 +1297,9 @@ public final class WorkspaceViewModel {
         )
     }
 
-    public func resetPreferences() {
-        if let client = preferencesClient {
-            do {
-                try client.resetUiPreferences()
-                loadPreferencesFromStore()
-                return
-            } catch {
-                alertMessage = "Could not reset preferences: \(error.localizedDescription)"
-                return
-            }
-        }
-        appearanceConfig = AppearanceEyeCarePayload()
-        eraserPrefs = EraserPreferencesPayload()
-        toolbarLayout = ToolbarLayoutPayload()
-        penCase = CustomPenCasePayload()
+    public func resetPaperPreferences() {
+        appearance.paperDefaults.selection = .init()
+        appearanceConfig.export_with_original_light_paper = AppearanceEyeCarePayload().export_with_original_light_paper
         persistAppearanceConfig()
     }
 
@@ -1361,7 +1339,7 @@ public final class WorkspaceViewModel {
     public func createNote(
         title: String,
         folderID: String? = nil,
-        template: WorkspacePaperTemplateOption? = nil
+        template: PaperTemplate.Style? = nil
     ) async -> WorkspaceNote? {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = resolvedTitle.isEmpty ? "Untitled Note" : resolvedTitle
@@ -1375,7 +1353,10 @@ public final class WorkspaceViewModel {
         }
 
         if let library {
-            return await storeNewNote(title: finalTitle, folderID: resolvedFolderID, in: library)
+            return await storeNewNote(
+                title: finalTitle, folderID: resolvedFolderID, paper: appearance.paperDefaults.paper(style: template),
+                in: library
+            )
         }
 
         let now = Self.nowUnixMs()
@@ -1383,7 +1364,7 @@ public final class WorkspaceViewModel {
         let newKey = WorkspaceLexoRank.between(lastKey, nil)
         var initialTags: [String] = []
         if let template {
-            initialTags.append(template.rawValue.lowercased())
+            initialTags.append(template.name.lowercased())
         }
 
         let note = WorkspaceNote(
@@ -1409,6 +1390,7 @@ public final class WorkspaceViewModel {
     private func storeNewNote(
         title: String,
         folderID: String?,
+        paper: PaperTemplate,
         in library: any NoteLibrary
     ) async -> WorkspaceNote? {
         guard !isCreatingNote else { return nil }
@@ -1419,7 +1401,14 @@ public final class WorkspaceViewModel {
             enqueue {
                 var created: WorkspaceNote?
                 do {
-                    let note = try await library.createNote(title: title, folderID: folderID)
+                    let note: WorkspaceNote
+                    if let creator = library as? any TemplatedNoteCreating {
+                        note = try await creator.createNote(
+                            title: title, folderID: folderID, template: paper, inVault: false
+                        )
+                    } else {
+                        note = try await library.createNote(title: title, folderID: folderID)
+                    }
                     self.stored.notes.insert(note, at: 0)
                     self.showStored()
                     if isFavorite {

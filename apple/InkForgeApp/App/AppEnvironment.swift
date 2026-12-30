@@ -163,10 +163,12 @@ final class AppEnvironment {
         // Read before the first screen appears, so that it never flashes in the wrong colors or tools.
         let config = await appearanceStorage.load()
         let loadedTools = await EditorTools.load(from: appearanceStorage)
+        let presets = (try? await RustPaperTemplateSource().presets()) ?? []
+        let paperDefaults = await PaperDefaultsSettings(workspaceID: folder.lastPathComponent, presets: presets)
         return AppServices(
             resources: resources,
             library: library,
-            appearance: await AppearanceSettings(config: config, storage: appearanceStorage),
+            appearance: await AppearanceSettings(config: config, storage: appearanceStorage, paperDefaults: paperDefaults),
             tools: await EditorTools(loaded: loadedTools, storage: appearanceStorage),
             contactFilter: contactFilter,
             telemetry: telemetry,

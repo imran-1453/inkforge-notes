@@ -137,6 +137,29 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertGreaterThan(lines, 2_000, "The lines of the paper were not drawn")
     }
 
+    func testNewNoteStartsWithThePaperChosenInSettings() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let paper = app.staticTexts["Paper & Defaults"].firstMatch
+        XCTAssertTrue(paper.waitForExistence(timeout: 10))
+        paper.tap()
+        choose("A5", for: "Default Paper Size", in: app)
+        choose("Grid", for: "Default Paper Template", in: app)
+        app.buttons["Done"].firstMatch.tap()
+
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        let template = app.buttons["Template"].firstMatch
+        let pageSize = app.buttons["Page size"].firstMatch
+        XCTAssertTrue(template.waitForExistence(timeout: 10))
+        XCTAssertEqual(template.value as? String, "Grid")
+        XCTAssertEqual(pageSize.value as? String, "A5")
+    }
+
     func testAppIconPickerShowsCuratedIcons() {
         let app = launchApp()
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
