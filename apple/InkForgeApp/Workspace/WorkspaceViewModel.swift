@@ -887,9 +887,6 @@ public final class WorkspaceViewModel {
         get { appearance.config }
         set { appearance.config = newValue }
     }
-    public var eraserPrefs: EraserPreferencesPayload
-    public var toolbarLayout: ToolbarLayoutPayload
-    public var penCase: CustomPenCasePayload
 
     // MARK: - Workspace Local Settings (Paper, Cloud & Privacy)
 
@@ -909,14 +906,13 @@ public final class WorkspaceViewModel {
     var newNotePaper: PaperTemplate { appearance.paperDefaults.paper() }
     public var iCloudSyncEnabled: Bool = true
     public var cellularSyncEnabled: Bool = false
-    public var biometricVaultEnabled: Bool = true
-    public var excludeLockedFromSearch: Bool = true
     public var localWiFiTransferEnabled: Bool = false
     public var offlineOnlyModeEnabled: Bool = false
 
     // MARK: - Dependencies
 
     private let appearance: AppearanceSettings
+    let tools: EditorTools
     private let preferencesClient: (any WorkspacePreferencesClient)?
     private let iconApplicator: any AlternateIconApplying
     @ObservationIgnored var isNoteOpen: @MainActor (String) -> Bool = { _ in false }
@@ -947,13 +943,27 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private var isReloadQueued = false
 
     /// With a `library` the workspace shows what is stored there and `folders` and `notes` are
-    /// ignored. Without one it keeps them in memory only (previews and tests). `appearance` is
-    /// shared by all windows and stores itself.
-    public init(
+    /// ignored. Without one it keeps them in memory only (previews and tests).
+    public convenience init(
         preferencesClient: (any WorkspacePreferencesClient)? = nil,
         iconApplicator: (any AlternateIconApplying)? = nil,
         library: (any NoteLibrary)? = nil,
         appearance: AppearanceSettings? = nil,
+        folders: [WorkspaceFolder] = WorkspaceViewModel.defaultFolders(),
+        notes: [WorkspaceNote] = WorkspaceViewModel.defaultNotes()
+    ) {
+        self.init(
+            preferencesClient: preferencesClient, iconApplicator: iconApplicator,
+            library: library, appearance: appearance, tools: EditorTools(), folders: folders, notes: notes
+        )
+    }
+
+    init(
+        preferencesClient: (any WorkspacePreferencesClient)? = nil,
+        iconApplicator: (any AlternateIconApplying)? = nil,
+        library: (any NoteLibrary)? = nil,
+        appearance: AppearanceSettings? = nil,
+        tools: EditorTools,
         folders: [WorkspaceFolder] = WorkspaceViewModel.defaultFolders(),
         notes: [WorkspaceNote] = WorkspaceViewModel.defaultNotes()
     ) {
@@ -963,9 +973,7 @@ public final class WorkspaceViewModel {
         self.folders = library == nil ? folders : []
         self.notes = library == nil ? notes : []
         self.appearance = appearance ?? AppearanceSettings()
-        self.eraserPrefs = EraserPreferencesPayload()
-        self.toolbarLayout = ToolbarLayoutPayload()
-        self.penCase = CustomPenCasePayload()
+        self.tools = tools
         self.loadState = library == nil ? .loaded : .loading
 
         loadPreferencesFromStore()
@@ -978,12 +986,8 @@ public final class WorkspaceViewModel {
     /// Voice notes arrive with T-037.
     public var canRecordVoice: Bool { library == nil }
     public var canUseVault: Bool { library == nil || vault != nil }
-    /// The switches in the settings are not connected to the vault.
-    public var canAdjustVaultPreferences: Bool { library == nil }
     public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
     public var canChooseNoteDefaults: Bool { canChooseTemplate }
-    /// The editor has one pen until the pen case and the eraser settings arrive with T-020.
-    public var canCustomizeTools: Bool { library == nil }
     /// Paper tones and Smart Dark Paper arrive with T-016.
     public var canAdjustPaperTone: Bool { library == nil }
     public var canChangeAppIcon: Bool { iconApplicator.supportsAlternateIcons }
@@ -1004,9 +1008,8 @@ public final class WorkspaceViewModel {
     public var availableSettingsCategories: [WorkspaceSettingsCategory] {
         WorkspaceSettingsCategory.allCases.filter { category in
             switch category {
-            case .penCaseAndPencil: canCustomizeTools
             case .paperAndDefaults: canChooseNoteDefaults
-            case .appearanceAndIcons, .cloudAndSync, .privacyAndVault: true
+            case .appearanceAndIcons, .penCaseAndPencil, .cloudAndSync, .privacyAndVault: true
             }
         }
     }
@@ -1183,7 +1186,7 @@ public final class WorkspaceViewModel {
     public var allTags: [String] {
         var tagSet = Set<String>()
         for note in notes where note.trashedAtMs == nil {
-            if excludeLockedFromSearch && note.isLocked { continue }
+            if note.isLocked { continue }
             for tag in note.tags {
                 tagSet.insert(tag)
             }
@@ -1210,11 +1213,11 @@ public final class WorkspaceViewModel {
                 if inTrash || note.folderID != folderID { return false }
             case .tag(let tag):
                 if inTrash || !note.tags.contains(tag) { return false }
-                if excludeLockedFromSearch && note.isLocked { return false }
+                if note.isLocked { return false }
             }
 
             if !trimmedQuery.isEmpty {
-                if excludeLockedFromSearch && note.isLocked && selectedSection != .vault {
+                if note.isLocked && selectedSection != .vault {
                     return false
                 }
                 let titleMatches = note.title.localizedStandardContains(trimmedQuery)
@@ -1243,27 +1246,6 @@ public final class WorkspaceViewModel {
         {
             appearanceConfig = decoded
         }
-
-        if let raw = try? client.getUiPreferenceJson(key: InkPreferenceKey.eraserPrefs),
-           let data = raw.data(using: .utf8),
-           let decoded = try? decoder.decode(EraserPreferencesPayload.self, from: data)
-        {
-            eraserPrefs = decoded
-        }
-
-        if let raw = try? client.getUiPreferenceJson(key: InkPreferenceKey.toolbarLayout),
-           let data = raw.data(using: .utf8),
-           let decoded = try? decoder.decode(ToolbarLayoutPayload.self, from: data)
-        {
-            toolbarLayout = decoded
-        }
-
-        if let raw = try? client.getUiPreferenceJson(key: InkPreferenceKey.penCase),
-           let data = raw.data(using: .utf8),
-           let decoded = try? decoder.decode(CustomPenCasePayload.self, from: data)
-        {
-            penCase = decoded
-        }
     }
 
     public func persistAppearanceConfig() {
@@ -1275,36 +1257,6 @@ public final class WorkspaceViewModel {
             appearanceConfig,
             key: InkPreferenceKey.appearanceEyeCare,
             schemaVersion: appearanceConfig.schema_version
-        )
-    }
-
-    public func persistEraserPrefs() {
-        eraserPrefs.radius_pt = min(max(eraserPrefs.radius_pt, 4.0), 120.0)
-        eraserPrefs.hold_to_erase_sensitivity = min(eraserPrefs.hold_to_erase_sensitivity, 100)
-        persistCodable(
-            eraserPrefs,
-            key: InkPreferenceKey.eraserPrefs,
-            schemaVersion: eraserPrefs.schema_version
-        )
-    }
-
-    public func persistToolbarLayout() {
-        toolbarLayout.sidebar_width_pt = min(max(toolbarLayout.sidebar_width_pt, 240.0), 440.0)
-        persistCodable(
-            toolbarLayout,
-            key: InkPreferenceKey.toolbarLayout,
-            schemaVersion: toolbarLayout.schema_version
-        )
-    }
-
-    public func persistPenCase() throws {
-        guard let client = preferencesClient else { return }
-        let data = try encoder.encode(penCase)
-        guard let json = String(data: data, encoding: .utf8) else { return }
-        try client.setUiPreferenceJson(
-            key: InkPreferenceKey.penCase,
-            schemaVersion: penCase.schema_version,
-            payloadJson: json
         )
     }
 

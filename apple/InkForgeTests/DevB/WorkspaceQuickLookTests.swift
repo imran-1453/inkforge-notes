@@ -1,3 +1,4 @@
+import Foundation
 import InkColdBridge
 import XCTest
 @testable import InkForgeApp
@@ -293,13 +294,16 @@ final class WorkspaceQuickLookTests: XCTestCase {
         XCTAssertTrue(reloaded.appearanceConfig.export_with_original_light_paper)
 
         // 3. Minimum-1-writing-pen guard rejects saving a pen case with zero writing pens
-        reloaded.penCase.slots = [
-            PenSlotPayload(slot_id: "only-eraser", tool_kind: "eraser", display_name: "Eraser")
-        ]
-        reloaded.penCase.active_slot_id = "only-eraser"
-        reloaded.penCase.previous_writing_slot_id = nil
-
-        XCTAssertThrowsError(try reloaded.persistPenCase()) { error in
+        let invalidPenCase = CustomPenCasePayload(
+            active_slot_id: "only-eraser",
+            slots: [PenSlotPayload(slot_id: "only-eraser", tool_kind: "eraser", display_name: "Eraser")]
+        )
+        let invalidJSON = String(decoding: try JSONEncoder().encode(invalidPenCase), as: UTF8.self)
+        XCTAssertThrowsError(try client.setUiPreferenceJson(
+            key: InkPreferenceKey.penCase,
+            schemaVersion: invalidPenCase.schema_version,
+            payloadJson: invalidJSON
+        )) { error in
             guard case ColdCoreError.InvalidArgument = error else {
                 XCTFail("Expected ColdCoreError.InvalidArgument when saving 0 writing pens, got \(error)")
                 return

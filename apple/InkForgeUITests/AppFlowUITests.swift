@@ -165,6 +165,38 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertEqual(pageSize.value as? String, "A5")
     }
 
+    func testPenSettingsReachTheNoteToolbar() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+
+        let penSettings = app.staticTexts["Pen Case & Apple Pencil Pro"].firstMatch
+        XCTAssertTrue(penSettings.waitForExistence(timeout: 10))
+        penSettings.tap()
+        choose("Top Sticky", for: "Toolbar Style", in: app)
+        let mode = app.buttons["Default Eraser Mode"].firstMatch
+        if !mode.isHittable { app.swipeUp() }
+        choose("Lasso", for: "Default Eraser Mode", in: app)
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "26-pen-case-and-pencil-settings")
+        app.buttons["Done"].firstMatch.tap()
+
+        if !newNote.isHittable { closeSidebar(in: app) }
+        _ = createNote(in: app)
+        let stickyToolbar = app.descendants(matching: .any)["toolbar.sticky.container"]
+        XCTAssertTrue(stickyToolbar.waitForExistence(timeout: 10))
+
+        let eraser = app.buttons["penCase.slot.slot-eraser"]
+        XCTAssertTrue(eraser.waitForExistence(timeout: 5))
+        eraser.tap()
+        let lasso = app.buttons["quickStrip.eraserMode.lasso"]
+        XCTAssertTrue(lasso.waitForExistence(timeout: 5))
+        XCTAssertTrue(lasso.isSelected)
+    }
+
     func testAppIconPickerShowsCuratedIcons() {
         let app = launchApp()
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))

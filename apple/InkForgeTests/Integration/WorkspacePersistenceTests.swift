@@ -377,7 +377,8 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertFalse(viewModel.canUseVault)
         XCTAssertFalse(viewModel.canAdjustPaperTone)
         XCTAssertEqual(
-            viewModel.availableSettingsCategories, [.appearanceAndIcons, .cloudAndSync, .privacyAndVault]
+            viewModel.availableSettingsCategories,
+            [.appearanceAndIcons, .penCaseAndPencil, .cloudAndSync, .privacyAndVault]
         )
 
         viewModel.selectedSection = .trash
