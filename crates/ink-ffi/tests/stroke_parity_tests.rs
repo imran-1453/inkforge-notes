@@ -622,6 +622,11 @@ fn stored_strokes_match_the_finished_geometry_and_patch() {
             ));
         }
         for (stroke, samples) in strokes {
+            let samples = if stroke == "shape" {
+                held(samples)
+            } else {
+                samples
+            };
             let case = format!("{name} / {stroke}");
             let done = Engine::drawing(&cfg, &samples).end();
             if stroke == "shape" {
@@ -1016,6 +1021,147 @@ fn stamp_brushes_never_produce_a_solid_ribbon() {
     }
 }
 
+fn held(mut samples: Vec<RawTouchSample>) -> Vec<RawTouchSample> {
+    let mut lift = *samples.last().unwrap();
+    lift.timestamp_sec += 0.5;
+    lift.phase = TouchPhase::Ended as u8;
+    samples.push(lift);
+    samples
+}
+
+#[test]
+fn handwriting_needs_a_real_hold_at_lift() {
+    let cfg = brush(BrushKind::Ballpoint, 1.0, 1.0);
+    let arc = |span: f32| {
+        (0..=48u16)
+            .map(|i| {
+                let angle = 0.6 + span * f32::from(i) / 48.;
+                sample(
+                    30. + 9. * angle.cos(),
+                    30. + 9. * angle.sin(),
+                    0.5,
+                    f64::from(i) / 240.,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for (name, mut path, recognizable) in [
+        ("o", arc(core::f32::consts::TAU), true),
+        ("l", along(&[(20., 12.), (21., 37.)], 15), true),
+        ("dash", along(&[(20., 20.), (36., 20.)], 16), true),
+        ("c", arc(4.8), true),
+        ("v", along(&[(10., 10.), (20., 30.), (30., 10.)], 12), false),
+        (
+            "square",
+            along(
+                &[(10., 10.), (26., 10.), (26., 26.), (10., 26.), (10., 10.)],
+                12,
+            ),
+            true,
+        ),
+    ] {
+        let interrupted = Engine::drawing(&cfg, &path).end();
+        assert_eq!(interrupted.gesture, 0, "{name} without a lift");
+        let held_path = held(path.clone());
+        path.last_mut().unwrap().phase = TouchPhase::Ended as u8;
+        let written = Engine::drawing(&cfg, &path).end();
+        assert_eq!(written.gesture, 0, "{name} lifted immediately");
+        assert_eq!(written.points, interrupted.points, "{name}");
+        assert_eq!(written.vertices, interrupted.vertices, "{name}");
+        // An open V is not one of the recognizer's primitives.
+        assert_eq!(
+            Engine::drawing(&cfg, &held_path).end().gesture,
+            u8::from(recognizable),
+            "{name} held"
+        );
+    }
+}
+
+#[test]
+fn hold_uses_screen_distance_raw_time_and_only_the_last_real_samples() {
+    let cfg = brush(BrushKind::Fountain, 2., 1.);
+    let gesture = |samples: &[RawTouchSample]| Engine::drawing(&cfg, samples).end().gesture;
+    let mut line = along(&[(10., 20.), (16., 20.)], 12);
+    for s in &mut line {
+        s.zoom_scale = 3.;
+    }
+    let mut path = held(line.clone());
+    assert_eq!(gesture(&path), 1, "six page points at 3x");
+    let tip = *line.last().unwrap();
+    path.insert(
+        line.len(),
+        RawTouchSample {
+            x: tip.x + 1.3,
+            timestamp_sec: tip.timestamp_sec + 0.3,
+            ..tip
+        },
+    );
+    assert_eq!(gesture(&path), 1, "3.9 screen points of drift");
+    path[line.len()].x = tip.x + 1.4;
+    assert_eq!(gesture(&path), 0, "4.2 screen points of drift");
+    path[line.len()].phase = TouchPhase::Predicted as u8;
+    assert_eq!(gesture(&path), 1, "predicted drift is transient");
+    let mut short = held(line);
+    for s in &mut short {
+        s.zoom_scale = 2.;
+    }
+    assert_eq!(gesture(&short), 0, "only twelve screen points");
+
+    let mut long = held(along(&[(10., 20.), (50., 20.)], 6));
+    let lift = long.pop().unwrap();
+    let tip = *long.last().unwrap();
+    let engine = Engine::drawing(&cfg, &long);
+    engine.predict(&[RawTouchSample {
+        phase: TouchPhase::Predicted as u8,
+        ..lift
+    }]);
+    assert_eq!(engine.end().gesture, 0);
+    for (gap, expected) in [(0.449, 0), (0.450, 1), (0.500, 1)] {
+        long.push(RawTouchSample {
+            timestamp_sec: tip.timestamp_sec + gap,
+            ..lift
+        });
+        assert_eq!(gesture(&long), expected, "silent gap {gap}");
+        long.pop();
+    }
+    long.push(RawTouchSample {
+        phase: TouchPhase::Moved as u8,
+        ..lift
+    });
+    assert_eq!(gesture(&long), 0, "interruption after holding");
+    long.push(RawTouchSample {
+        x: 65.,
+        timestamp_sec: lift.timestamp_sec + 0.01,
+        ..lift
+    });
+    assert_eq!(gesture(&long), 0, "pause in the middle");
+}
+
+#[test]
+fn held_freehand_does_not_save_the_stationary_tail() {
+    let cfg = brush(BrushKind::Fountain, 2., 1.);
+    let mut drawing = curve();
+    let original = Engine::drawing(&cfg, &drawing).end();
+    let tip = *drawing.last().unwrap();
+    for i in 1..=120 {
+        drawing.push(RawTouchSample {
+            y: tip.y + if i % 2 == 0 { 2.8 } else { -2.8 },
+            force: 1.,
+            timestamp_sec: tip.timestamp_sec + f64::from(i) / 240.,
+            ..tip
+        });
+    }
+    drawing.push(RawTouchSample {
+        timestamp_sec: tip.timestamp_sec + 0.51,
+        phase: TouchPhase::Ended as u8,
+        ..tip
+    });
+    let done = Engine::drawing(&cfg, &drawing).end();
+    assert_eq!(done.gesture, 0);
+    assert_eq!(done.points.len(), original.points.len());
+    assert_eq!(done.points, original.points);
+}
+
 #[test]
 fn snapped_shape_uses_the_width_of_the_ink_it_replaces() {
     let circle: Vec<RawTouchSample> = (0..=72_u16)
@@ -1034,7 +1180,7 @@ fn snapped_shape_uses_the_width_of_the_ink_it_replaces() {
         ("ballpoint", brush(BrushKind::Ballpoint, 3.0, 1.0)),
         ("highlighter", brush(BrushKind::Highlighter, 12.0, 0.35)),
     ] {
-        let engine = Engine::drawing(&cfg, &circle);
+        let engine = Engine::drawing(&cfg, &held(circle.clone()));
         let live = engine.ribbon().0;
         let done = engine.end();
         assert_eq!(done.gesture, 1, "{name}: circle must snap");
@@ -1545,7 +1691,7 @@ fn snapped_shapes_keep_straight_edges_after_saving() {
             brush(BrushKind::Highlighter, 8.0, 0.35),
         ] {
             let name = format!("{name}, brush {}", cfg.brush_kind);
-            let done = Engine::drawing(&cfg, &along(&corners, 20)).end();
+            let done = Engine::drawing(&cfg, &held(along(&corners, 20))).end();
             assert_eq!(done.gesture, 1, "{name}: must snap");
             let shown = reopened(&cfg, &done.points);
             assert_same_geometry(&name, &shown, &done.vertices);

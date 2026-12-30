@@ -28,7 +28,8 @@ use ink_brushes::ribbon_brushes::{
 };
 use ink_brushes::{
     recognize_shape, BrushDescriptor, BrushEngine, BrushKind, BrushRenderError, BrushRenderOutput,
-    InkHitQuery, PredictedStrokeContinuation, ScribbleDetector, ShapeRecognizerOptions,
+    HoldDetectorConfig, InkHitQuery, PredictedStrokeContinuation, ScribbleDetector,
+    ShapeRecognizerOptions,
 };
 use ink_contracts::{
     BrushConfigC, EraserSplitDescriptorC, InkFfiStatus, InkRibbonVertex, InkVertex, RawTouchSample,
@@ -193,6 +194,43 @@ impl InkHitQuery for EngineInkHitQuery<'_> {
     fn stroke_bounding_box(&self, stroke_id: u64) -> Option<([f32; 2], [f32; 2])> {
         self.spatial_index.stroke_aabb(stroke_id)
     }
+}
+
+fn transient(sample: &RawTouchSample) -> bool {
+    sample.phase == TouchPhase::Predicted as u8 || sample.flags & touch_flags::HOVER != 0
+}
+
+/// Return the drawing prefix, excluding the stationary samples and the lift itself.
+fn held_prefix(samples: &[RawTouchSample]) -> Option<(usize, f32)> {
+    let (lift, movement) = samples.split_last()?;
+    if lift.phase != TouchPhase::Ended as u8 {
+        return None;
+    }
+    let cfg = HoldDetectorConfig::default();
+    let zoom = f64::from(lift.zoom_scale);
+    let mut nearest = f64::INFINITY;
+    let mut end = None;
+    for (i, sample) in movement.iter().enumerate().rev() {
+        let drift = f64::from(sample.x - lift.x).hypot(f64::from(sample.y - lift.y)) * zoom;
+        if drift > cfg.max_drift_screen_pt {
+            break;
+        }
+        // A stationary Pencil may send nothing between the last move and the lift.
+        if sample.timestamp_sec + cfg.hold_duration_s <= lift.timestamp_sec && drift <= nearest {
+            nearest = drift;
+            end = Some(i + 1);
+        }
+    }
+    let count = end?;
+    let mut length = 0.0;
+    for pair in movement.get(..count)?.windows(2) {
+        let [a, b] = pair else { continue };
+        length += f64::from(a.x - b.x).hypot(f64::from(a.y - b.y)) * zoom;
+        if length >= cfg.min_stroke_length_pt {
+            return Some((count, lift.zoom_scale));
+        }
+    }
+    None
 }
 
 /// Opaque engine handle owned by the native host shell (`Swift` / `Kotlin`).
@@ -1135,6 +1173,32 @@ impl InkEngine {
         Ok(baked)
     }
 
+    /// The hold has already affected smoothing and pressure. Replay only if recognition failed.
+    fn finish_without_hold(
+        &mut self,
+        active: &StrokeRenderState,
+        count: usize,
+    ) -> Result<(), InkFfiStatus> {
+        self.pipeline
+            .begin_stroke(active.id_lo, active.id_hi, active.brush)
+            .map_err(|_| InkFfiStatus::InvalidArgument)?;
+        self.committed_rdp_points.clear();
+        self.live_raw_points.truncate(count);
+        for i in 0..count {
+            let sample = self.pending.get(i).ok_or(InkFfiStatus::InvalidArgument)?;
+            self.pipeline
+                .push_sample(*sample)
+                .map_err(|_| InkFfiStatus::InvalidArgument)?;
+            self.drain_rdp_window();
+        }
+        self.collect_live_points();
+        self.pipeline
+            .end_stroke()
+            .map_err(|_| InkFfiStatus::InvalidArgument)?;
+        self.drain_rdp_window();
+        Ok(())
+    }
+
     fn prepare_stroke_end(&mut self, active: &StrokeRenderState) -> Result<(), InkFfiStatus> {
         if self.pending_end.is_some() {
             return Ok(());
@@ -1168,20 +1232,43 @@ impl InkEngine {
                     scribble.target_stroke_ids,
                 )
             } else {
-                // 2. 0-ms pure geometric DrawnShape check on dense pre-RDP stroke geometry.
-                let recognized =
-                    if active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape {
-                        // The shape takes the median width of its input, so hand it the pen's widths.
-                        let mut outline = self.live_raw_points.clone();
-                        let mut baked = Vec::with_capacity(outline.len());
-                        bake_points(&self.brush_engine, &active.desc, &outline, &mut baked)?;
-                        for (pt, pen) in outline.iter_mut().zip(&baked) {
-                            pt.width = pen.width;
+                let hold = held_prefix(&self.pending).filter(|_| {
+                    active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape
+                });
+                let recognized = if let Some((count, zoom)) = hold {
+                    let outline = self
+                        .live_raw_points
+                        .get(..count)
+                        .ok_or(InkFfiStatus::InvalidArgument)?;
+                    bake_points(
+                        &self.brush_engine,
+                        &active.desc,
+                        outline,
+                        &mut self.baked_live_points,
+                    )?;
+                    // Recognition thresholds are screen distances. Keep pen widths in page points.
+                    for (point, raw) in self.baked_live_points.iter_mut().zip(outline) {
+                        point.x = raw.x * zoom;
+                        point.y = raw.y * zoom;
+                    }
+                    let mut options = ShapeRecognizerOptions::default();
+                    if self
+                        .pending
+                        .last()
+                        .is_some_and(|s| s.flags & touch_flags::RULER_GUIDED != 0)
+                    {
+                        options.snap_angles_deg = 0.0;
+                    }
+                    recognize_shape(&self.baked_live_points, options).map(|mut shape| {
+                        for pt in &mut shape.snapped_points {
+                            pt.x /= zoom;
+                            pt.y /= zoom;
                         }
-                        recognize_shape(&outline, ShapeRecognizerOptions::default())
-                    } else {
-                        None
-                    };
+                        shape
+                    })
+                } else {
+                    None
+                };
 
                 if let Some(shape) = recognized {
                     // Bare corners would make the brush's curve bulge between them, here and in
@@ -1190,6 +1277,9 @@ impl InkEngine {
                     distribute_duration_across_snapped(&mut points, total_dt_us);
                     (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
                 } else {
+                    if let Some((count, _)) = hold {
+                        self.finish_without_hold(active, count)?;
+                    }
                     let points = self.finished_points(active)?;
                     (GESTURE_NORMAL_STROKE, points, Vec::new())
                 }
@@ -1620,6 +1710,9 @@ pub unsafe extern "C" fn ink_push_samples(
                 if !is_valid_touch_sample(sample) {
                     return InkFfiStatus::InvalidArgument;
                 }
+                if transient(sample) {
+                    continue;
+                }
                 let timestamp = sample.timestamp_sec;
                 let invalid_delta = prev.is_some_and(|last| {
                     let dt_us = (timestamp - last) * 1_000_000.0;
@@ -1633,6 +1726,9 @@ pub unsafe extern "C" fn ink_push_samples(
 
             let fallback_w = effective_stroke_width(&active_brush);
             for sample in batch {
+                if transient(sample) {
+                    continue;
+                }
                 let dt_us = engine.last_sample_timestamp.map_or(0.0, |last| {
                     ((sample.timestamp_sec - last) * 1_000_000.0).max(0.0)
                 });
@@ -1643,10 +1739,7 @@ pub unsafe extern "C" fn ink_push_samples(
                 let _ = engine.pipeline.push_sample(*sample);
                 engine.drain_rdp_window();
 
-                let is_transient = sample.phase == TouchPhase::Predicted as u8
-                    || (sample.flags & touch_flags::HOVER) != 0;
-                if !is_transient && engine.live_raw_points.len() < engine.live_raw_points.capacity()
-                {
+                if engine.live_raw_points.len() < engine.live_raw_points.capacity() {
                     let width = engine.pipeline.width_stage().stroke_points().last().map_or(
                         fallback_w,
                         |pt| {
@@ -1703,7 +1796,22 @@ pub unsafe extern "C" fn ink_update_force(
                 | force_update_flags::AZIMUTH_FINAL,
         };
         match engine.pipeline.apply_force_update(update) {
-            Ok(_) => {
+            Ok(updated) => {
+                if updated {
+                    // Keep a held freehand stroke's replay in sync with late Pencil estimates.
+                    if let Some(raw) = engine
+                        .pending
+                        .iter_mut()
+                        .rev()
+                        .find(|raw| raw.estimation_update_index == estimation_update_index)
+                    {
+                        raw.force = real_force;
+                        raw.altitude = real_altitude;
+                        raw.azimuth = real_azimuth;
+                        raw.flags &=
+                            !(touch_flags::ESTIMATED_FORCE | touch_flags::ESTIMATED_ALTITUDE);
+                    }
+                }
                 engine.drain_rdp_window();
                 InkFfiStatus::Ok
             }
@@ -3306,6 +3414,11 @@ mod tests {
             let y = 100.0 + 40.0 * theta.sin();
             circle.push(sample(x as f32, y as f32, f64::from(i) * 0.004));
         }
+
+        let mut lift = *circle.last().unwrap();
+        lift.phase = TouchPhase::Ended as u8;
+        lift.timestamp_sec += 0.5;
+        circle.push(lift);
 
         // SAFETY: Valid engine and buffers.
         unsafe {

@@ -376,6 +376,14 @@ final class EditorSessionTests: XCTestCase {
             )
         }
         XCTAssertTrue(session.draw(circle))
+        XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [0], "handwriting must stay as it is")
+        session.undo()
+
+        // The pen rests for half a second before it lifts.
+        var lift = circle[40]
+        lift.timestamp_sec += 0.5
+        lift.phase = SamplePhase.ended.rawValue
+        XCTAssertTrue(session.draw(circle + [lift]))
         XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [1])
 
         var scribble: [RawTouchSample] = []

@@ -615,6 +615,11 @@ fn gesture_detection_normal_stroke_and_autoshape_snapped() {
         circle.push(s);
     }
 
+    let mut lift = *circle.last().unwrap();
+    lift.phase = TouchPhase::Ended as u8;
+    lift.timestamp_sec += 0.5;
+    circle.push(lift);
+
     let wave_pts = [
         (10.0_f32, 10.0_f32),
         (25.0, 42.0),
