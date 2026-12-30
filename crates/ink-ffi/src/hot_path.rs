@@ -263,6 +263,7 @@ pub struct InkEngine {
     next_internal_id: u64,
     next_replacement_lo: u64,
     max_pending_capacity: usize,
+    scribble_to_erase: bool,
     last_error: Cell<InkFfiStatus>,
 }
 
@@ -815,6 +816,7 @@ impl InkEngine {
             next_internal_id: 1,
             next_replacement_lo: 1,
             max_pending_capacity,
+            scribble_to_erase: true,
             last_error: Cell::new(InkFfiStatus::Ok),
         })
     }
@@ -1224,66 +1226,68 @@ impl InkEngine {
             &hit_query,
         );
 
-        let (gesture_kind, final_points, scribble_targets) =
-            if scribble.is_scribble && !scribble.target_stroke_ids.is_empty() {
-                (
-                    GESTURE_SCRIBBLE_ERASED,
-                    Vec::new(),
-                    scribble.target_stroke_ids,
-                )
-            } else {
-                let hold = held_prefix(&self.pending).filter(|_| {
-                    active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape
-                });
-                let recognized = if let Some((count, zoom)) = hold {
-                    let outline = self
-                        .live_raw_points
-                        .get(..count)
-                        .ok_or(InkFfiStatus::InvalidArgument)?;
-                    bake_points(
-                        &self.brush_engine,
-                        &active.desc,
-                        outline,
-                        &mut self.baked_live_points,
-                    )?;
-                    // Recognition thresholds are screen distances. Keep pen widths in page points.
-                    for (point, raw) in self.baked_live_points.iter_mut().zip(outline) {
-                        point.x = raw.x * zoom;
-                        point.y = raw.y * zoom;
-                    }
-                    let mut options = ShapeRecognizerOptions::default();
-                    if self
-                        .pending
-                        .last()
-                        .is_some_and(|s| s.flags & touch_flags::RULER_GUIDED != 0)
-                    {
-                        options.snap_angles_deg = 0.0;
-                    }
-                    recognize_shape(&self.baked_live_points, options).map(|mut shape| {
-                        for pt in &mut shape.snapped_points {
-                            pt.x /= zoom;
-                            pt.y /= zoom;
-                        }
-                        shape
-                    })
-                } else {
-                    None
-                };
-
-                if let Some(shape) = recognized {
-                    // Bare corners would make the brush's curve bulge between them, here and in
-                    // every reopened document.
-                    let mut points = shape.render_points();
-                    distribute_duration_across_snapped(&mut points, total_dt_us);
-                    (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
-                } else {
-                    if let Some((count, _)) = hold {
-                        self.finish_without_hold(active, count)?;
-                    }
-                    let points = self.finished_points(active)?;
-                    (GESTURE_NORMAL_STROKE, points, Vec::new())
+        let (gesture_kind, final_points, scribble_targets) = if self.scribble_to_erase
+            && scribble.is_scribble
+            && !scribble.target_stroke_ids.is_empty()
+        {
+            (
+                GESTURE_SCRIBBLE_ERASED,
+                Vec::new(),
+                scribble.target_stroke_ids,
+            )
+        } else {
+            let hold = held_prefix(&self.pending).filter(|_| {
+                active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape
+            });
+            let recognized = if let Some((count, zoom)) = hold {
+                let outline = self
+                    .live_raw_points
+                    .get(..count)
+                    .ok_or(InkFfiStatus::InvalidArgument)?;
+                bake_points(
+                    &self.brush_engine,
+                    &active.desc,
+                    outline,
+                    &mut self.baked_live_points,
+                )?;
+                // Recognition thresholds are screen distances. Keep pen widths in page points.
+                for (point, raw) in self.baked_live_points.iter_mut().zip(outline) {
+                    point.x = raw.x * zoom;
+                    point.y = raw.y * zoom;
                 }
+                let mut options = ShapeRecognizerOptions::default();
+                if self
+                    .pending
+                    .last()
+                    .is_some_and(|s| s.flags & touch_flags::RULER_GUIDED != 0)
+                {
+                    options.snap_angles_deg = 0.0;
+                }
+                recognize_shape(&self.baked_live_points, options).map(|mut shape| {
+                    for pt in &mut shape.snapped_points {
+                        pt.x /= zoom;
+                        pt.y /= zoom;
+                    }
+                    shape
+                })
+            } else {
+                None
             };
+
+            if let Some(shape) = recognized {
+                // Bare corners would make the brush's curve bulge between them, here and in
+                // every reopened document.
+                let mut points = shape.render_points();
+                distribute_duration_across_snapped(&mut points, total_dt_us);
+                (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
+            } else {
+                if let Some((count, _)) = hold {
+                    self.finish_without_hold(active, count)?;
+                }
+                let points = self.finished_points(active)?;
+                (GESTURE_NORMAL_STROKE, points, Vec::new())
+            }
+        };
 
         self.pending_end = Some(PendingStrokeEnd {
             gesture_kind,
@@ -1908,6 +1912,27 @@ pub unsafe extern "C" fn ink_clear_predicted(eng: *mut InkEngine) -> InkFfiStatu
         with_engine_status(eng, |engine| {
             engine.predicted_samples.clear();
             engine.predicted_points.clear();
+            InkFfiStatus::Ok
+        })
+    }
+}
+
+/// Turns scribble-to-erase on (`1`, the default) or off (`0`) from the next stroke end on.
+///
+/// # Safety
+/// `eng` must be a valid non-null pointer from [`ink_engine_create`].
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_set_scribble_to_erase(
+    eng: *mut InkEngine,
+    enabled: u8,
+) -> InkFfiStatus {
+    // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
+    unsafe {
+        with_engine_status(eng, |engine| {
+            if enabled > 1 {
+                return InkFfiStatus::InvalidArgument;
+            }
+            engine.scribble_to_erase = enabled == 1;
             InkFfiStatus::Ok
         })
     }
@@ -3397,12 +3422,12 @@ mod tests {
 
     #[test]
     fn stroke_end_detects_auto_shape_and_scribble_to_erase() {
-        let engine = ink_engine_create(1024, 128);
+        let engine = ink_engine_create(16_384, 128);
         let brush = BrushConfigC {
             rgba_packed: pack_premul_rgba8(0, 0, 0, 255),
             ..fountain_brush()
         };
-        let mut verts = vec![InkVertex::default(); 4096];
+        let mut verts = vec![InkVertex::default(); 16_384];
         let mut patch = StrokePatchHeader::default();
         let mut gesture = 99u8;
 
@@ -3458,24 +3483,37 @@ mod tests {
             }
 
             assert_eq!(
-                ink_stroke_begin(engine, 2000, 2, 0, &raw const brush),
-                InkFfiStatus::Ok
+                ink_engine_set_scribble_to_erase(engine, 2),
+                InkFfiStatus::InvalidArgument
             );
-            assert_eq!(
-                ink_push_samples(engine, scribble.as_ptr(), scribble.len()),
-                InkFfiStatus::Ok
-            );
-            assert_eq!(
-                ink_stroke_end(
-                    engine,
-                    verts.as_mut_ptr(),
-                    verts.len(),
-                    &raw mut patch,
-                    &raw mut gesture
-                ),
-                InkFfiStatus::Ok
-            );
-            assert_eq!(gesture, GESTURE_SCRIBBLE_ERASED);
+            for (id, enabled, expected) in [
+                (1999, 0, GESTURE_NORMAL_STROKE),
+                (2000, 1, GESTURE_SCRIBBLE_ERASED),
+            ] {
+                assert_eq!(
+                    ink_engine_set_scribble_to_erase(engine, enabled),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_stroke_begin(engine, id, 2, 0, &raw const brush),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_push_samples(engine, scribble.as_ptr(), scribble.len()),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_stroke_end(
+                        engine,
+                        verts.as_mut_ptr(),
+                        verts.len(),
+                        &raw mut patch,
+                        &raw mut gesture
+                    ),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(gesture, expected);
+            }
 
             // Original circle stroke was erased from the spatial index.
             let mut lo = [0u64; 4];

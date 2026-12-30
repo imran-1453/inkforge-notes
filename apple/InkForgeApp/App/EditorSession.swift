@@ -77,6 +77,7 @@ public final class EditorSession: ObservableObject {
     /// Used from the next stroke on.
     public var brush = BrushConfigC.defaultPen
     var laserFadeDuration: CFTimeInterval = 1.5
+    var scribblesErase = true
     private let laser = LaserTrail()
     var hasLaser: Bool { laser.isVisible }
     /// Used the next time the eraser touches the page.
@@ -407,6 +408,7 @@ public final class EditorSession: ObservableObject {
         // pages have only layer 1.
         let layerID = store.strokes.last?.layerID ?? 1
         do {
+            try tools.engine.setScribbleToErase(scribblesErase)
             try tools.engine.beginStroke(
                 strokeIdLo: id.lo, strokeIdHi: id.hi, layerId: layerID, brush: brush
             )

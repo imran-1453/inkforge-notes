@@ -247,7 +247,10 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(page2.touchView.options.holdToEraseSensitivity, 75)
         XCTAssertNotNil(page2.touchView.onOneShotEraserUsed)
         XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(true))
+        XCTAssertTrue(page1.session.scribblesErase)
+        tools.penCase.setScribbleToEraseEnabled(false)
         for page in [page1, page2] {
+            XCTAssertFalse(page.session.scribblesErase)
             XCTAssertTrue(page.touchView.options.isHoldToEraseEnabled)
             XCTAssertFalse(page.touchView.options.allowsFingerHoldToErase)
         }

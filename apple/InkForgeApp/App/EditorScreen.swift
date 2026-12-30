@@ -925,6 +925,7 @@ final class EditorPages: ObservableObject {
     private func applyTool(_ state: ActiveToolState, to page: EditorPage) {
         page.session.brush = state.brush
         page.session.laserFadeDuration = state.laserFadeDuration
+        page.session.scribblesErase = state.scribblesErase
         page.session.eraser = state.eraser
         page.touchView.options = state.touchOptions
     }

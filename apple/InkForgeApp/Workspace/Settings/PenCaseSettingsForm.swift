@@ -71,6 +71,12 @@ struct PenCaseSettingsForm: View {
                 ))
                 .inkMinimumTapTarget(alignment: .leading)
 
+                Toggle("Scribble-to-Erase", isOn: Binding(
+                    get: { eraser.scribble_to_erase_enabled },
+                    set: { penCase.setScribbleToEraseEnabled($0) }
+                ))
+                .inkMinimumTapTarget(alignment: .leading)
+
                 Toggle("Hold-to-Erase", isOn: holdToErase)
                     .inkMinimumTapTarget(alignment: .leading)
 

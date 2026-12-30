@@ -397,6 +397,11 @@ final class EditorSessionTests: XCTestCase {
             }
         }
         let ids = session.ids
+        session.scribblesErase = false
+        XCTAssertTrue(session.draw(scribble))
+        XCTAssertEqual(session.ids.count, 2, "the user can turn scribble-to-erase off")
+        session.undo()
+        session.scribblesErase = true
         XCTAssertTrue(session.draw(scribble))
         XCTAssertEqual(session.ids, [], "the circle and the scribble must both be gone")
         session.undo()
