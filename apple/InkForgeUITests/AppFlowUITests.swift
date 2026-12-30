@@ -173,6 +173,33 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "14-vault-locked")
     }
 
+    func testLaserLeavesTheReopenedPageBlank() throws {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        settle()
+        app.buttons["penCase.add"].tap()
+        let laser = app.buttons["addToolSheet.item.laser"]
+        XCTAssertTrue(laser.waitForExistence(timeout: 10))
+        if !laser.isHittable { app.scrollViews.containing(.button, identifier: "addToolSheet.item.laser").firstMatch.swipeUp() }
+        laser.tap()
+        XCTAssertTrue(laser.waitForNonExistence(timeout: 5))
+        settle()
+        let blank = try pixels(of: page)
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.23), to: CGVector(dx: 0.78, dy: 0.4))
+        let live = try pixels(of: page)
+        XCTAssertGreaterThan(try XCTUnwrap(live.differingPixels(from: blank)), 100)
+        attach(XCUIScreen.main.screenshot(), named: "laser-trail")
+        XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+        try assertPage(page, looksLike: blank, within: 100, "Laser did not fade")
+        app.buttons["editor.back"].tap()
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20))
+        note.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        try assertPage(page, looksLike: blank, within: 100, "Laser persisted on the page")
+    }
+
     func testLassoErasesOnLiftAndUndoRestoresInk() throws {
         // XCUICoordinate sends straight drags. Supply the third corner of the triangle.
         let app = launchApp(with: ["-InkUITestLassoCorner"])
@@ -353,7 +380,7 @@ final class AppFlowUITests: XCTestCase {
         // Add-tool sheet hides unsupported tools.
         app.buttons["penCase.add"].tap()
         XCTAssertTrue(app.buttons["addToolSheet.item.pencil"].waitForExistence(timeout: 10))
-        for hidden in ["laser", "maskingTape", "lasso", "ruler"] {
+        for hidden in ["maskingTape", "lasso", "ruler"] {
             XCTAssertFalse(app.buttons["addToolSheet.item.\(hidden)"].exists, "\(hidden) must be hidden")
         }
         app.buttons["addToolSheet.close"].tap()

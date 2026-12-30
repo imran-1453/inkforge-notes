@@ -29,13 +29,13 @@ public struct ToolSettingsPopoverView: View {
     public var body: some View {
         let slot = slotID.flatMap { id in model.slots.first { $0.slot_id == id } } ?? model.activeSlot
         let kind = PenSlotKind(rawValue: slot.tool_kind) ?? .fountain
-        let hasSettings = kind.isWritingPen || kind == .eraser
+        let hasSettings = kind.isWritingPen || kind == .laser || kind == .eraser
 
         ToolPopoverShell(
             title: model.displayTitle(for: slot), showsAdvanced: kind.isWritingPen, page: $page,
             accentTheme: accentTheme, onReset: hasSettings ? { _ = model.resetSlot(id: slot.slot_id) } : nil
         ) {
-            if kind.isWritingPen {
+            if kind.isWritingPen || kind == .laser {
                 PenToolSettingsContent(
                     model: model, slot: slot, kind: kind, accentTheme: accentTheme,
                     previewEngine: previewEngine, onRequestColorPicker: onRequestColorPicker, onSlotRemoved: onSlotRemoved
@@ -152,7 +152,7 @@ struct EraserToolSettingsContent: View {
     }
 }
 
-/// Short placeholder shown for tools without a settings page yet (`laser`, `maskingTape`, `lasso`, `ruler`).
+/// Short placeholder shown for tools without a settings page yet (`maskingTape`, `lasso`, `ruler`).
 struct ToolNoSettingsContent: View {
     let model: PenCaseModel
     let slot: PenSlotPayload

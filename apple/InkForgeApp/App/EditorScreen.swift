@@ -606,7 +606,7 @@ private struct ThicknessPopoverView: View {
                     get: { Double(current) },
                     set: { _ = model.setThickness(Float($0), forSlot: slot.slot_id, presetIndex: presetIndex) }
                 ),
-                in: range, step: step, formattedValue: formatted,
+                in: kind == .laser ? 2...14 : range, step: step, formattedValue: formatted,
                 accessibilityIdentifierPrefix: "thicknessPopover.width", accentTheme: accentTheme
             )
         }
@@ -819,6 +819,7 @@ final class EditorPages: ObservableObject {
 
     private func applyTool(_ state: ActiveToolState, to page: EditorPage) {
         page.session.brush = state.brush
+        page.session.laserFadeDuration = state.laserFadeDuration
         page.session.eraser = state.eraser
         page.touchView.options = state.touchOptions
     }

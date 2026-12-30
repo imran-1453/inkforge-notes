@@ -325,6 +325,60 @@ final class EditorSessionTests: XCTestCase {
 
     // MARK: - 3. Eraser
 
+    func testLaserDotHasNoTailAndBothFadeInTheVertexBuffer() throws {
+        let ring = try TripleBufferRing<InkRibbonVertex>.makeLiveRibbonRing(device: metalDevice())
+        let laser = LaserTrail()
+        let samples = line(from: [10, 10], to: [180, 10])
+        var dotCount = 0
+        for tail in [false, true] {
+            var slot = PenSlotKind.laser.makeDefaultSlot(id: "laser")
+            slot.laser_tail_enabled = tail
+            let config = try XCTUnwrap(SlotBrush.brushConfig(for: slot))
+            laser.begin(brush: config, fade: 2)
+            samples.withUnsafeBufferPointer { laser.append($0) }
+            laser.lift()
+            let now = CACurrentMediaTime()
+            let frame = try XCTUnwrap(laser.draw(at: now, into: ring))
+            guard case .ribbon(let count) = frame.content else { return XCTFail("Missing ribbon") }
+            XCTAssertTrue(frame.isLaser)
+            if tail {
+                XCTAssertGreaterThan(count, dotCount)
+            } else {
+                dotCount = count
+                XCTAssertEqual(ring.activeRawPointer()[0].pos.0, 180, accuracy: 0.01)
+            }
+            let initial = ring.activeRawPointer()[0].rgba_packed >> 24
+            _ = laser.draw(at: now + 1, into: ring)
+            let faded = ring.activeRawPointer()[0].rgba_packed >> 24
+            XCTAssertGreaterThan(faded, 0)
+            XCTAssertLessThan(faded, initial)
+        }
+    }
+
+    func testLaserFadesWithoutChangingUndoOrSaving() async throws {
+        let bench = try await Bench()
+        let note = TestNote()
+        let session = await bench.open(note)
+        session.laserFadeDuration = 0.5
+        for tail in [false, true] {
+            var slot = PenSlotKind.laser.makeDefaultSlot(id: "laser")
+            slot.laser_tail_enabled = tail
+            session.brush = try XCTUnwrap(SlotBrush.brushConfig(for: slot))
+            XCTAssertTrue(session.draw(wave(y: 120)))
+            XCTAssertTrue(session.hasLaser)
+            XCTAssertFalse(session.canUndo)
+            XCTAssertFalse(session.canRedo)
+            XCTAssertTrue(session.ids.isEmpty)
+            guard case .saved = session.saveState else { return XCTFail("Laser dirtied the page") }
+            let later = CACurrentMediaTime() + 1
+            session.frameDriverDidTick(modelTime: later, targetPresentationTime: later, frameInterval: 1 / 120)
+            XCTAssertFalse(session.hasLaser)
+        }
+        await session.flush()
+        let saves = await note.saveAttempts
+        XCTAssertEqual(saves, 0)
+    }
+
     func testLassoCommitsOnLiftAndUndoesBothCutsTogether() async throws {
         let bench = try await Bench()
         let session = await bench.open(TestNote())

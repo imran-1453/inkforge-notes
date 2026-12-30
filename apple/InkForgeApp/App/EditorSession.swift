@@ -6,6 +6,7 @@ import Metal
 import os
 import QuartzCore
 import simd
+import SwiftUI
 import UIKit
 
 private let log = Logger(subsystem: "com.inkforge.notes", category: "EditorSession")
@@ -75,6 +76,9 @@ public final class EditorSession: ObservableObject {
 
     /// Used from the next stroke on.
     public var brush = BrushConfigC.defaultPen
+    var laserFadeDuration: CFTimeInterval = 1.5
+    private let laser = LaserTrail()
+    var hasLaser: Bool { laser.isVisible }
     /// Used the next time the eraser touches the page.
     public var eraser = InkEraser()
 
@@ -175,6 +179,7 @@ public final class EditorSession: ObservableObject {
     public func flush() async -> Bool {
         if lasso != nil { dropGesture() }
         finishGesture()
+        clearLaser()
         await cutting?.value
         return await save()
     }
@@ -182,6 +187,7 @@ public final class EditorSession: ObservableObject {
     /// Stops loading, drawing and trying to save. Call `flush()` first.
     public func close() {
         dropGesture()
+        clearLaser()
         cutting?.cancel()
         loading?.cancel()
         saveTimer?.cancel()
@@ -226,6 +232,7 @@ public final class EditorSession: ObservableObject {
     /// Does nothing while the pen is down.
     public func undo() {
         guard !isDrawing, let step = undoSteps.popLast() else { return }
+        clearLaser()
         redoSteps.append(apply(step))
         didStep()
     }
@@ -233,6 +240,7 @@ public final class EditorSession: ObservableObject {
     /// Does nothing while the pen is down.
     public func redo() {
         guard !isDrawing, let step = redoSteps.popLast() else { return }
+        clearLaser()
         undoSteps.append(apply(step))
         didStep()
     }
@@ -271,6 +279,11 @@ public final class EditorSession: ObservableObject {
     /// Ends the running stroke or eraser as if the pen had been lifted.
     private func finishGesture() {
         guard isDrawing, cutting == nil else { return }
+        if hasLaser {
+            laser.lift()
+            isDrawing = false
+            return
+        }
         if let lasso {
             self.lasso = nil
             lasso.layer.removeFromSuperlayer()
@@ -320,6 +333,11 @@ public final class EditorSession: ObservableObject {
     /// Ends the running stroke or eraser without a trace.
     private func dropGesture() {
         guard isDrawing, cutting == nil else { return }
+        if hasLaser {
+            clearLaser()
+            isDrawing = false
+            return
+        }
         if let lasso {
             lasso.layer.removeFromSuperlayer()
             self.lasso = nil
@@ -337,6 +355,15 @@ public final class EditorSession: ObservableObject {
         _ = apply(gestureChanges)
         updatePictureAfterEdit()
         didEndGesture()
+    }
+
+    private func clearLaser() {
+        guard hasLaser else { return }
+        laser.clear()
+        if canvasUse == .live { canvas?.cancelLiveDrawing() }
+        canvasUse = .none
+        needsFrame = false
+        driver?.setDrawingActive(false)
     }
 
     private func didEndGesture() {
@@ -562,7 +589,9 @@ public final class EditorSession: ObservableObject {
     private func prepareCanvas() {
         guard canvasUse == .waiting, pictureUpdatesInFlight == 0, let canvas else { return }
         let isLive: Bool
-        if let stroke {
+        if hasLaser {
+            isLive = canvas.beginStroke(role: .ink)
+        } else if let stroke {
             isLive = canvas.beginStroke(role: stroke.brush.inkRole)
         } else if let erasure, erasure.showsPreview {
             isLive = canvas.beginErasing()
@@ -572,7 +601,8 @@ public final class EditorSession: ObservableObject {
         canvasUse = isLive ? .live : .none
     }
 
-    private func liveInk() -> LiveInk? {
+    private func liveInk(at time: CFTimeInterval) -> LiveInk? {
+        if hasLaser, let tools { return laser.draw(at: time, into: tools.ribbons) }
         if let trail = erasure?.trail {
             return trail.ink
         }
@@ -709,6 +739,17 @@ extension EditorSession: InkInputHandler {
         guard cutting == nil else { return false }
         finishGesture()
         guard cutting == nil else { return false }
+        clearLaser()
+        if !erasing && brush.brush_kind == 8 {
+            laser.begin(brush: brush, fade: laserFadeDuration)
+            laser.append(samples)
+            isDrawing = true
+            canvasUse = .waiting
+            prepareCanvas()
+            needsFrame = true
+            driver?.setDrawingActive(true)
+            return true
+        }
         if erasing && eraser.mode == .lasso {
             let outline = LassoOutline(highlighterOnly: eraser.highlighterOnly)
             canvas?.layer.addSublayer(outline.layer)
@@ -723,8 +764,7 @@ extension EditorSession: InkInputHandler {
             prepareCanvas()
             erase(along: samples)
         } else {
-            // The engine never stores a laser stroke.
-            guard brush.brush_kind != 8, beginStroke(with: brush, at: first) else { return false }
+            guard beginStroke(with: brush, at: first) else { return false }
             push(samples)
         }
         isDrawing = true
@@ -741,7 +781,9 @@ extension EditorSession: InkInputHandler {
     ) {
         let start = CACurrentMediaTime()
         defer { touchWork += CACurrentMediaTime() - start }
-        if let lasso {
+        if hasLaser {
+            laser.append(samples)
+        } else if let lasso {
             lasso.append(samples)
             needsFrame = true
         } else if erasure != nil {
@@ -771,7 +813,9 @@ extension EditorSession: InkInputHandler {
     }
 
     public func inkEnded(_ samples: UnsafeBufferPointer<RawTouchSample>) {
-        if let lasso {
+        if hasLaser {
+            laser.append(samples)
+        } else if let lasso {
             lasso.append(samples)
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("-InkUITestLassoCorner") {
@@ -802,6 +846,10 @@ extension EditorSession: FrameDriverDelegate {
         targetPresentationTime: CFTimeInterval,
         frameInterval: CFTimeInterval
     ) {
+        if hasLaser, laser.expired(at: targetPresentationTime) {
+            clearLaser()
+            return
+        }
         if needsFrame, let lasso {
             lasso.display()
             needsFrame = false
@@ -813,14 +861,14 @@ extension EditorSession: FrameDriverDelegate {
             resources.frames.recordDroppedFrame()
             return
         }
-        guard let ink = liveInk() else {
+        guard let ink = liveInk(at: targetPresentationTime) else {
             resources.frames.abandonSlot()
             return
         }
         let slot = tools.slot(of: ink)
         // Refused while the canvas collects the finished ink. The next tick tries again.
         guard canvas.drawFrame(ink, slot: slot, onComplete: tools.onFrameDone) else { return }
-        needsFrame = false
+        needsFrame = hasLaser
         tools.advance(after: ink)
         if let stroke {
             telemetry.recordFrame(
