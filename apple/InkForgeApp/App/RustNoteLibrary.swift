@@ -180,7 +180,7 @@ actor RustNoteLibrary: NoteLibrary {
     }
 
     fileprivate func setPaper(
-        _ paper: PaperTemplate, scope: PaperTemplateScope, noteID: String, pageID: String
+        _ paper: PaperTemplate, scope: PaperTemplateScope, noteID: String, pageID: String, actorID: String
     ) throws -> [NotePage] {
         do {
             let json = try paper.json()
@@ -188,9 +188,26 @@ actor RustNoteLibrary: NoteLibrary {
                 _ = try documents.applyTemplate(
                     docId: noteID, pageId: pageID,
                     scope: scope == .allPages ? .allPages : .currentPage,
-                    templateSpecJson: json, actorId: "editor"
+                    templateSpecJson: json, actorId: actorID
                 )
             }
+            _ = try documents.saveDocumentAtomic(docId: noteID)
+            return try pages(ofNote: noteID)
+        } catch {
+            try? documents.discardPendingChanges(docId: noteID)
+            throw NoteLibraryError(error)
+        }
+    }
+
+    fileprivate func stepPaper(noteID: String, actorID: String, redo: Bool) throws -> [NotePage] {
+        let result = try mappingErrors {
+            if redo {
+                return try documents.redoScoped(docId: noteID, actorId: actorID)
+            }
+            return try documents.undoScoped(docId: noteID, actorId: actorID)
+        }
+        guard result.lastActionTag != nil else { throw NoteLibraryError.notFound }
+        do {
             _ = try documents.saveDocumentAtomic(docId: noteID)
             return try pages(ofNote: noteID)
         } catch {
@@ -231,6 +248,7 @@ private struct RustNoteDocument: PaperNoteDocument {
     let id: String
     let pages: [NotePage]
     let library: RustNoteLibrary
+    let actorID = UUID().uuidString
 
     func strokes(onPage pageID: String) async throws -> [StoredStroke] {
         try await library.strokes(noteID: id, pageID: pageID)
@@ -243,7 +261,11 @@ private struct RustNoteDocument: PaperNoteDocument {
     func setPaper(
         _ paper: PaperTemplate, scope: PaperTemplateScope, onPage pageID: String
     ) async throws -> [NotePage] {
-        try await library.setPaper(paper, scope: scope, noteID: id, pageID: pageID)
+        try await library.setPaper(paper, scope: scope, noteID: id, pageID: pageID, actorID: actorID)
+    }
+
+    func stepPaper(redo: Bool) async throws -> [NotePage] {
+        try await library.stepPaper(noteID: id, actorID: actorID, redo: redo)
     }
 }
 

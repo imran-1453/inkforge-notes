@@ -67,7 +67,7 @@ public final class EditorSession: ObservableObject {
         var retry = Duration.seconds(5)
     }
 
-    private static let maxUndoSteps = 100
+    static let maxUndoSteps = 100
 
     @Published public private(set) var loadState = LoadState.loading
     @Published public private(set) var saveState = SaveState.saved
@@ -85,8 +85,9 @@ public final class EditorSession: ObservableObject {
     public let page: NotePage
     public let telemetry = LatencyTelemetryTracker()
 
-    /// Called after each change the user can undo, and after each undo and redo.
-    var onEdit: (() -> Void)?
+    /// An editor owns one history for all pages. Standalone sessions keep their own.
+    var onEdit: (([InkChange]) -> Void)?
+    var canBeginGesture: (() -> Bool)?
     /// Called after each frame of a live stroke or the eraser: when it reaches the screen in
     /// seconds, and how long the main thread worked for it in microseconds. Must not allocate.
     var onFrame: ((_ presentationTime: Double, _ workMicros: Double) -> Void)?
@@ -103,12 +104,13 @@ public final class EditorSession: ObservableObject {
     private var tools: LiveTools?
 
     /// From the first to the last touch of a stroke or the eraser.
-    private var isDrawing = false
+    private(set) var isDrawing = false
     // At most one of these. Both can be gone before the pen lifts.
     private var stroke: LiveStroke?
     private var erasure: Erasure?
     private var lasso: LassoOutline?
     private var cutting: Task<Void, Never>?
+    var isCutting: Bool { cutting != nil }
     /// Takes back what the running stroke or eraser has already done to `store`.
     private var gestureChanges: [InkChange] = []
     private var canvasUse = CanvasUse.none
@@ -250,7 +252,17 @@ public final class EditorSession: ObservableObject {
         updatePictureAfterEdit()
         inkDidChange()
         scheduleSave(after: saveTiming.pause)
-        onEdit?()
+    }
+
+    func waitForLoad() async {
+        await loading?.value
+    }
+
+    func applyHistory(_ changes: [InkChange]) -> [InkChange] {
+        clearLaser()
+        let inverse = apply(changes)
+        didStep()
+        return inverse
     }
 
     private func updateUndoState() {
@@ -319,13 +331,16 @@ public final class EditorSession: ObservableObject {
 
     private func finishStep() {
         if !gestureChanges.isEmpty {
-            undoSteps.append(gestureChanges)
-            if undoSteps.count > Self.maxUndoSteps {
-                undoSteps.removeFirst()
+            if let onEdit {
+                onEdit(gestureChanges)
+            } else {
+                undoSteps.append(gestureChanges)
+                if undoSteps.count > Self.maxUndoSteps {
+                    undoSteps.removeFirst()
+                }
+                redoSteps = []
+                updateUndoState()
             }
-            redoSteps = []
-            updateUndoState()
-            onEdit?()
         }
         didEndGesture()
     }
@@ -736,7 +751,7 @@ extension EditorSession: InkInputHandler {
         guard let first = samples.first, first.x.isFinite, first.y.isFinite, tools != nil else {
             return false
         }
-        guard cutting == nil else { return false }
+        guard cutting == nil, canBeginGesture?() != false else { return false }
         finishGesture()
         guard cutting == nil else { return false }
         clearLaser()

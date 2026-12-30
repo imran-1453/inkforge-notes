@@ -36,6 +36,13 @@ final class RustNoteLibraryTests: XCTestCase {
 
         let changed = try await note.setPaper(ruled, scope: .currentPage, onPage: page.id)
         XCTAssertEqual(changed.map(\.paper), [ruled])
+        let undone = try await note.stepPaper(redo: false)
+        XCTAssertEqual(undone.map(\.paper), [grid])
+        let redone = try await note.stepPaper(redo: true)
+        XCTAssertEqual(redone.map(\.paper), [ruled])
+        _ = try await note.setPaper(grid, scope: .allPages, onPage: page.id)
+        let allUndone = try await note.stepPaper(redo: false)
+        XCTAssertEqual(allUndone.map(\.paper), [ruled])
         let reopened = try await RustNoteLibrary(folder: folder).openNote(id: id)
         XCTAssertEqual(reopened.pages.map(\.paper), [ruled])
         XCTAssertEqual(reopened.pages.map(\.size), [page.size])

@@ -103,7 +103,7 @@ struct EditorScreen: View {
         if pages.canChangePaper {
             items.append(ToolbarItemSpec(
                 id: "paper", title: "Change Paper", systemImage: "doc.text",
-                isEnabled: !isLeaving, accessibilityIdentifier: "editor.paper"
+                isEnabled: !isLeaving && !pages.historyBusy, accessibilityIdentifier: "editor.paper"
             ) {
                 activePopup = nil
                 isChoosingPaper = true
@@ -222,6 +222,9 @@ struct EditorScreen: View {
                 } message: {
                     Text("Keep the note open to try again, for example after freeing some storage.")
                 }
+        }
+        .alert("Could Not Restore the Change", isPresented: $pages.historyError) {
+            Button("OK", role: .cancel) {}
         }
         .alert("Could Not Open Eyedropper", isPresented: $showsCaptureFailure) {
             Button("OK", role: .cancel) {}
@@ -638,7 +641,22 @@ final class EditorPages: ObservableObject {
 
     /// Counts the changes of the sessions, so that the screen follows them.
     @Published private var sessionChanges = 0
-    /// Undo works on this page.
+    private enum Edit {
+        case ink([InkChange])
+        case paper
+    }
+
+    private struct Step {
+        let pageID: String
+        let edit: Edit
+    }
+
+    private var past: [Step] = []
+    private var future: [Step] = []
+    private var pendingStep: Task<Void, Never>?
+    @Published private(set) var historyBusy = false
+    @Published var historyError = false
+    /// Used to pick the current page when two pages are visible.
     @Published private var lastEditedID: String?
     @Published var showsLowMemoryNotice = false
 
@@ -693,19 +711,87 @@ final class EditorPages: ObservableObject {
 
     // MARK: - Undo
 
-    var canUndo: Bool { lastEditedPage?.session.canUndo ?? false }
-    var canRedo: Bool { lastEditedPage?.session.canRedo ?? false }
+    var canUndo: Bool { !historyBusy && !past.isEmpty }
+    var canRedo: Bool { !historyBusy && !future.isEmpty }
 
-    func undo() {
-        lastEditedPage?.session.undo()
+    func undo() { step(redo: false) }
+    func redo() { step(redo: true) }
+
+    private func record(_ edit: Edit, on id: String) {
+        past.append(Step(pageID: id, edit: edit))
+        if past.count > EditorSession.maxUndoSteps { past.removeFirst() }
+        future.removeAll()
+        didEdit(id)
+        sessionChanges += 1
     }
 
-    func redo() {
-        lastEditedPage?.session.redo()
+    private func step(redo: Bool) {
+        guard !historyBusy, !alive.values.contains(where: { $0.session.isDrawing }),
+              let next = redo ? future.last : past.last else { return }
+
+        switch next.edit {
+        case .ink(let changes):
+            guard let target = notePages.first(where: { $0.id == next.pageID }) else { return }
+            let session = page(for: target).session
+            if case .ready = session.loadState {
+                complete(.ink(session.applyHistory(changes)), on: target.id, redo: redo)
+                return
+            }
+            historyBusy = true
+            pendingStep = Task {
+                defer { endStep() }
+                await session.waitForLoad()
+                guard !Task.isCancelled else { return }
+                guard case .ready = session.loadState, alive[target.id]?.session === session else {
+                    historyError = true
+                    return
+                }
+                complete(.ink(session.applyHistory(changes)), on: target.id, redo: redo)
+            }
+        case .paper:
+            guard let document = document as? any PaperNoteDocument else { return }
+            historyBusy = true
+            pendingStep = Task {
+                defer { endStep() }
+                do {
+                    let restored = try await document.stepPaper(redo: redo)
+                    guard !Task.isCancelled else { return }
+                    refreshPaper(restored)
+                    complete(.paper, on: next.pageID, redo: redo)
+                } catch {
+                    // Rust discards template history when pending writes have to be discarded.
+                    if error as? NoteLibraryError == .notFound { forgetPaperSteps() }
+                    historyError = true
+                }
+            }
+        }
     }
 
-    private var lastEditedPage: EditorPage? {
-        lastEditedID.flatMap { alive[$0] }
+    private func complete(_ inverse: Edit, on id: String, redo: Bool) {
+        let step = Step(pageID: id, edit: inverse)
+        if redo {
+            future.removeLast()
+            past.append(step)
+        } else {
+            past.removeLast()
+            future.append(step)
+        }
+        didEdit(id)
+        sessionChanges += 1
+    }
+
+    private func endStep() {
+        pendingStep = nil
+        historyBusy = false
+    }
+
+    private func forgetPaperSteps() {
+        func isPaper(_ step: Step) -> Bool {
+            if case .paper = step.edit { return true }
+            return false
+        }
+        past.removeAll(where: isPaper)
+        future.removeAll(where: isPaper)
     }
 
     private func didEdit(_ id: String) {
@@ -731,6 +817,10 @@ final class EditorPages: ObservableObject {
     /// The page, made and loaded if needed. Call `release` when it leaves the screen.
     func show(_ notePage: NotePage) -> EditorPage {
         onScreen.insert(notePage.id)
+        return page(for: notePage)
+    }
+
+    private func page(for notePage: NotePage) -> EditorPage {
         if let page = alive[notePage.id] { return page }
 
         let session = EditorSession(document: document, page: notePage, resources: resources)
@@ -742,7 +832,11 @@ final class EditorPages: ObservableObject {
         page.touchView.onOneShotEraserUsed = { [weak tools] in
             tools?.handleOneShotEraserUsed()
         }
-        session.onEdit = { [weak self] in self?.didEdit(notePage.id) }
+        session.canBeginGesture = { [weak self] in
+            guard let self else { return false }
+            return !historyBusy && !alive.values.contains { $0.session.isCutting }
+        }
+        session.onEdit = { [weak self] changes in self?.record(.ink(changes), on: notePage.id) }
         if let telemetry {
             session.onFrame = { time, workMicros in
                 telemetry.recordFrame(timestampSec: time, cpuMicros: workMicros)
@@ -760,7 +854,7 @@ final class EditorPages: ObservableObject {
     }
 
     /// Saves a page that left the screen and lets go of it. One that cannot be saved is kept, and
-    /// so is the last edited one, or scrolling away would end undo.
+    /// so is the last edited one, so the first undo needs no reload.
     func release(_ id: String) {
         onScreen.remove(id)
         guard let page = alive[id] else { return }
@@ -776,9 +870,16 @@ final class EditorPages: ObservableObject {
     /// The system needs memory, or it ends the app. The page that is alive only for undo goes,
     /// unless its ink cannot be saved.
     func relieveMemory(openWindowCount: Int) async {
-        if let id = lastEditedID, !onScreen.contains(id), let page = alive[id],
+        if !historyBusy, let id = lastEditedID, !onScreen.contains(id), let page = alive[id],
            await page.session.flush(), id == lastEditedID, !onScreen.contains(id),
-           alive[id] === page {
+           !historyBusy, alive[id] === page {
+            // Drop undo data for evicted ink under memory pressure.
+            func evicted(_ step: Step) -> Bool {
+                if case .ink = step.edit { return step.pageID == id }
+                return false
+            }
+            past.removeAll(where: evicted)
+            future.removeAll(where: evicted)
             page.session.close()
             alive[id] = nil
             lastEditedID = nil
@@ -794,6 +895,7 @@ final class EditorPages: ObservableObject {
     /// - Returns: `false` when some ink is not on disk.
     @discardableResult
     func flush() async -> Bool {
+        await pendingStep?.value
         var isSaved = true
         for page in Array(alive.values) {
             if await !page.session.flush() {
@@ -805,6 +907,7 @@ final class EditorPages: ObservableObject {
 
     /// Call `flush()` first.
     func close() {
+        pendingStep?.cancel()
         for page in alive.values {
             page.session.close()
         }
@@ -838,7 +941,18 @@ extension EditorPages: TemplateSwitching {
         guard let document = document as? any PaperNoteDocument, let id = currentPageID else {
             throw NoteLibraryError.notFound
         }
-        notePages = try await document.setPaper(template, scope: scope, onPage: id)
+        guard !historyBusy, !alive.values.contains(where: { $0.session.isDrawing }) else {
+            throw NoteLibraryError.storage("Finish the current edit first.")
+        }
+        historyBusy = true
+        defer { historyBusy = false }
+        let updated = try await document.setPaper(template, scope: scope, onPage: id)
+        refreshPaper(updated)
+        record(.paper, on: id)
+    }
+
+    private func refreshPaper(_ updated: [NotePage]) {
+        notePages = updated
         for id in alive.keys {
             showPaper(onPage: id)
         }
@@ -851,7 +965,10 @@ extension EditorPages: TemplateSwitching {
     }
 
     private func showPaper(onPage id: String) {
-        guard let notePage = notePages.first(where: { $0.id == id }), let paper = notePage.paper else {
+        guard let notePage = notePages.first(where: { $0.id == id }) else { return }
+        guard let paper = notePage.paper else {
+            alive[id]?.canvas.setPaper([])
+            alive[id]?.canvas.paperColor = .white
             return
         }
         Task {

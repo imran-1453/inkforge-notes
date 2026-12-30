@@ -135,6 +135,11 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "12-blank-paper")
         let lines = try XCTUnwrap(pixels(of: page).differingPixels(from: grid, by: 12))
         XCTAssertGreaterThan(lines, 2_000, "The lines of the paper were not drawn")
+        let blank = try pixels(of: page)
+        app.buttons["editor.undo"].tap()
+        try assertPage(page, looksLike: grid, within: 150, "Undo did not restore grid paper")
+        app.buttons["editor.redo"].tap()
+        try assertPage(page, looksLike: blank, within: 150, "Redo did not restore blank paper")
     }
 
     func testVaultHidesItsNoteWhenItIsLocked() throws {

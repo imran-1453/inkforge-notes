@@ -164,7 +164,7 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertTrue(second.draw(wave(y: 60)))
         pages.undo()
         XCTAssertEqual([first.ids.count, second.ids.count], [1, 0])
-        XCTAssertFalse(pages.canUndo)
+        XCTAssertTrue(pages.canUndo, "The first page is next in the note history")
         XCTAssertTrue(pages.canRedo)
         pages.redo()
         XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
@@ -179,12 +179,63 @@ final class EditorSessionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(pages.canUndo)
         pages.undo()
-        XCTAssertEqual(first.ids, [])
         let isSaved = await pages.flush()
         XCTAssertTrue(isSaved)
         let stored = [await note.strokes["page 1"]?.count, await note.strokes["page 2"]?.count]
-        XCTAssertEqual(stored, [0, 1])
+        XCTAssertEqual(stored, [1, 0])
+        pages.undo()
+        await pages.flush()
+        let count = await note.strokes["page 1"]?.count
+        XCTAssertEqual(count, 0)
         pages.close()
+    }
+
+    func testPaperAndInkShareOneHistoryAcrossPages() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let first = pages.show(note.pages[0]).session
+        let second = pages.show(note.pages[1]).session
+        let ready = await eventually { first.isReady && second.isReady }
+        XCTAssertTrue(ready)
+        var grid = PaperTemplate.blank
+        grid.style = .grid
+        var ruled = PaperTemplate.blank
+        ruled.style = .ruled
+        XCTAssertTrue(first.draw(wave(y: 60)))
+        try await pages.applyTemplate(grid, scope: .currentPage)
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        XCTAssertTrue(second.draw(wave(y: 80)))
+        try await pages.applyTemplate(ruled, scope: .allPages)
+        XCTAssertEqual(pages.notePages.map(\.paper), [ruled, ruled])
+
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        XCTAssertEqual(second.ids.count, 1)
+        pages.undo()
+        XCTAssertTrue(second.ids.isEmpty)
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(pages.notePages.map(\.paper), [nil, nil])
+        pages.undo()
+        XCTAssertTrue(first.ids.isEmpty)
+        XCTAssertFalse(pages.canUndo)
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        XCTAssertEqual(first.ids.count, 1)
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        XCTAssertEqual(second.ids.count, 1)
+        XCTAssertEqual(pages.notePages.map(\.paper), [ruled, ruled])
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(first.draw(wave(y: 170)))
+        XCTAssertFalse(pages.canRedo)
     }
 
     func testMemoryWarningReleasesThePageThatIsAliveOnlyForUndo() async throws {
@@ -1041,7 +1092,30 @@ private func metalDevice() throws -> any MTLDevice {
 }
 
 /// Pages in memory. Failures and waiting apply to loading and saving alike.
-private actor TestNote: NoteDocument {
+private actor TestNote: PaperNoteDocument {
+    private var templates: [[NotePage]] = []
+    private var future: [[NotePage]] = []
+
+    func setPaper(_ paper: PaperTemplate, scope: PaperTemplateScope, onPage id: String) throws -> [NotePage] {
+        let next = (templates.last ?? pages).map { page in
+            page.id == id || scope == .allPages ? NotePage(id: page.id, size: page.size, paper: paper) : page
+        }
+        templates.append(next)
+        future.removeAll()
+        return next
+    }
+
+    func stepPaper(redo: Bool) throws -> [NotePage] {
+        if redo {
+            guard let next = future.popLast() else { throw NoteLibraryError.notFound }
+            templates.append(next)
+        } else {
+            guard let previous = templates.popLast() else { throw NoteLibraryError.notFound }
+            future.append(previous)
+        }
+        return templates.last ?? pages
+    }
+
     static let pageSize = CGSize(width: 400, height: 300)
 
     nonisolated let id = "note"
