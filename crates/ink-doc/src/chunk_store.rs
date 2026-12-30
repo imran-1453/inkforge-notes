@@ -146,15 +146,21 @@ fn read_chunk_file(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> 
 
 /// Deduplicates raw PDF bytes by SHA-256 under `pdfs/<sha256>.pdf`.
 ///
-/// If the target file already exists, returns its hash immediately with zero disk writes
+/// If the target file matches, returns its hash with zero disk writes
 /// (preserving existing mtime and adding 0 bytes of disk growth).
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
     path_guard::check_package_dir(package_dir, "pdfs")?;
     crate::packager::reject_vault_header(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
-    if path_guard::metadata_without_links(&target)?.is_some() {
-        return Ok(hash);
+    if let Some((mut file, len)) = path_guard::open_file(&target)? {
+        if len == pdf_bytes.len() as u64 {
+            let mut digest = Sha256::new();
+            io::copy(&mut file, &mut digest)?;
+            if format!("{:x}", digest.finalize()) == hash {
+                return Ok(hash);
+            }
+        }
     }
 
     atomic_io::ensure_disk_space(package_dir, pdf_bytes.len() as u64)?;
@@ -396,8 +402,11 @@ mod tests {
         let pdf_b = b"%PDF-1.7 sample document B";
 
         let hash_a1 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a1");
+        let target = pdf_path(dir.path(), &hash_a1).unwrap();
+        fs::write(&target, vec![0; pdf_a.len()]).unwrap();
         let hash_a2 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a2");
         assert_eq!(hash_a1, hash_a2);
+        assert_eq!(fs::read(target).unwrap(), pdf_a);
         let hash_b = put_pdf_dedup(dir.path(), pdf_b).expect("pdf b");
 
         let chunk_keep = put_chunk(dir.path(), b"keep-me").expect("chunk keep");
