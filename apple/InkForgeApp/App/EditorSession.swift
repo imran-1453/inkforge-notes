@@ -204,9 +204,14 @@ public final class EditorSession: ObservableObject {
         let strokes = try await document.strokes(onPage: pageID)
         try Task.checkCancellation()
         let tools = try LiveTools(device: resources.context.device)
+        populate(tools.engine, with: strokes)
+        return (strokes, tools)
+    }
+
+    private nonisolated static func populate(_ engine: InkEngineHandle, with strokes: [StoredStroke]) {
         for stroke in strokes {
             do {
-                try tools.engine.upsertStroke(stroke)
+                try engine.upsertStroke(stroke)
             } catch {
                 // It can still be shown and must still be saved.
                 log.error("""
@@ -214,7 +219,12 @@ public final class EditorSession: ObservableObject {
                     """)
             }
         }
-        return (strokes, tools)
+    }
+
+    private func rebuildEngine(_ engine: InkEngineHandle) {
+        let strokes = store.strokes
+        attempt("clear the page") { try engine.clearPage() }
+        Self.populate(engine, with: strokes)
     }
 
     private func didLoad(_ strokes: [StoredStroke], _ tools: LiveTools) {
@@ -305,10 +315,13 @@ public final class EditorSession: ObservableObject {
                 return
             }
             // Keep the gesture open until the worker returns exclusive use of the engine.
+            let initialCapacity = max(store.strokes.count, 64)
             cutting = Task { [xy = lasso.xy, filter = lasso.highlighterOnly] in
                 defer { cutting = nil }
                 do {
-                    try await engine.cutLasso(xy, highlighterOnly: filter)
+                    try await engine.cutLasso(
+                        xy, highlighterOnly: filter, initialCapacity: initialCapacity
+                    )
                     guard !Task.isCancelled else { return }
                     let (splits, points) = try engine.drainEraserSplits()
                     if !splits.isEmpty {
@@ -319,6 +332,9 @@ public final class EditorSession: ObservableObject {
                     }
                 } catch {
                     log.error("Cannot cut lasso: \(String(describing: error), privacy: .public)")
+                    if !Task.isCancelled {
+                        rebuildEngine(engine)
+                    }
                 }
                 finishStep()
             }
@@ -756,7 +772,13 @@ extension EditorSession: InkInputHandler {
         guard cutting == nil else { return false }
         clearLaser()
         if !erasing && brush.brush_kind == 8 {
-            laser.begin(brush: brush, fade: laserFadeDuration)
+            var fade = laserFadeDuration
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-InkUITestLongLaserFade") {
+                fade = 5
+            }
+            #endif
+            laser.begin(brush: brush, fade: fade)
             laser.append(samples)
             isDrawing = true
             canvasUse = .waiting
@@ -1177,7 +1199,13 @@ private extension InkEngineHandle {
         }
     }
 
-    func cutLasso(_ xy: [Float], highlighterOnly: Bool) async throws {
+    func clearPage() throws {
+        try withRawHandle { engine in
+            try checkInk(ink_page_clear(engine))
+        }
+    }
+
+    func cutLasso(_ xy: [Float], highlighterOnly: Bool, initialCapacity: Int) async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
             try withRawHandle { engine in
                 try xy.withUnsafeBufferPointer { path in
@@ -1191,8 +1219,8 @@ private extension InkEngineHandle {
                             ))
                         }
                     }
-                    var status = attempt(64)
-                    if status == .bufferTooSmall { status = attempt(Int(touched)) }
+                    var status = attempt(max(initialCapacity, 64))
+                    if status == .bufferTooSmall { status = attempt(max(Int(touched), 64)) }
                     guard status.isOk else { throw MetalRingError.ffiError(status) }
                 }
             }
