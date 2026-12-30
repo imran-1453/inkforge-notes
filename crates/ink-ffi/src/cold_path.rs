@@ -2574,6 +2574,27 @@ mod tests {
     }
 
     #[test]
+    fn trash_deletes_damaged_and_healthy_notes_together() {
+        let dir = TestDir::new("trash_damaged");
+        let (session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        let second = session
+            .create_document("Second".into(), None)
+            .unwrap()
+            .doc_id;
+        let ids = vec![id.clone(), second];
+        for note in &ids {
+            store.soft_delete_document(note.clone()).unwrap();
+        }
+        fs::write(dir.0.join(format!("{id}.lnote/manifest.lnm")), b"broken").unwrap();
+        store.delete_trashed_documents(ids.clone()).unwrap();
+        assert_eq!(store.list_documents(true).unwrap(), Vec::new());
+        for note in ids {
+            assert!(!dir.0.join(format!("{note}.lnote")).exists());
+        }
+    }
+
+    #[test]
     fn trash_rejects_unsafe_ids_paths_and_links() {
         let dir = TestDir::new("trash_path");
         let ws = dir.0.join("store");
