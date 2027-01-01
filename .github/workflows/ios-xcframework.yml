@@ -222,6 +222,9 @@ jobs:
           cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
 
       - name: Generate Xcode project via XcodeGen, build iPadOS shell & run all iPad tests
+        env:
+          # The 100 megapixel PDF is too heavy for every pull request. xcodebuild strips the prefix.
+          TEST_RUNNER_INKFORGE_PDF_STRESS: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: |
           set -euo pipefail
           mkdir -p apple/Frameworks
