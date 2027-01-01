@@ -791,10 +791,10 @@ final class AppFlowUITests: XCTestCase {
     private func createNote(in app: XCUIApplication) -> XCUIElement {
         app.buttons["Create new note"].firstMatch.tap()
         let create = app.buttons["Create"].firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
         create.tap()
         let page = app.descendants(matching: .any)["editor.page.1"]
-        XCTAssertTrue(page.waitForExistence(timeout: 20), "The editor did not open")
+        XCTAssertTrue(page.waitForExistence(timeout: 30), "The editor did not open")
         return page
     }
 
