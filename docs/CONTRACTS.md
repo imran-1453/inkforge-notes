@@ -857,6 +857,117 @@ fn document_pdf_path(
 | Disk alanı yetersizliği, dosya sistemi veya SQLite hatası | `StorageIo` |
 | Kilitli kasa belgesine erişim | `CryptoAuthFailed` |
 
+### 4.6. Sayfa yönetimi ve kenar boşluğu genişletme (T-021)
+
+Yeni çağrılar §4.2 ve §4.4'teki `DocumentSession` nesnesindedir. Hem normal (`is_vault_encrypted = false`) hem şifreli kasa (`is_vault_encrypted = true`) notlarında çalışır. Mevcut çağrı imzaları korunur; `PageMetaRecord` kaydına `margins: PageMarginsRecord` ve `UndoSummaryRecord` kaydına `affected_page_ids: Vec<String>` alanı eklenir.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] // uniffi::Enum
+pub enum PageInsertPosition {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] // uniffi::Enum
+pub enum MarginTemplateKind {
+    Plain,
+    Ruled,
+    Grid,
+    Dot,
+}
+
+#[derive(Debug, Clone, PartialEq)] // uniffi::Record
+pub struct PageMarginsRecord {
+    pub left_pt: f32,
+    pub right_pt: f32,
+    pub top_pt: f32,
+    pub bottom_pt: f32,
+    pub template_kind: MarginTemplateKind,
+    pub paper_rgba: u32,     // 0xRRGGBBAA
+    pub line_rgba: u32,      // 0xRRGGBBAA
+}
+
+// PageMetaRecord ek alanı:   pub margins: PageMarginsRecord
+// UndoSummaryRecord ek alanı: pub affected_page_ids: Vec<String>
+
+fn insert_page(
+    &self,
+    doc_id: String,
+    anchor_page_id: String,
+    position: PageInsertPosition,
+    template_spec_json: Option<String>,
+    actor_id: String,
+) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+
+fn duplicate_page(
+    &self,
+    doc_id: String,
+    source_page_id: String,
+    actor_id: String,
+) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+
+fn delete_pages(
+    &self,
+    doc_id: String,
+    page_ids: Vec<String>,
+    actor_id: String,
+) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+
+fn move_page(
+    &self,
+    doc_id: String,
+    page_id: String,
+    target_index: u32,
+    actor_id: String,
+) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+
+fn set_page_margins(
+    &self,
+    doc_id: String,
+    page_id: String,
+    scope: TemplateApplyScope,
+    margins: PageMarginsRecord,
+    actor_id: String,
+) -> Result<Vec<PageMetaRecord>, InkCoreError>;
+```
+
+**İşlemler ve sınırlar.**
+
+- **Ortak doğrulama:** `doc_id` oturumda açık olmalı, `actor_id` kırpıldığında boş olmamalıdır. Bir belgede en az `1`, en çok `10 000` sayfa bulunabilir (`MAX_DOCUMENT_PAGES = 10_000`); bu tavanı aşan ekleme veya çoğaltma `InvalidArgument` verir. Başarılı her çağrı güncel sayfa listesini (`Vec<PageMetaRecord>`) yeni sırayla döndürür ve `list_pages` sonucu değişikliği hemen yansıtır.
+- **Sayfa ekleme (`insert_page`):** `anchor_page_id` etkin bir sayfa olmalıdır. Yeni sayfa `Before` veya `After` konumuna tek `LexoRank` ara anahtarıyla yerleşir. `template_spec_json = Some(json)` verilirse §4.4 `PaperTemplateSpec` doğrulamasından geçirilir, boyutu `paper_size.dimensions_pt(orientation)` (`1.0..=14 400.0` pt) olur, özel şablon olarak kaydedilir ve `pdf_pointer = None` olur. `template_spec_json = None` iken dayanak normal kâğıt sayfasıysa aynı `(width_pt, height_pt, rotation_deg)` ve aynı etkin kâğıt şablonunu (özel şablonu varsa onu, yoksa belge varsayılanını devralacak biçimde `template_override = None`) alır; dayanak PDF sayfasıysa aynı `(width_pt, height_pt)` boyutunda, `rotation_deg = 0`, `pdf_pointer = None` ve belge varsayılanını devralan normal kâğıt sayfası oluşur. Yeni sayfa tek boş `layer-1`, sıfır kenar boşluğu ve `ocr_dirty = false` ile başlar.
+- **Sayfa çoğaltma (`duplicate_page`):** `source_page_id` sayfasının hemen arkasına bir kopya ekler. Boyut, dönüş, kâğıt şablonu, kenar boşlukları ve katman ağacı korunur. Kaynak PDF sayfasıysa aynı `PdfPagePointer { pdf_hash, page_index }` paylaşılır; `pdfs/<sha256>.pdf` kopyalanmaz (`+0 B`). Kaynak sayfanın tüm mürekkebi (oturumda kaydedilmemiş vuruşlar varsa onlar, yoksa diskteki parçalar) kopyalanır ve her vuruşa kaynakla ve birbirleriyle çakışmayan yeni 128 bit vuruş kimliği (`stroke_id_lo`, `stroke_id_hi`) atanır; §4.3 sayfa bellek tavanı (`256 MiB`) korunur. Kopyada mürekkep veya PDF varsa `ocr_dirty = true`, boşsa `false` olur.
+- **Sayfa silme (`delete_pages`):** Tek çağrıda bir veya daha fazla sayfa kimliği alır. Boş liste, yinelenen kimlik, belgeye ait olmayan kimlik veya belgedeki tüm kalan sayfaları silme girişimi (son sayfa silinemez) değişiklik yapmadan `InvalidArgument` verir. Silinen sayfanın kaydedilmemiş vuruşları (`pending_strokes`) oturumun bekleyen vuruş haritasından çıkarılıp ilgili `UndoCommand::DeletePage` anlık görüntüsünde sıkıştırılmış olarak saklanır; kayıtta diske yazılmaz, ancak geri alındığında eksiksiz geri döner. Silinen sayfaya kayıt öncesi `read_page_strokes` veya `write_page_strokes` çağrısı `InvalidArgument` verir.
+- **Sayfa taşıma (`move_page`):** `page_id` etkin sayfa olmalı ve `target_index < page_count` koşulunu sağlamalıdır. Sayfa zaten `target_index` konumundaysa işlem yapılmaz, geri alma adımı eklenmez ve mevcut sayfa listesi döner. Yeni sıra anahtarı komşular arasında $O(1)$ hesaplanır; yalnızca `LEXO_MAX_LEN = 32` eşiği dolduğunda sıra anahtarları yeniden dengelenir. Taşıma hiçbir `.lpage` dosyasını yeniden yazmaz.
+- **Sayfa kenar boşluğu genişletme (`set_page_margins` — `ExtendPage`):** Her kenar (`left_pt`, `right_pt`, `top_pt`, `bottom_pt`) sonlu `f32` olmalı ve `0.0..=4 096.0` pt aralığında kalmalıdır. Etkilenen her hedef sayfa için toplam genişletilmiş boyutlar `width_pt + left_pt + right_pt <= 16 384.0` pt ve `height_pt + top_pt + bottom_pt <= 16 384.0` pt sınırını aşamaz; tek bir sayfa bile sınırı aşarsa tüm çağrı değişiklik yapmadan `InvalidArgument` verir. `TemplateApplyScope::CurrentPage` yalnız `page_id` sayfasına, `TemplateApplyScope::AllPages` PDF sayfaları dâhil belgedeki tüm sayfalara uygulanır. Tüm kenarlar `0.0` olduğunda marj sıfırlanır ve `expand_margin_style` paketten kaldırılır (okumada varsayılan `Ruled`, `0xFFFF_FFFF`, `0xDCE1_E8FF` döner). **Sayfanın `(0, 0)` başlangıç noktası, `width_pt`, `height_pt` ve mevcut vuruş koordinatları asla değişmez**; genişletilmiş alan `[-left_pt, width_pt + right_pt] × [-top_pt, height_pt + bottom_pt]` aralığıdır.
+
+**Birleşik geri alma ve ileri alma (`undo_scoped` / `redo_scoped`).**
+
+- `apply_template` ile beş sayfa çağrısı aynı `actor_id` bazlı oturum geçmişinde (`UndoEngine`, `TransactionLabel::PageEdit`) birleşir; her çağrı (boş `move_page` hariç) tek geri alma adımıdır. Böylece Swift mürekkep, kâğıt şablonu ve sayfa adımlarını aynı kronolojik sırada yürütebilir.
+- Kullanılan komutlar: `SetPageTemplate`, `AddPage` (`insert_page`, `duplicate_page`), `DeletePage` (`delete_pages` içindeki tüm sayfalar tek işlemde), `ReorderPage` (`move_page` ve olası LexoRank dengelemesi), `SetPageMargins` (`set_page_margins`).
+- `UndoSummaryRecord`: Adım uygulandıysa `last_action_tag` değeri `"SetPageTemplate"`, `"AddPage"`, `"DeletePage"`, `"ReorderPage"` veya `"SetPageMargins"`, adım yoksa `None` olur; `affected_page_ids` değişen, eklenen, silinen, geri getirilen veya taşınan sayfa kimliklerini yinelenmeden döndürür. Swift bu listeden hangi sayfaları güncelleyeceğini bilir; `DeletePage` geri alımında ve `AddPage` ileri alımında ilgili sayfaların mürekkebini `read_page_strokes` ile yeniden yükler.
+- Silinen sayfanın geri alınması, kayıt öncesi silinen veya kaydedilmemiş vuruşu bulunan sayfaları `PayloadArena` anlık görüntüsünden, kayıtlı vuruşu bulunan sayfaları ise diskte korunan değişmez `chunks/<sha256>.zst` parçalarından ve `PdfPagePointer` bağlantısından eksiksiz geri getirir.
+
+**Kalıcılık sırası, çöp toplama, ikinci pencere, kasa, kurtarma, arama/OCR ve `minReader`.**
+
+- **Paket ve veritabanı sırası (§4.3):** Sayfa çağrıları ile `undo_scoped`/`redo_scoped` değişiklikleri oturumda hazırlar. `save_document_atomic` önce `.lnote` paketini (`LnotePackager::save_dirty_pages` veya `SealedPackage::save`: yalnız kirli sayfalar + yeni parçalar + `basenote.v{gen}.json` + atomik `manifest.lnm`), ardından tek `BEGIN IMMEDIATE` SQLite işleminde `pages` ve `documents.page_count` kayıtlarını günceller. Yalnız yeni/değişen sayfalar `.lpage` yazar; `move_page` sıfır, `insert_page` tek `.lpage` yazar. Paket ile veritabanı arasında kesinti olursa sonraki `open_document` (veya yeniden denenen kayıt) paketi yetkili kaynak kabul edip `page_order`, `order_key`, sayaçlar ve silinen satırları veritabanıyla uzlaştırır. `discard_pending_changes` kaydedilmemiş tüm vuruş, şablon ve sayfa değişikliklerini son kayıtlı nesle geri alır ve sayfa geçmişini temizler.
+- **Silinen sayfa dosyaları ve çöp toplama (GC):** `save_document_atomic` silinen sayfayı etkin `basenote.page_order` ve SQLite'tan çıkarır; ancak değişmez `chunks/<sha256>.zst` ve `pdfs/<sha256>.pdf` dosyalarını silmez. Bu dosyalar geri alma geçmişi veya kurtarma kopyaları için gerekebildiği sürece pakette kalır; artık gerekmediğinde mevcut çöp toplayıcı (`LnotePackager::gc_unreferenced_blobs` / `SealedPackage::gc`) tarafından temizlenir.
+- **İkinci pencere (çoklu oturum):** Aynı belgeyi açan iki `DocumentSession` penceresi §4.3'teki `active_generation` iyimser eşzamanlılık kuralına uyar. İlk pencere sayfa değişikliğini kaydedip nesli artırdığında, eski nesli tutan ikinci pencerenin `save_document_atomic` (veya bekleyen değişikliği varken `open_document`) çağrısı `SyncConflict { doc_id, remote_etag }` verir; ikinci pencere birinci pencerenin sayfa değişikliklerini ezemez.
+- **Şifreli kasa (Vault):** Beş çağrının tamamı açık kasadaki notlarda tam AEAD şifrelemesiyle çalışır; kasa kilitliyken `CryptoAuthFailed` döner. Başarılı her çağrı §4.4'teki boşta kilit süresini yeniler. Çoğaltılan parçalar ve yeni `.lpage` dosyaları taze 96 bit nonce ve belge AAD'si ile şifrelenir; SQLite'a düz metin şablon veya başlık yazılmaz.
+- **Kurtarma kopyaları (`.recovery/`):** Kasa kilitlendiğinde (elle veya süre aşımında) bekleyen sayfa ekleme, çoğaltma, silme, taşıma ve kenar boşluğu değişiklikleri anahtarlar silinmeden önce şifreli kurtarma anlık görüntüsüne (`page_order` dâhil) alınır. Normal notlarda kayıt sonrası doğrulama başarısız olursa §4.3 uyarınca güncel `page_order` ve kirli sayfalar `.recovery/` yedeğine yazılır.
+- **Arama dizini (`ocr_fts5`, `spatial_regions`) ve OCR satırları:** `delete_pages` kaydında ve kesinti uzlaştırmasında silinen sayfaların `pages`, `ocr_fts5`, `spatial_regions`, `spatial_region_meta` ve `bookmarks` satırları aynı SQLite işleminde temizlenir. `insert_page` yeni sayfayı `ocr_dirty = false`, `duplicate_page` mürekkep veya PDF içeriyorsa `ocr_dirty = true` olarak işaretler; `delete_pages` geri alındığında mürekkep/PDF içeren sayfa yeniden dizinlenmek üzere `ocr_dirty = true` olur (kasa notları §4.4 gereği asla `ocr_fts5`'e yazılmaz). `move_page` ve `set_page_margins` koordinat ve metin değiştirmediğinden mevcut arama/OCR kayıtlarını korur.
+- **Eski uygulama sürümleri (`minReader`):** Çoklu sayfa düzeni ve `expandMarginsPt` alanı `minReader = 2`'den beri temel şemadadır; `expandMarginStyle` ise `PageRecord` üzerinde geriye dönük opsiyonel JSON alanıdır. Bu nedenle sayfa yönetimi ve kenar boşluğu genişletme tek başına `minReader` değerini artırmaz; mevcut `minReader` tabanı (`3` INKB v2, `4` kasa) asla düşürülmez. Eski okuyucular notu ve negatif marj koordinatlarındaki mürekkebi güvenle açar, bilmedikleri `expandMarginStyle` alanını yoksayarak varsayılan kenar stiline düşer.
+
+**§7 hata eşlemesi.**
+
+| Durum | `InkCoreError` |
+|---|---|
+| Açık olmayan belge, boş `actor_id`, geçersiz/eksik/yinelenen `page_id`, boş silme listesi, son sayfayı silme girişimi, `target_index >= page_count`, `10 000` sayfa tavanı aşımı, geçersiz şablon JSON'u, sonlu olmayan/negatif/`> 4 096` pt marj veya `> 16 384` pt toplam boyut | `InvalidArgument` |
+| Kilitli kasa belgesine erişim veya AEAD doğrulama hatası | `CryptoAuthFailed` |
+| Başka oturumun nesli ilerletmiş olması (ikinci pencere çakışması) | `SyncConflict` |
+| Çoğaltmada sayfa bellek tavanının (`256 MiB`) veya tek işlem undo bütçesinin aşılması | `OomBudgetExceeded` |
+| Bozuk paket/parça, eksik PDF/parça veya kimlik tutarsızlığı | `CorruptPackage` |
+| Disk alanı yetersizliği, dosya sistemi veya SQLite hatası | `StorageIo` |
+
 ---
 
 ## 5. `.lnote` `packageV2` Belge Konteyneri & Binary Stroke Codec Şeması
