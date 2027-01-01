@@ -799,6 +799,63 @@ fn template_shapes(template_spec_json: String) -> Result<Vec<TemplateShape>, Ink
 | Desteklenmeyen okuyucu sürümü | `UnsupportedMinReader` |
 | Disk/SQLite hatası, bellek bütçesi aşımı, diğer anahtar türetme hatası | Sırasıyla `StorageIo`, `OomBudgetExceeded`, `CryptoAuthFailed` |
 
+### 4.5. PDF içe aktarma ve erişim (T-029)
+
+Yeni çağrılar §4.2'deki `DocumentSessionApi` ile aynı `DocumentSession` nesnesindedir. Mevcut imzalar ve kayıtlar değişmez. Bu bölüm yalnız normal (şifresiz, `is_vault_encrypted = false`) notlar içindir; kasada PDF notu bu kapsamda sunulmaz.
+
+```rust
+#[derive(Debug, Clone, PartialEq)] // uniffi::Record
+pub struct PdfPageSpecRecord {
+    pub width_pt: f32,       // CropBox + dönüş sonrası görünen genişlik (pt)
+    pub height_pt: f32,      // CropBox + dönüş sonrası görünen yükseklik (pt)
+    pub rotation_deg: u16,   // 0, 90, 180, 270
+}
+
+fn create_document_from_pdf(
+    &self,
+    title: String,
+    folder_id: Option<String>,
+    pdf_path: String,
+    pages: Vec<PdfPageSpecRecord>,
+) -> Result<DocumentMetaRecord, InkCoreError>;
+
+fn document_pdf_path(
+    &self,
+    doc_id: String,
+    pdf_hash: String,
+) -> Result<String, InkCoreError>;
+```
+
+**Girdi doğrulaması.**
+
+- `title` kırpıldığında boş olamaz; `folder_id` verilirse çalışma alanında bulunmalıdır.
+- `pdf_path`, kullanıcının özgün dosyasını değil uygulamanın kendi oluşturduğu geçici kopyayı göstermelidir. Yol boş veya NUL içeremez, sembolik bağ / reparse point veya dizin olamaz, normal dosya olmalıdır. Dosya boyutu `1..=536 870 912` bayt (`512 MiB`) aralığında olmalı ve ilk `1024` bayt içinde `%PDF-` başlığı bulunmalıdır. Rust bu dosyayı değiştirmez ve silmez; geçici kopyanın temizliği çağıran tarafa aittir.
+- `pages` en az `1`, en çok `10 000` öğe içerir. Her öğede `width_pt` ve `height_pt` sonlu `f32` olmalı ve `1.0..=14 400.0` punto aralığında kalmalıdır (`0`, negatif, `NaN`, `±Inf` veya sınırı aşan değerler reddedilir). `rotation_deg` yalnızca `0`, `90`, `180` veya `270` olabilir.
+
+**Akışlı kopyalama, paket sırası ve kesinti temizliği.**
+
+1. Rust §4.3'teki gibi benzersiz yeni bir `<doc_id>.lnote` hedefi ayırır ve yazmaya başlamadan önce bu kimliği `meta.sqlite` içindeki özel içe aktarım günlüğüne (`pending_package_imports`) kaydeder.
+2. Yeterli disk alanı (`dosya boyutu + üstveri + 50 MiB` tabanı) doğrulandıktan sonra kaynak PDF dosyasının tamamı belleğe alınmadan sabit tamponla (`64 KiB`) `<doc_id>.lnote/pdfs/` içindeki geçici dosyaya akışla kopyalanır. Akış boyunca üst boyut sınırı, `%PDF-` başlığı ve SHA-256 özeti denetlenir; `sync_all` sonrasında atomik olarak `pdfs/<sha256>.pdf` adına taşınır. Aynı paket içinde aynı özet zaten doğrulanan biçimde varsa yeniden yazılmaz; aynı PDF ile ikinci kez not oluşturulduğunda ayrı bir `doc_id` ve bağımsız `.lnote` paketi oluşur.
+3. Her sayfa `i` için `PdfPagePointer { pdf_hash, page_index: i }`, boş `layer-1` ve `template_override = None` ile 1. nesil `pages/p<id>.v1.lpage`, `basenote.v1.json` ve atomik `manifest.lnm` (`minReader = 2`, `pdfCount = 1`) yazılır.
+4. Paket diske oturduktan sonra tek bir `BEGIN IMMEDIATE` SQLite işleminde `documents` satırı, tüm `pages` satırları (`pdf_hash`, `pdf_page_index` dahil) yazılır ve `pending_package_imports` kaydı kaldırılır. Oturum açılır ve `DocumentMetaRecord` döndürülür.
+5. Herhangi bir adımda hata olursa ayrılan `<doc_id>.lnote` dizini ve günlük kaydı derhâl silinir. İşlem ortasında ani kesinti yaşanırsa sonraki `DocumentSession::open` veya `WorkspaceStore::open` açılışında bekleyen günlük kaydı taranır, etkin içe aktarımla çakışmayan yarım `<doc_id>.lnote` dizini kaldırılır ve veritabanında yarım kayıt bırakılmaz.
+6. Not kalıcı olarak silindiğinde (`delete_trashed_documents` / `purge_expired_trash`) tüm `.lnote` paketiyle birlikte `pdfs/<sha256>.pdf` de diskten silinir.
+
+**PDF yolunu çözme (`document_pdf_path`).**
+
+- `doc_id` oturumda açık olmalıdır. `pdf_hash` 64 küçük harf onaltılık karakter olmalı ve açık belgenin etkin sayfalarından en az birinin `pdf_pointer` alanında geçmelidir; aksi halde `InvalidArgument` döner.
+- Kilitli kasa belgesi §4.4 kurallarına uyar (`CryptoAuthFailed`).
+- Rust `<paket>/pdfs/<pdf_hash>.pdf` yolunu sembolik bağ olmaksızın normal dosya olarak açar, boyut sınırını ve akışlı SHA-256 özetini `pdf_hash` ile karşılaştırır. Eksik dosya, sembolik bağ veya özet uyuşmazlığı `CorruptPackage` verir; doğrulama geçerse dosyanın mutlak yerel yolu döndürülür.
+
+**§7 hata eşlemesi.**
+
+| Durum | `InkCoreError` |
+|---|---|
+| Boş başlık, eksik klasör, geçersiz/bağ kaynak yolu, boş/`> 512 MiB`/PDF olmayan kaynak, geçersiz sayfa ölçüsü/dönüşü/sayısı, açık olmayan belge, geçersiz veya belgede bulunmayan `pdf_hash` | `InvalidArgument` |
+| Paket içindeki `pdfs/<sha256>.pdf` eksik, sembolik bağ veya SHA-256 özeti uyuşmuyor | `CorruptPackage` |
+| Disk alanı yetersizliği, dosya sistemi veya SQLite hatası | `StorageIo` |
+| Kilitli kasa belgesine erişim | `CryptoAuthFailed` |
+
 ---
 
 ## 5. `.lnote` `packageV2` Belge Konteyneri & Binary Stroke Codec Şeması
