@@ -422,6 +422,7 @@ impl TemplateHistory {
 }
 
 struct OpenDocumentState {
+    verified_pdfs: pdf::VerifiedPdfs,
     pending_default: Option<TemplateValue>,
     template_history: HashMap<String, TemplateHistory>,
     package_dir: PathBuf,
@@ -559,6 +560,7 @@ impl DocumentSession {
 
         basenote.order_key.clone_from(&doc_row.order_key);
         let state = OpenDocumentState {
+            verified_pdfs: Default::default(),
             package_dir: pkg_dir,
             active_generation: manifest.active_generation.unwrap_or(1),
             basenote,
@@ -699,6 +701,7 @@ impl DocumentSession {
             doc_row.title.clone_from(&basenote.title);
         }
         let mut new_state = OpenDocumentState {
+            verified_pdfs: Default::default(),
             package_dir: pkg_dir,
             active_generation,
             basenote,

@@ -18,6 +18,27 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+// Each open state owns its own cache. Only callers for the same blob wait for its hash.
+type Stamp = (u64, std::time::SystemTime);
+pub(super) type VerifiedPdfs = HashMap<String, Arc<Mutex<Option<Stamp>>>>;
+
+fn stamp(dir: &Path, hash: &str) -> Result<Stamp, ColdCoreError> {
+    let pdfs = dir.join("pdfs");
+    let file = pdfs.join(format!("{hash}.pdf"));
+    for path in [dir, &pdfs, &file] {
+        let meta = path_guard::metadata_without_links(path)
+            .map_err(|_| corrupt_pkg("unsafe PDF path"))?
+            .ok_or_else(|| corrupt_pkg("missing PDF path"))?;
+        if path == file && meta.is_file() && (1..=MAX_IMPORT_PDF_BYTES).contains(&meta.len()) {
+            return Ok((meta.len(), meta.modified().map_err(DocError::Io)?));
+        }
+        if !meta.is_dir() {
+            return Err(corrupt_pkg("invalid PDF path"));
+        }
+    }
+    Err(corrupt_pkg("invalid PDF file"))
+}
+
 const MIN_PDF_PAGE_PT: f32 = 1.0;
 const MAX_PDF_PAGE_PT: f32 = 14_400.0;
 const MAX_IMPORT_PDF_PAGES: usize = 10_000;
@@ -419,6 +440,7 @@ impl DocumentSession {
             .collect();
         let page_count = u32::try_from(doc_row.page_count).unwrap_or(0);
         let state = OpenDocumentState {
+            verified_pdfs: Default::default(),
             package_dir: pkg_dir,
             active_generation: manifest.active_generation.unwrap_or(1),
             basenote,
@@ -442,7 +464,7 @@ impl DocumentSession {
             return Err(invalid_arg(format!("invalid pdf_hash '{pdf_hash}'")));
         }
         let doc_lock = self.get_open_doc_lock(doc_id)?;
-        let state = lock_or_err(&doc_lock)?;
+        let mut state = lock_or_err(&doc_lock)?;
         let is_referenced = state.basenote.page_order.iter().any(|pid| {
             state
                 .pages
@@ -455,16 +477,50 @@ impl DocumentSession {
                 "pdf_hash '{pdf_hash}' is not referenced by document '{doc_id}'"
             )));
         }
-        let verified = LnotePackager::verify_pdf_file(&state.package_dir, pdf_hash).map_err(
-            |err| match err {
+        let dir = state.package_dir.clone();
+        let cache = state
+            .verified_pdfs
+            .entry(pdf_hash.to_owned())
+            .or_default()
+            .clone();
+        drop(state);
+        let mut cached = lock_or_err(&cache)?;
+        let before = stamp(&dir, pdf_hash)?;
+        if *cached != Some(before) {
+            *cached = None;
+            LnotePackager::verify_pdf_file(&dir, pdf_hash).map_err(|err| match err {
                 DocError::MissingPdf(_)
                 | DocError::ChunkChecksumMismatch { .. }
                 | DocError::UnsafePath(_)
                 | DocError::CorruptPackage => corrupt_pkg(err.to_string()),
                 other => other.into(),
-            },
-        )?;
-        verified
+            })?;
+            if stamp(&dir, pdf_hash)? != before {
+                return Err(corrupt_pkg("PDF changed during verification"));
+            }
+            *cached = Some(before);
+        }
+        drop(cached);
+        let state = lock_or_err(&doc_lock)?;
+        if !state
+            .verified_pdfs
+            .get(pdf_hash)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &cache))
+            || !state.basenote.page_order.iter().any(|id| {
+                state
+                    .pages
+                    .get(id)
+                    .and_then(|p| p.pdf_pointer.as_ref())
+                    .is_some_and(|p| p.pdf_hash == pdf_hash)
+            })
+        {
+            return Err(invalid_arg("document changed during PDF verification"));
+        }
+        drop(state);
+        std::path::absolute(&dir)
+            .map_err(DocError::Io)?
+            .join("pdfs")
+            .join(format!("{pdf_hash}.pdf"))
             .to_str()
             .map(ToOwned::to_owned)
             .ok_or_else(|| corrupt_pkg("PDF path is not valid UTF-8"))
@@ -778,6 +834,26 @@ mod tests {
         let path = session
             .document_pdf_path(meta.doc_id.clone(), real_hash.clone())
             .unwrap();
+        assert!(Path::new(&path).is_absolute());
+        assert_eq!(
+            session
+                .document_pdf_path(meta.doc_id.clone(), real_hash.clone())
+                .unwrap(),
+            path
+        );
+        let mut modified = pdf_bytes.clone();
+        modified[0] = b'!';
+        fs::write(&path, modified).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        assert!(matches!(
+            session.document_pdf_path(meta.doc_id.clone(), real_hash.clone()),
+            Err(ColdCoreError::CorruptPackage { .. })
+        ));
         fs::write(&path, b"%PDF-1.7 tampered bytes").unwrap();
         assert!(matches!(
             session.document_pdf_path(meta.doc_id, real_hash),

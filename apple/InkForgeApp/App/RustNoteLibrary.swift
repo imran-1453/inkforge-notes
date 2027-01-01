@@ -4,6 +4,49 @@ import InkColdBridge
 import InkCoreFFI
 import os
 
+// UniFFI 0.28 does not emit Sendable for objects. Rust's DocumentSession is Send + Sync.
+// Only expose the thread-safe PDF operations here, without transferring any generated records.
+private final class PdfSession: @unchecked Sendable {
+    private let session: DocumentSession
+
+    init(_ session: DocumentSession) { self.session = session }
+
+    func createPdfNote(
+        title: String,
+        folderID: String?,
+        pdfFileURL: URL,
+        pages: [ImportedPdfPage]
+    ) async throws -> WorkspaceNote {
+        try Task.checkCancellation()
+        let specs = pages.map {
+            PdfPageSpecRecord(widthPt: $0.widthPt, heightPt: $0.heightPt, rotationDeg: $0.rotationDeg)
+        }
+        return try mappingErrors {
+            WorkspaceNote(try session.createDocumentFromPdf(
+                title: title,
+                folderId: folderID,
+                pdfPath: pdfFileURL.path(percentEncoded: false),
+                pages: specs
+            ))
+        }
+    }
+
+    func url(noteID: String, hash: String) async throws -> URL {
+        try Task.checkCancellation()
+        return try mappingErrors {
+            let path: String
+            do {
+                path = try session.documentPdfPath(docId: noteID, pdfHash: hash)
+            } catch ColdCoreError.InvalidArgument {
+                _ = try session.openDocument(docId: noteID)
+                path = try session.documentPdfPath(docId: noteID, pdfHash: hash)
+            }
+
+            return URL(fileURLWithPath: path)
+        }
+    }
+}
+
 /// The note library on disk: folders and notes in `meta.sqlite`, one `.lnote` package per note.
 ///
 /// Rust does the work and blocks while it does, so the actor has a queue of its own instead of a
@@ -12,6 +55,7 @@ actor RustNoteLibrary: NoteLibrary {
     private let queue = DispatchSerialQueue(label: "com.inkforge.notes.library", qos: .userInitiated)
     private let workspace: WorkspaceStore
     private let documents: DocumentSession
+    private let pdfSession: PdfSession
     nonisolated let folder: URL
     nonisolated let pictures: NotePictures?
     private let forPictures: Bool
@@ -28,6 +72,7 @@ actor RustNoteLibrary: NoteLibrary {
         self.forPictures = forPictures
         workspace = try mappingErrors { try WorkspaceStore.open(workspaceDir: path) }
         documents = try mappingErrors { try DocumentSession.open(workspaceDir: path) }
+        pdfSession = PdfSession(documents)
         // Once per app start, not each time a note is read for its picture.
         guard !forPictures else { return }
         do {
@@ -219,13 +264,9 @@ actor RustNoteLibrary: NoteLibrary {
         }
     }
 
-    fileprivate func pdfURL(noteID: String, pdfHash: String) throws -> URL {
-        let path = try mappingErrors {
-            try reopening(noteID) {
-                try documents.documentPdfPath(docId: noteID, pdfHash: pdfHash)
-            }
-        }
-        return URL(fileURLWithPath: path)
+    fileprivate func pdfURL(noteID: String, pdfHash: String) async throws -> URL {
+        let worker = pdfSession
+        return try await worker.url(noteID: noteID, hash: pdfHash)
     }
 
     fileprivate func save(_ strokes: [StoredStroke], noteID: String, pageID: String) throws {
@@ -262,18 +303,11 @@ extension RustNoteLibrary: PdfNoteImporting {
         folderID: String?,
         pdfFileURL: URL,
         pages: [ImportedPdfPage]
-    ) throws -> WorkspaceNote {
-        let specs = pages.map {
-            PdfPageSpecRecord(widthPt: $0.widthPt, heightPt: $0.heightPt, rotationDeg: $0.rotationDeg)
-        }
-        return try mappingErrors {
-            WorkspaceNote(try documents.createDocumentFromPdf(
-                title: title,
-                folderId: folderID,
-                pdfPath: pdfFileURL.path(percentEncoded: false),
-                pages: specs
-            ))
-        }
+    ) async throws -> WorkspaceNote {
+        let worker = pdfSession
+        return try await worker.createPdfNote(
+            title: title, folderID: folderID, pdfFileURL: pdfFileURL, pages: pages
+        )
     }
 }
 
