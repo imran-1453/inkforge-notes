@@ -610,6 +610,126 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(fountain.isSelected)
     }
 
+    func testImportPdfDrawOnPageTwoCloseReopenAndCompare() throws {
+        // Use a compact slide size (595x360 pt) so both pages appear on iPad without requiring
+        // a two-finger scroll gesture on a slow CI simulator.
+        let pdfURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SamplePdf-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: pdfURL) }
+
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 360))
+        let pdfData = renderer.pdfData { ctx in
+            ctx.beginPage()
+            UIColor(red: 0.12, green: 0.32, blue: 0.82, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 595, height: 76))
+            ("PDF Page 1" as NSString).draw(
+                at: CGPoint(x: 24, y: 22),
+                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 28), .foregroundColor: UIColor.white]
+            )
+
+            ctx.beginPage()
+            UIColor(red: 0.10, green: 0.54, blue: 0.28, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 595, height: 76))
+            ("PDF Page 2" as NSString).draw(
+                at: CGPoint(x: 24, y: 22),
+                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 28), .foregroundColor: UIColor.white]
+            )
+        }
+        try pdfData.write(to: pdfURL, options: .atomic)
+
+        let app = launchApp(with: ["-InkUITestImportPdf", pdfURL.path])
+        let importButton = app.buttons["workspace.importPdf"].firstMatch
+        XCTAssertTrue(importButton.waitForExistence(timeout: 30), "Import PDF button did not appear")
+        XCTAssertGreaterThan(min(importButton.frame.width, importButton.frame.height), 43.5)
+        importButton.tap()
+
+        let page1 = app.descendants(matching: .any)["editor.page.1"]
+        let page2 = app.descendants(matching: .any)["editor.page.2"]
+        XCTAssertTrue(page1.waitForExistence(timeout: 30), "PDF page 1 did not open")
+        XCTAssertTrue(page2.waitForExistence(timeout: 30), "PDF page 2 did not appear")
+        XCTAssertFalse(app.buttons["editor.paper"].exists, "PDF notes must not offer Change Paper")
+
+        // Collapse quick strip so toolbar controls never overlap page 2 during pixel comparison.
+        let strip = app.buttons["toolbar.floating.quickExtensionToggle"]
+        if strip.waitForExistence(timeout: 5) {
+            strip.tap()
+        }
+
+        // Wait (by polling, no fixed sleep) until PDF page 2's green header banner renders.
+        try waitUntil(timeout: 20, message: "PDF page 2 banner did not render") {
+            let snap = try pixels(of: page2)
+            return snap.brightness(atX: 0.5, y: 0.1) < 180
+        }
+        let page2Before = try pixels(of: page2)
+        attach(XCUIScreen.main.screenshot(), named: "27-pdf-imported")
+
+        // Draw a bold stroke on page 2 below its green header.
+        drag(on: page2, from: CGVector(dx: 0.2, dy: 0.45), to: CGVector(dx: 0.8, dy: 0.72))
+        let undo = app.buttons["editor.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 10))
+        try waitUntil(timeout: 15, message: "Undo did not enable after drawing on PDF page 2") {
+            undo.isEnabled
+        }
+        try waitUntil(timeout: 15, message: "Drawing on PDF page 2 did not appear") {
+            (try pixels(of: page2).differingPixels(from: page2Before) ?? 0) > 300
+        }
+        var stableSnapshot = try pixels(of: page2)
+        try waitUntil(timeout: 15, message: "PDF page 2 did not settle after drawing") {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.75))
+            let next = try pixels(of: page2)
+            let diff = next.differingPixels(from: stableSnapshot) ?? Int.max
+            stableSnapshot = next
+            return diff <= 50
+        }
+        let page2Drawn = stableSnapshot
+        let inkPixels = try XCTUnwrap(page2Drawn.differingPixels(from: page2Before))
+        attach(XCUIScreen.main.screenshot(), named: "28-pdf-page2-drawn")
+
+        // Close editor back to workspace and verify note card appears.
+        app.buttons["editor.back"].tap()
+        XCTAssertTrue(importButton.waitForExistence(timeout: 20), "Editor did not close back to workspace")
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "SamplePdf")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "Imported PDF note card did not appear")
+        attach(XCUIScreen.main.screenshot(), named: "29-pdf-library-card")
+
+        // Cold restart without the import argument, reopen the note, and verify page 2 matches.
+        app.terminate()
+        let relaunched = launchApp()
+        let reopenedCard = relaunched.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "SamplePdf")
+        ).firstMatch
+        XCTAssertTrue(reopenedCard.waitForExistence(timeout: 30), "PDF note missing after relaunch")
+        reopenedCard.tap()
+
+        let reopenedPage2 = relaunched.descendants(matching: .any)["editor.page.2"]
+        XCTAssertTrue(reopenedPage2.waitForExistence(timeout: 30), "PDF page 2 did not reopen")
+        let reopenedStrip = relaunched.buttons["toolbar.floating.quickExtensionToggle"]
+        if reopenedStrip.waitForExistence(timeout: 5) {
+            reopenedStrip.tap()
+        }
+        try assertPage(
+            reopenedPage2,
+            looksLike: page2Drawn,
+            within: max(inkPixels / 8, 200),
+            "Reopened PDF page 2 does not match saved PDF + ink"
+        )
+        attach(XCUIScreen.main.screenshot(), named: "30-pdf-page2-reopened")
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval,
+        message: String,
+        line: UInt = #line,
+        condition: () throws -> Bool
+    ) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if try condition() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(try condition(), message, line: line)
+    }
+
     private func toggleRuler(in app: XCUIApplication) {
         let visible = app.buttons["editor.ruler"]
         if visible.isHittable {

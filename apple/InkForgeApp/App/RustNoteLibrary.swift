@@ -140,7 +140,8 @@ actor RustNoteLibrary: NoteLibrary {
                 id: $0.pageId,
                 size: CGSize(width: CGFloat($0.widthPt), height: CGFloat($0.heightPt)),
                 // Paper that cannot be read is shown blank. The note itself must open.
-                paper: try? PaperTemplate(json: $0.templateSpecJson)
+                paper: $0.pdfPointer == nil ? (try? PaperTemplate(json: $0.templateSpecJson)) : nil,
+                pdf: $0.pdfPointer.map { NotePdfPage(pdfHash: $0.pdfHash, pageIndex: Int($0.pageIndex)) }
             )
         }
     }
@@ -218,6 +219,15 @@ actor RustNoteLibrary: NoteLibrary {
         }
     }
 
+    fileprivate func pdfURL(noteID: String, pdfHash: String) throws -> URL {
+        let path = try mappingErrors {
+            try reopening(noteID) {
+                try documents.documentPdfPath(docId: noteID, pdfHash: pdfHash)
+            }
+        }
+        return URL(fileURLWithPath: path)
+    }
+
     fileprivate func save(_ strokes: [StoredStroke], noteID: String, pageID: String) throws {
         do {
             let records = strokes.map(PageStrokeRecord.init)
@@ -246,7 +256,28 @@ extension RustNoteLibrary: TemplatedNoteCreating {
     }
 }
 
-private struct RustNoteDocument: PaperNoteDocument {
+extension RustNoteLibrary: PdfNoteImporting {
+    func createPdfNote(
+        title: String,
+        folderID: String?,
+        pdfFileURL: URL,
+        pages: [ImportedPdfPage]
+    ) throws -> WorkspaceNote {
+        let specs = pages.map {
+            PdfPageSpecRecord(widthPt: $0.widthPt, heightPt: $0.heightPt, rotationDeg: $0.rotationDeg)
+        }
+        return try mappingErrors {
+            WorkspaceNote(try documents.createDocumentFromPdf(
+                title: title,
+                folderId: folderID,
+                pdfPath: pdfFileURL.path(percentEncoded: false),
+                pages: specs
+            ))
+        }
+    }
+}
+
+private struct RustNoteDocument: PaperNoteDocument, PdfBackedNoteDocument {
     let id: String
     let pages: [NotePage]
     let library: RustNoteLibrary
@@ -268,6 +299,10 @@ private struct RustNoteDocument: PaperNoteDocument {
 
     func stepPaper(redo: Bool) async throws -> [NotePage] {
         try await library.stepPaper(noteID: id, actorID: actorID, redo: redo)
+    }
+
+    func pdfURL(forHash pdfHash: String) async throws -> URL {
+        try await library.pdfURL(noteID: id, pdfHash: pdfHash)
     }
 }
 
