@@ -269,19 +269,11 @@ public enum InkTheme: Sendable {
 
     public static let paperPureWhite = InkRGBA(hex: 0xFFFFFF)
     public static let paperWarmCream = InkRGBA(hex: 0xFFFEEA)
-    public static let paperSmartDark = InkRGBA(hex: 0x121315)
+    public static let paperSmartDark = InkRGBA(hex: 0x14161A)
+    public static let inkSmartLight = InkRGBA(hex: 0xEAECEF)
 
-    /// Interpolates continuously between Pure White (`#FFFFFF`, warmth = 0.0) and Warm Cream (`#FFFEEA`, warmth = 1.0),
-    /// or returns OKLab Smart Dark Paper (`#121315`) when `smartDarkEnabled` is active.
     public static func paperPreviewColor(warmth: Float, smartDarkEnabled: Bool) -> Color {
-        if smartDarkEnabled {
-            return paperSmartDark.color
-        }
-        let clamped = Double(min(max(warmth, 0.0), 1.0))
-        let r = paperPureWhite.r + (paperWarmCream.r - paperPureWhite.r) * clamped
-        let g = paperPureWhite.g + (paperWarmCream.g - paperPureWhite.g) * clamped
-        let b = paperPureWhite.b + (paperWarmCream.b - paperPureWhite.b) * clamped
-        return Color(red: r, green: g, blue: b)
+        PaperTone(dark: smartDarkEnabled, warmth: warmth).paper.color
     }
 
     // MARK: - Corner Radii (Spec 09 §8.3)

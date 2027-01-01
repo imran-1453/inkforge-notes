@@ -69,6 +69,7 @@ public final class TiledInkDrawer: NSObject, Sendable {
     private let source: any PageInkSource
     private let plane: InkPlane
     private let renderer: any StrokeRendering
+    private let darkPaper: Bool
     private let census: CanvasCensus
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -76,11 +77,13 @@ public final class TiledInkDrawer: NSObject, Sendable {
         source: any PageInkSource,
         plane: InkPlane,
         renderer: any StrokeRendering,
-        census: CanvasCensus = .shared
+        census: CanvasCensus = .shared,
+        darkPaper: Bool = false
     ) {
         self.source = source
         self.plane = plane
         self.renderer = renderer
+        self.darkPaper = darkPaper
         self.census = census
         super.init()
     }
@@ -126,7 +129,9 @@ public final class TiledInkDrawer: NSObject, Sendable {
             let strokes = source.strokes(in: tile.queryRect, plane: plane)
             if mayRestart, activeGeneration() != generation { continue }
             if !strokes.isEmpty {
-                guard let image = try? renderer.image(of: strokes, in: tile.region) else { continue }
+                var region = tile.region
+                region.darkPaper = darkPaper
+                guard let image = try? renderer.image(of: strokes, in: region) else { continue }
                 if mayRestart, activeGeneration() != generation { continue }
                 tile.draw(image, in: context)
             }

@@ -90,6 +90,8 @@ public struct RenderRegion: Sendable, Equatable {
     public let scale: CGFloat
     public let pixelWidth: Int
     public let pixelHeight: Int
+    /// Copied into each display job. Export and thumbnails keep the original palette.
+    var darkPaper = false
 
     public init(origin: CGPoint, scale: CGFloat, pixelWidth: Int, pixelHeight: Int) {
         self.origin = origin

@@ -172,8 +172,8 @@ public struct QuickCreateNoteSheet: View {
                         .font(.headline)
                         .foregroundStyle(
                             viewModel.appearanceConfig.smart_dark_paper_enabled
-                                ? Color.white
-                                : InkTheme.textPrimary
+                                ? InkTheme.inkSmartLight.color
+                                : InkTheme.paperSmartDark.color
                         )
                 }
             }

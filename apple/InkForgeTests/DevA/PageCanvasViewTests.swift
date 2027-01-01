@@ -224,7 +224,7 @@ final class PageCanvasViewTests: XCTestCase {
         let stage = try await Stage()
         for isDark in [false, true] {
             let paper = isDark ? "dark" : "light"
-            let pen: UInt32 = isDark ? 0xFFFF_FFFF : 0xFF00_0000
+            let pen: UInt32 = 0xFF00_0000
             var strokes = [
                 try stage.line(id: 1, width: 12, rgba: pen, from: [40, 60], to: [360, 60]),
                 try stage.line(id: 2, width: 12, rgba: 0xFFC8_3C1E, from: [40, 100], to: [360, 100]),
@@ -246,9 +246,9 @@ final class PageCanvasViewTests: XCTestCase {
                 let penAlone = picture.color(at: stage.windowPoint(CGPoint(x: 160, y: 60)))
                 let marked = picture.color(at: stage.windowPoint(CGPoint(x: 200, y: 80)))
                 let plain = picture.color(at: stage.windowPoint(CGPoint(x: 160, y: 80)))
-                let penColor = SIMD3<Float>(repeating: isDark ? 1 : 0)
-                let paperColor = SIMD3<Float>(repeating: isDark ? 0 : 1)
-                let markedColor: SIMD3<Float> = isDark ? [0.4, 0.35, 0] : [1, 0.95, 0.6]
+                let penColor: SIMD3<Float> = isDark ? SIMD3(234, 236, 239) / 255 : .zero
+                let paperColor: SIMD3<Float> = isDark ? SIMD3(20, 22, 26) / 255 : SIMD3(repeating: 1)
+                let markedColor: SIMD3<Float> = isDark ? [0.45, 0.40, 0.06] : [1, 0.95, 0.6]
                 assertClose(crossing, penColor, "pen below highlighter, \(paper), zoom \(zoom)")
                 assertClose(penAlone, penColor, "pen, \(paper), zoom \(zoom)")
                 assertClose(marked, markedColor, "highlighter, \(paper), zoom \(zoom)")
@@ -256,6 +256,37 @@ final class PageCanvasViewTests: XCTestCase {
             }
             stage.zoom(to: 1, around: CGPoint(x: 200, y: 150))
         }
+    }
+
+    func testDarkStrokeMatchesLiveBaseAndRedrawnTiles() async throws {
+        let stage = try await Stage()
+        let source = PageInk([])
+        stage.show(source, isDark: false)
+        stage.page.setTone(PaperTone(dark: true))
+        await stage.settle()
+        let line = try stage.line(id: 1, width: 16, rgba: 0xFF00_00FF, from: [40, 150], to: [360, 150])
+        let point = stage.windowPoint(CGPoint(x: 200, y: 150))
+        func redPixel() -> SIMD3<Float>? {
+            guard let color = try? stage.snapshot().color(at: point), color.x > color.y + 0.3 else { return nil }
+            return color
+        }
+        XCTAssertTrue(stage.page.beginStroke(role: .ink))
+        XCTAssertTrue(try stage.drawFrame(line))
+        let visible = await eventually { redPixel() != nil }
+        XCTAssertTrue(visible)
+        let live = try XCTUnwrap(redPixel())
+        stage.finish(line, in: source)
+        let loaded = await eventually { stage.page.canvas?.showsBase == true }
+        XCTAssertTrue(loaded)
+        assertClose(try XCTUnwrap(redPixel()), live, "lift", within: 0.015)
+        let tiled = await eventually { stage.page.canvas == nil && redPixel() != nil }
+        XCTAssertTrue(tiled)
+        assertClose(try XCTUnwrap(redPixel()), live, "tiles", within: 0.015)
+        stage.page.setTone(PaperTone(warmth: 1))
+        let original = await eventually { (redPixel()?.x ?? 0) > 0.97 }
+        XCTAssertTrue(original)
+        let paper = try stage.snapshot().color(at: stage.windowPoint(CGPoint(x: 200, y: 100)))
+        assertClose(paper, SIMD3(255, 254, 234) / 255, "cream", within: 0.02)
     }
 
     /// The highlighter must look the same while drawing, after the pen lift and in the tiles.
@@ -397,7 +428,7 @@ private final class Stage {
 
     func show(_ source: PageInk, isDark: Bool) {
         revision += 1
-        page.paperColor = isDark ? .black : .white
+        page.setTone(PaperTone(dark: isDark))
         page.setInk(source, revision: revision, pageSize: Self.pageSize)
         page.isVisible = true
         zoom(to: 1, around: CGPoint(x: Self.pageSize.width / 2, y: Self.pageSize.height / 2))

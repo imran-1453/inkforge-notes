@@ -5,7 +5,7 @@ import os
 
 private let log = Logger(subsystem: "com.inkforge.notes", category: "Appearance")
 
-/// Light or dark and the accent color. All windows share one, so they always look the same.
+/// Appearance and paper tone are shared by every window.
 @MainActor
 @Observable
 public final class AppearanceSettings {
@@ -14,6 +14,7 @@ public final class AppearanceSettings {
 
     @ObservationIgnored private let storage: AppearanceStorage?
     @ObservationIgnored private var lastSave: Task<Void, Never>?
+    @ObservationIgnored private var revision: UInt64 = 0
 
     /// Without a `storage` they are kept in memory only (previews and tests).
     init(
@@ -26,13 +27,16 @@ public final class AppearanceSettings {
         self.paperDefaults = paperDefaults
     }
 
-    /// Writes in the background, in the order of the calls.
+    /// Serialize writes, coalescing intermediate slider values while the store is busy.
     func save(onFailure: @escaping @MainActor (any Error) -> Void) {
         guard let storage else { return }
         let config = config
         let previous = lastSave
+        revision &+= 1
+        let ticket = revision
         lastSave = Task {
             await previous?.value
+            guard ticket == revision else { return }
             do {
                 try await storage.save(config)
             } catch {

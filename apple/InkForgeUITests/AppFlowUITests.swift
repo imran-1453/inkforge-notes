@@ -98,6 +98,70 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertLessThan(try brightnessOfTheBackground(), 80, "The editor is light")
     }
 
+    func testSmartPaperKeepsTheThreeInksAcrossReopening() throws {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 45))
+        let page = createNote(in: app)
+        let red = app.buttons["quickStrip.color.2"]
+        let marker = app.buttons["penCase.slot.slot-highlighter-yellow"]
+        XCTAssertTrue(red.waitForExistence(timeout: 30))
+        XCTAssertTrue(page.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        func draw(_ y: CGFloat) {
+            drag(on: page, from: CGVector(dx: 0.2, dy: y), to: CGVector(dx: 0.72, dy: y + 0.02))
+        }
+        draw(0.18)
+        XCTAssertTrue(app.buttons["editor.undo"].wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        red.tap()
+        XCTAssertTrue(red.wait(for: \.isSelected, toEqual: true, timeout: 15))
+        draw(0.28)
+        marker.tap()
+        XCTAssertTrue(marker.wait(for: \.isSelected, toEqual: true, timeout: 15))
+        draw(0.38)
+
+        for tone in ["light", "dark", "warm"] {
+            if tone != "light" {
+                app.buttons["editor.back"].tap()
+                XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+                let settings = app.buttons["Open workspace settings"].firstMatch
+                showSidebar(in: app, with: settings)
+                settings.tap()
+                let toggle = app.switches["settings.smartPaper"].firstMatch
+                if !toggle.waitForExistence(timeout: 10) {
+                    app.staticTexts["Appearance & Icons"].firstMatch.tap()
+                    XCTAssertTrue(toggle.waitForExistence(timeout: 20))
+                }
+                let slider = app.sliders["settings.warmth"].firstMatch
+                if !toggle.isHittable { app.buttons["Dark"].firstMatch.swipeUp() }
+                XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 20))
+                toggle.tap()
+                XCTAssertTrue(slider.waitForExistence(timeout: 20))
+                XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: tone == "warm", timeout: 20))
+                if tone == "warm" {
+                    if !slider.isHittable { toggle.swipeUp() }
+                    XCTAssertTrue(slider.wait(for: \.isHittable, toEqual: true, timeout: 20))
+                    slider.adjust(toNormalizedSliderPosition: 1)
+                }
+                app.buttons["Done"].firstMatch.tap()
+                XCTAssertTrue(toggle.waitForNonExistence(timeout: 20))
+                if !newNote.isHittable { closeSidebar(in: app) }
+                let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+                XCTAssertTrue(note.wait(for: \.isHittable, toEqual: true, timeout: 30))
+                note.tap()
+                XCTAssertTrue(page.waitForExistence(timeout: 30))
+            }
+            let deadline = Date().addingTimeInterval(40)
+            var ready = false
+            repeat {
+                ready = try autoreleasepool {
+                    try pixels(of: page).showsInks(dark: tone == "dark", warm: tone == "warm")
+                }
+            } while !ready && Date() < deadline
+            attach(XCUIScreen.main.screenshot(), named: "paper-\(tone)")
+            XCTAssertTrue(ready, "Missing paper or ink in \(tone)")
+        }
+    }
+
     func testPerformancePanelMeasuresTheDrawing() throws {
         let app = launchApp(with: ["-ShowPerformancePanel", "YES"])
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
@@ -739,6 +803,24 @@ private struct Pixels {
     func brightness(atX x: Double, y: Double) -> Int {
         let index = 4 * (Int(y * Double(height)) * width + Int(x * Double(width)))
         return bytes[index..<index + 3].reduce(0) { $0 + Int($1) } / 3
+    }
+
+    /// Sample the centre of the page, clear of the floating tools. The bottom may be clipped.
+    func showsInks(dark: Bool, warm: Bool) -> Bool {
+        var paper = 0, pen = 0, red = 0, yellow = 0
+        for y in 0..<(height * 2 / 3) {
+            for x in stride(from: width / 3, to: width * 3 / 5, by: 5) {
+                let index = 4 * (y * width + x)
+                let r = Int(bytes[index]), g = Int(bytes[index + 1]), b = Int(bytes[index + 2])
+                if dark ? max(r, g, b) < 45 : (r > 245 && g > 245 && (warm ? b < 244 : b > 248)) {
+                    paper += 1
+                }
+                if dark ? min(r, g, b) > 145 : max(r, g, b) < 95 { pen += 1 }
+                if r > g + 55 && r > b + 55 { red += 1 }
+                if r > b + 35 && g > b + 28 { yellow += 1 }
+            }
+        }
+        return paper > width * height / 80 && min(pen, red, yellow) > 25
     }
 
     /// Pixels that differ clearly, so that anti-aliasing does not count. `nil` for another size.

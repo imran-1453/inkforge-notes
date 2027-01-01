@@ -16,6 +16,7 @@ public final class VectorTemporaryLayer: CALayer {
         let rect: CGRect
         let scale: CGFloat
         let revision: UInt64
+        let darkPaper: Bool
 
         func covers(_ visible: CGRect, scale: CGFloat, revision: UInt64) -> Bool {
             revision == self.revision
@@ -95,19 +96,20 @@ public final class VectorTemporaryLayer: CALayer {
         revision: UInt64,
         source: any PageInkSource,
         renderer: any StrokeRendering,
-        budget: any BitmapBudget
+        budget: any BitmapBudget,
+        darkPaper: Bool = false
     ) {
         let visible = visibleRect.intersection(pageBounds)
         guard !visible.isEmpty else {
             clear()
             return
         }
-        if let request, request.covers(visible, scale: scale, revision: revision) { return }
+        if let request, request.darkPaper == darkPaper, request.covers(visible, scale: scale, revision: revision) { return }
 
         let expanded = visibleRect
             .insetBy(dx: -visibleRect.width * Self.margin, dy: -visibleRect.height * Self.margin)
             .intersection(pageBounds)
-        let newRequest = Request(rect: expanded, scale: scale, revision: revision)
+        let newRequest = Request(rect: expanded, scale: scale, revision: revision, darkPaper: darkPaper)
         let wantedScale = max(scale, Self.minimumScale)
         guard let safeScale = BitmapLimits.clampedScale(
             wantedScale,
@@ -126,7 +128,8 @@ public final class VectorTemporaryLayer: CALayer {
 
         request = newRequest
         let ticket = takeTicket()
-        let region = RenderRegion(covering: expanded, scale: safeScale)
+        var region = RenderRegion(covering: expanded, scale: safeScale)
+        region.darkPaper = darkPaper
         let queue = self.queue
         let latestTicket = self.latestTicket
         Task { @MainActor [weak self] in
