@@ -42,14 +42,13 @@ public struct PdfPasswordSheet: View {
                             .foregroundStyle(InkTheme.textPrimary)
                             .lineLimit(2)
 
-                        Text("Enter the PDF password to import it. The password is used once and never stored.")
+                        Text("Enter the password to import this PDF. It is used once and never stored. The note keeps a copy that opens without a password.")
                             .font(.subheadline)
                             .foregroundStyle(InkTheme.textSecondary)
                     }
                 }
 
                 SecureField("Password", text: $password)
-                    .textContentType(.password)
                     .submitLabel(.done)
                     .focused($isFieldFocused)
                     .padding(.horizontal, 12)
