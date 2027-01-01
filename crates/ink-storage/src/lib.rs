@@ -168,6 +168,26 @@ impl StorageEngine {
         doc_repo::create_document_with_page(self.db.conn_mut(), new_doc, first_page)
     }
 
+    pub fn create_document_with_pages(
+        &mut self,
+        new_doc: &NewDocument,
+        pages: &[PageRow],
+    ) -> Result<DocumentRow, StorageError> {
+        doc_repo::create_document_with_pages(self.db.conn_mut(), new_doc, pages)
+    }
+
+    pub fn record_pending_package_import(&mut self, doc_id: &str) -> Result<(), StorageError> {
+        doc_repo::record_pending_package_import(self.db.conn_mut(), doc_id)
+    }
+
+    pub fn clear_pending_package_import(&self, doc_id: &str) -> Result<(), StorageError> {
+        doc_repo::clear_pending_package_import(self.db.conn(), doc_id)
+    }
+
+    pub fn list_pending_package_imports(&self) -> Result<Vec<String>, StorageError> {
+        doc_repo::list_pending_package_imports(self.db.conn())
+    }
+
     pub fn get_document(&self, doc_id: &str) -> Result<Option<DocumentRow>, StorageError> {
         doc_repo::get_document(self.db.conn(), doc_id)
     }

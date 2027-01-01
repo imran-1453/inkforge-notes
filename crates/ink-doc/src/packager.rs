@@ -88,6 +88,19 @@ impl LnotePackager {
         base: &BaseNoteMeta,
         first_page: &PageRecord,
     ) -> Result<LnoteManifest, DocError> {
+        Self::create_with_pages(package_dir, base, std::slice::from_ref(first_page))
+    }
+
+    /// Creates a fresh generation-1 `.lnote` `packageV2` container at `package_dir` with one or
+    /// more initial pages (for example, an imported multi-page PDF note).
+    ///
+    /// Any PDF blobs referenced by `pages` must already be present in `pdfs/<sha256>.pdf` before
+    /// calling this method so `manifest.lnm` records the accurate `pdfCount`.
+    pub fn create_with_pages(
+        package_dir: &Path,
+        base: &BaseNoteMeta,
+        pages: &[PageRecord],
+    ) -> Result<LnoteManifest, DocError> {
         require_plain(package_dir)?;
         require_plain_base(base)?;
         if package_dir.join("manifest.lnm").exists() {
@@ -96,45 +109,66 @@ impl LnotePackager {
                 "manifest.lnm already exists",
             )));
         }
+        if pages.is_empty() {
+            return Err(DocError::MalformedBaseNote(
+                "create_with_pages requires at least one page".to_owned(),
+            ));
+        }
 
-        first_page.validate()?;
-
-        let mut locked_page = first_page.clone();
-        locked_page.stroke_count_before_saving = locked_page.total_stroke_count();
+        let mut locked_pages = Vec::with_capacity(pages.len());
+        let mut seen_ids = BTreeSet::new();
+        let mut total_strokes = 0u64;
+        for page in pages {
+            page.validate()?;
+            if !seen_ids.insert(page.id.clone()) {
+                return Err(DocError::MalformedBaseNote(format!(
+                    "duplicate page id '{}'",
+                    page.id
+                )));
+            }
+            let mut locked = page.clone();
+            locked.stroke_count_before_saving = locked.total_stroke_count();
+            total_strokes =
+                total_strokes.saturating_add(u64::from(locked.stroke_count_before_saving));
+            locked_pages.push(locked);
+        }
 
         let mut updated_base = base.clone();
-        if !updated_base
-            .page_order
-            .iter()
-            .any(|id| id == &locked_page.id)
-        {
-            updated_base.page_order.push(locked_page.id.clone());
+        for page in &locked_pages {
+            if !updated_base.page_order.iter().any(|id| id == &page.id) {
+                updated_base.page_order.push(page.id.clone());
+            }
         }
         updated_base
             .page_generations
             .retain(|id, _| updated_base.page_order.iter().any(|p| p == id));
-        updated_base
-            .page_generations
-            .insert(locked_page.id.clone(), 1);
-        updated_base.stroke_count_before_saving = u64::from(locked_page.stroke_count_before_saving);
+        for page in &locked_pages {
+            updated_base.page_generations.insert(page.id.clone(), 1);
+        }
+        updated_base.stroke_count_before_saving = total_strokes;
         updated_base.validate()?;
 
-        let page_bytes = serde_json::to_vec(&locked_page)
-            .map_err(|err| DocError::MalformedPage(locked_page.id.clone(), err.to_string()))?;
+        let mut serialized_pages = Vec::with_capacity(locked_pages.len());
+        let mut required_bytes = 4096u64;
+        for page in &locked_pages {
+            let bytes = serde_json::to_vec(page)
+                .map_err(|err| DocError::MalformedPage(page.id.clone(), err.to_string()))?;
+            required_bytes = required_bytes.saturating_add(bytes.len() as u64);
+            serialized_pages.push((page, bytes));
+        }
         let basenote_bytes = serde_json::to_vec(&updated_base)
             .map_err(|err| DocError::MalformedBaseNote(err.to_string()))?;
-
-        let required_bytes = (page_bytes.len() as u64)
-            .saturating_add(basenote_bytes.len() as u64)
-            .saturating_add(4096);
+        required_bytes = required_bytes.saturating_add(basenote_bytes.len() as u64);
         atomic_io::ensure_disk_space(package_dir, required_bytes)?;
 
         ensure_package_dirs(package_dir)?;
 
-        let page_path = package_dir
-            .join("pages")
-            .join(page_filename(&locked_page.id, Some(1)));
-        atomic_io::write_atomic(&page_path, &page_bytes)?;
+        for (page, page_bytes) in &serialized_pages {
+            let page_path = package_dir
+                .join("pages")
+                .join(page_filename(&page.id, Some(1)));
+            atomic_io::write_atomic(&page_path, page_bytes)?;
+        }
 
         let basenote_path = package_dir.join(basenote_filename(Some(1)));
         atomic_io::write_atomic(&basenote_path, &basenote_bytes)?;
@@ -433,6 +467,23 @@ impl LnotePackager {
     /// Deduplicates `pdf_bytes` by SHA-256 into `pdfs/<sha256>.pdf` with 0-byte growth on duplicates.
     pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
         chunk_store::put_pdf_dedup(package_dir, pdf_bytes)
+    }
+
+    /// Streams a local PDF file into `pdfs/<sha256>.pdf`, enforcing size, header, symlink, and
+    /// SHA-256 deduplication checks without reading the whole PDF into memory.
+    pub fn put_pdf_from_file_dedup(
+        package_dir: &Path,
+        source_path: &Path,
+    ) -> Result<Sha256Hex, DocError> {
+        chunk_store::put_pdf_from_file_dedup(package_dir, source_path)
+    }
+
+    /// Verifies `pdfs/<pdf_hash>.pdf` exists without links and matches its SHA-256 digest.
+    pub fn verify_pdf_file(
+        package_dir: &Path,
+        pdf_hash: &str,
+    ) -> Result<std::path::PathBuf, DocError> {
+        chunk_store::verify_pdf_file(package_dir, pdf_hash)
     }
 
     /// Collects all chunk and PDF hashes referenced by the active `basenote` and all pages in
