@@ -14,6 +14,9 @@ struct EditorScreen: View {
     private let onClose: () -> Void
 
     @AppStorage(AppHealth.showsPanelKey) private var showsPerformancePanel = false
+    @AppStorage("InkViewportMode") private var mode = ViewportMode.verticalContinuous
+    @State private var viewport = EditorViewport()
+    @State private var showingAppearance = false
     @StateObject private var pages: EditorPages
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLeaving = false
@@ -55,6 +58,7 @@ struct EditorScreen: View {
 
     private var isLockedAway: Bool { isInVault && vault.status != .unlocked }
     private var showsVaultCover: Bool { isInVault && (isLockedAway || scenePhase != .active) }
+    private var reading: Bool { tools.toolbar.payload.reading_focus_mode }
     private var isInputAvailable: Bool { !isLeaving && !showsVaultCover && eyedropper == nil }
 
     private var accentTheme: InkAccentTheme {
@@ -143,6 +147,7 @@ struct EditorScreen: View {
             ) {
                 PageScrollView(
                     pages: pages, tools: tools, palmRejection: palmRejection, inputReference: inputReference,
+                    viewport: viewport, mode: mode, reading: reading,
                     isEnabled: isInputAvailable, showsRuler: showsRuler,
                     openColorPicker: { slotID in
                         openPopup(.toolPanel(slotID: slotID, initial: .colorPicker(fromSettings: false)), anchor: .quickStrip)
@@ -155,7 +160,13 @@ struct EditorScreen: View {
                 }
             }
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
-                .background { keyboardShortcuts }
+                .background { if !reading { keyboardShortcuts } }
+                .overlay(alignment: .bottom) {
+                    if !reading && isInputAvailable {
+                        ZoomLockView(viewport: viewport)
+                            .padding(.bottom, tools.toolbar.dockEdge == .bottom ? 128 : 16)
+                    }
+                }
                 .environment(\.toolbarFrameReporter) { [toolbarFrames] id, frame in
                     if frame.isEmpty {
                         toolbarFrames.frames.removeValue(forKey: id)
@@ -186,17 +197,18 @@ struct EditorScreen: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if showsPerformancePanel {
+                    if showsPerformancePanel && !reading {
                         TelemetryHUD(model: telemetry).padding()
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if pages.showsLowMemoryNotice {
+                    if pages.showsLowMemoryNotice && !reading {
                         lowMemoryNotice
                     }
                 }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar(reading ? .hidden : .visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
@@ -206,6 +218,28 @@ struct EditorScreen: View {
                         }
                         .disabled(isLeaving)
                         .accessibilityIdentifier("editor.back")
+                    }
+                    if pages.notePages.count > 1 {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            PageIndicatorView(viewport: viewport, count: pages.notePages.count)
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingAppearance = true } label: {
+                            Image(systemName: "circle.lefthalf.filled").inkMinimumTapTarget()
+                        }
+                        .accessibilityLabel("Appearance & Eye Care")
+                        .accessibilityIdentifier("editor.appearance")
+                        .popover(isPresented: $showingAppearance) {
+                            AppearanceEyeCarePopover(appearance: appearance)
+                                .tint(accentTheme.override.primaryColor)
+                                .preferredColorScheme(preferredColorScheme)
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ViewportMenu(mode: $mode, viewport: viewport) {
+                            tools.toolbar.setReadingFocusMode(true)
+                        }
                     }
                     if pages.hasSaveFailed {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -223,6 +257,7 @@ struct EditorScreen: View {
                     Text("Keep the note open to try again, for example after freeing some storage.")
                 }
         }
+        .statusBarHidden(reading)
         .alert("Could Not Restore the Change", isPresented: $pages.historyError) {
             Button("OK", role: .cancel) {}
         }
@@ -253,7 +288,12 @@ struct EditorScreen: View {
             if isLocked { closeLockedNote() }
         }
         .onChange(of: tools.toolbar.payload.reading_focus_mode) { _, isReading in
-            if isReading { activePopup = nil }
+            if isReading {
+                activePopup = nil
+                showingAppearance = false
+                eyedropper = nil
+                isChoosingPaper = false
+            }
         }
         .task {
             // Rust locks the vault by itself after some time and cannot tell the screen.
@@ -690,6 +730,8 @@ final class EditorPages: ObservableObject {
     private var toolUpdates: AnyCancellable?
     private var hasShownLowMemoryNotice = false
     private var tone: PaperTone
+    let engineBudget = LiveEngineBudget()
+    private let pageIndices: [String: Int]
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
     private var pdfAdapters: [String: any PdfEngineAdapter] = [:]
@@ -712,7 +754,11 @@ final class EditorPages: ObservableObject {
         self.tools = tools
         self.telemetry = telemetry
         self.memory = memory
-        notePages = document.pages
+        let pages = document.pages
+        notePages = pages
+        pageIndices = Dictionary(
+            pages.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }
+        )
         memoryRelief = MemoryRelief(memory: memory, label: "Pages off screen") { [weak self] in
             await self?.relieveMemory(openWindowCount: UIApplication.shared.connectedScenes.count)
         }
@@ -730,7 +776,7 @@ final class EditorPages: ObservableObject {
 
     var loadError: (any Error)? {
         if let pdfLoadError { return pdfLoadError }
-        for page in alive.values {
+        for (id, page) in alive where onScreen.contains(id) {
             if case .failed(let error) = page.session.loadState { return error }
         }
         return nil
@@ -772,8 +818,9 @@ final class EditorPages: ObservableObject {
                 await session.waitForLoad()
                 guard !Task.isCancelled else { return }
                 guard case .ready = session.loadState, alive[target.id]?.session === session else {
-                    if !onScreen.contains(target.id), target.id != lastEditedID,
+                    if !onScreen.contains(target.id), case .saved = session.saveState,
                        alive[target.id]?.session === session {
+                        alive[target.id]?.clearPdfBackground()
                         session.close()
                         alive[target.id] = nil
                     }
@@ -820,8 +867,10 @@ final class EditorPages: ObservableObject {
 
     private func endStep() {
         pendingStep = nil
+        let id = loadingHistoryPageID
         loadingHistoryPageID = nil
         historyBusy = false
+        if let id, !onScreen.contains(id) { release(id) }
     }
 
     private func forgetPaperSteps() {
@@ -835,13 +884,7 @@ final class EditorPages: ObservableObject {
     }
 
     private func didEdit(_ id: String) {
-        guard lastEditedID != id else { return }
-        let previous = lastEditedID
-        lastEditedID = id
-        // It stayed alive only for undo.
-        if let previous, !onScreen.contains(previous) {
-            release(previous)
-        }
+        if lastEditedID != id { lastEditedID = id }
     }
 
     // MARK: - Pages
@@ -868,9 +911,13 @@ final class EditorPages: ObservableObject {
     }
 
     private func page(for notePage: NotePage) -> EditorPage {
-        if let page = alive[notePage.id] { return page }
+        if let page = alive[notePage.id] {
+            page.session.open()
+            return page
+        }
 
         let session = EditorSession(document: document, page: notePage, resources: resources)
+        session.engineBudget = engineBudget
         let canvas = PageCanvasView(resources: resources)
         canvas.setTone(displayTone(of: notePage))
         let page = EditorPage(session: session, canvas: canvas)
@@ -893,46 +940,57 @@ final class EditorPages: ObservableObject {
         session.attach(to: canvas)
         session.open()
         // Only now: the call may come from inside a view update, which must not publish.
-        page.changes = session.objectWillChange.sink { [weak self] _ in
-            self?.sessionChanges += 1
+        page.changes = session.objectWillChange.sink { [weak self, weak page] _ in
+            guard let self else { return }
+            sessionChanges += 1
+            guard !onScreen.contains(notePage.id) else { return }
+            // A background retry may have succeeded. Read the new state after willChange.
+            Task { @MainActor [weak self, weak page] in
+                if let page { self?.discardIfSaved(notePage.id, page) }
+            }
         }
         alive[notePage.id] = page
         showPaper(onPage: notePage.id)
         return page
     }
 
-    /// Saves a page that left the screen and lets go of it. One that cannot be saved is kept, and
-    /// so is the last edited one, so the first undo needs no reload.
+    /// Clean pages leave synchronously, even if their load has not finished. Dirty pages
+    /// keep their ink through save failures, without tying up an engine for each failed write.
     func release(_ id: String) {
         onScreen.remove(id)
-        guard let page = alive[id] else { return }
+        guard let page = alive[id], id != loadingHistoryPageID else { return }
+        let session = page.session
+        if id != lastEditedID, !session.isDrawing, case .saved = session.saveState {
+            discardIfSaved(id, page)
+            return
+        }
+        // Let undo in the same event reuse the session before detaching the input state.
         Task {
-            guard await page.session.flush(), !onScreen.contains(id), id != lastEditedID,
-                  id != loadingHistoryPageID, alive[id] === page
-            else { return }
-            page.clearPdfBackground()
-            page.session.close()
-            alive[id] = nil
+            guard !onScreen.contains(id), alive[id] === page, id != loadingHistoryPageID else { return }
+            session.park()
+            if await session.flush() {
+                discardIfSaved(id, page)
+            } else if !onScreen.contains(id), id != loadingHistoryPageID, alive[id] === page {
+                // A lasso worker may have held the engine during the first park attempt.
+                session.park()
+            }
         }
     }
 
-    /// The system needs memory, or it ends the app. The page that is alive only for undo goes,
-    /// unless its ink cannot be saved.
+    private func discardIfSaved(_ id: String, _ page: EditorPage) {
+        guard !onScreen.contains(id), id != loadingHistoryPageID, alive[id] === page,
+              !page.session.isDrawing, case .saved = page.session.saveState else { return }
+        page.clearPdfBackground()
+        page.session.close()
+        alive[id] = nil
+    }
+
+    /// Evict the last edit too, retaining its independent undo records.
     func relieveMemory(openWindowCount: Int) async {
-        if !historyBusy, let id = lastEditedID, !onScreen.contains(id), let page = alive[id],
-           await page.session.flush(), id == lastEditedID, !onScreen.contains(id),
-           !historyBusy, alive[id] === page {
-            // Drop undo data for evicted ink under memory pressure.
-            func evicted(_ step: Step) -> Bool {
-                if case .ink = step.edit { return step.pageID == id }
-                return false
-            }
-            past.removeAll(where: evicted)
-            future.removeAll(where: evicted)
-            page.clearPdfBackground()
-            page.session.close()
-            alive[id] = nil
-            lastEditedID = nil
+        for (id, page) in alive where !onScreen.contains(id) && id != loadingHistoryPageID {
+            guard await page.session.flush(), !onScreen.contains(id), !historyBusy,
+                  alive[id] === page, !page.session.isDrawing else { continue }
+            discardIfSaved(id, page)
         }
         if !onScreen.contains(where: { id in notePages.first(where: { $0.id == id })?.pdf != nil }) {
             for task in pdfAdapterTasks.values { task.cancel() }
@@ -1055,12 +1113,12 @@ extension EditorPages: TemplateSwitching {
     }
 
     private func showPaper(onPage id: String) {
-        guard let notePage = notePages.first(where: { $0.id == id }),
+        guard let index = pageIndices[id], notePages.indices.contains(index),
               let editorPage = alive[id]
         else { return }
+        let notePage = notePages[index]
         if let pdf = notePage.pdf {
             editorPage.canvas.setPaper([])
-            editorPage.canvas.paperColor = .white
             if let adapter = pdfAdapters[pdf.pdfHash] {
                 attachPdfBackground(adapter: adapter, pdf: pdf, pageSize: notePage.size, to: editorPage)
                 return
@@ -1071,7 +1129,7 @@ extension EditorPages: TemplateSwitching {
                     let adapter = try await self.loadPdfAdapter(forHash: pdf.pdfHash)
                     guard !Task.isCancelled,
                           let current = self.alive[id],
-                          self.notePages.first(where: { $0.id == id })?.pdf == pdf
+                          self.notePages[index].pdf == pdf
                     else { return }
                     self.attachPdfBackground(adapter: adapter, pdf: pdf, pageSize: notePage.size, to: current)
                 } catch is CancellationError {
@@ -1088,9 +1146,10 @@ extension EditorPages: TemplateSwitching {
             editorPage.canvas.setPaper([])
             return
         }
-        Task {
-            guard let shapes = try? await paperSource.shapes(for: paper.fitted(to: notePage.size)),
-                  notePages.first(where: { $0.id == id })?.paper == paper
+        Task { [weak self] in
+            guard let self, self.alive[id] != nil,
+                  let shapes = try? await self.paperSource.shapes(for: paper.fitted(to: notePage.size)),
+                  self.notePages.indices.contains(index), self.notePages[index].paper == paper
             else { return }
             alive[id]?.canvas.setPaper(shapes)
         }

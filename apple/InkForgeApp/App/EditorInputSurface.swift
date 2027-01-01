@@ -69,12 +69,14 @@ final class EditorInputSurface: UIView {
         if let ruler { fitRuler(ruler) }
     }
 
-    func setInputEnabled(_ enabled: Bool) {
-        guard enabled != isUserInteractionEnabled else { return }
+    func setInputEnabled(_ enabled: Bool, reading: Bool = false) {
+        let editing = enabled && !reading
+        scrollView.setReading(reading)
+        guard enabled != isUserInteractionEnabled || pencil.isEnabled != editing else { return }
         isUserInteractionEnabled = enabled
-        pencil.isEnabled = enabled
-        undoGestures.isEnabled = enabled
-        if !enabled {
+        pencil.isEnabled = editing
+        undoGestures.isEnabled = editing
+        if !editing {
             hover.hide()
             arc.dismiss(animated: false)
         }

@@ -43,6 +43,7 @@ final class PageInkStore: PageInkSource {
         var strokes: [StoredStroke] = []
         var picture: [StrokeGeometry] = []
         var revision: UInt64 = 0
+        var retired = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -133,13 +134,20 @@ final class PageInkStore: PageInkSource {
         state.withLock { $0.revision }
     }
 
+    /// A closed or parked page never needs a queued picture. Stop before making GPU buffers.
+    func retire() {
+        state.withLock { $0.retired = true }
+    }
+
     /// Draws `strokes` off the main thread. Only strokes that the picture before did not have cost
     /// time. Wait for one picture before asking for the next.
     func makePicture(of strokes: [StoredStroke]) async -> PagePicture {
         let mesher = self.mesher
+        let state = self.state
         return await withCheckedContinuation { continuation in
-            mesher.queue.async {
-                continuation.resume(returning: mesher.makePicture(of: strokes))
+            MeshingWorker.shared.queue.async {
+                let picture = mesher.makePicture(of: strokes) { state.withLock { $0.retired } }
+                continuation.resume(returning: picture)
             }
         }
     }
@@ -169,40 +177,57 @@ final class PageInkStore: PageInkSource {
 
 // MARK: - Geometry
 
+/// Exactly one engine for finished strokes, including cancelled or queued page loads.
+/// Only this serial queue accesses the handle. Geometry caches still belong to each store.
+private final class MeshingWorker: @unchecked Sendable {
+    static let shared = MeshingWorker()
+    let queue = DispatchQueue(
+        label: "com.inkforge.app.strokes", qos: .userInteractive, autoreleaseFrequency: .workItem
+    )
+    private var handle: InkEngineHandle?
+
+    func withStroke<T>(_ stroke: StoredStroke, draw: (InkEngineHandle) throws -> T) throws -> T {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let engine = try handle ?? InkEngineHandle()
+        handle = engine
+        defer {
+            do { try engine.removeStroke(stroke.id) }
+            catch { handle = nil }
+        }
+        try engine.upsertStroke(stroke)
+        return try draw(engine)
+    }
+}
+
 /// Turns stored strokes into geometry.
 ///
-/// Concurrency safety (`@unchecked Sendable`): after `init` only `queue` touches the state.
+/// Concurrency safety (`@unchecked Sendable`): after `init` only the shared worker touches the state.
 private final class StrokeMesher: @unchecked Sendable {
     /// More than the engine can make of one stroke.
     private static let scratchLimit = 1 << 20
 
-    let queue = DispatchQueue(
-        label: "com.inkforge.app.strokes", qos: .userInteractive, autoreleaseFrequency: .workItem
-    )
-
     private let device: any MTLDevice
-    /// Only for finished strokes. The engine of the live stroke belongs to the main thread, which
-    /// must never wait for the strokes of a page being opened.
-    private var engine: InkEngineHandle?
     /// The strokes of the last picture.
     private var known: [StrokeID: StrokeGeometry] = [:]
     /// Not tried again.
     private var failed: Set<StrokeID> = []
-    private var vertices: [InkRibbonVertex]
-    private var stamps: [StampInstance]
+    private let scratchCapacity: Int
+    private lazy var vertices = Array(repeating: InkRibbonVertex(), count: scratchCapacity)
+    private lazy var stamps = Array(repeating: StampInstance(), count: scratchCapacity)
 
     init(device: any MTLDevice, scratchCapacity: Int) {
         self.device = device
-        vertices = Array(repeating: InkRibbonVertex(), count: scratchCapacity)
-        stamps = Array(repeating: StampInstance(), count: scratchCapacity)
+        self.scratchCapacity = scratchCapacity
     }
 
-    func makePicture(of strokes: [StoredStroke]) -> PagePicture {
+    func makePicture(of strokes: [StoredStroke], retired: () -> Bool) -> PagePicture {
+        guard !retired() else { return PagePicture() }
         var picture = PagePicture()
         picture.strokes.reserveCapacity(strokes.count)
         var drawn: [StrokeID: StrokeGeometry] = [:]
         drawn.reserveCapacity(strokes.count)
         for stroke in strokes {
+            if picture.strokes.count.isMultiple(of: 32), retired() { return PagePicture() }
             let geometry: StrokeGeometry
             if let old = known.removeValue(forKey: stroke.id) {
                 geometry = old
@@ -225,13 +250,10 @@ private final class StrokeMesher: @unchecked Sendable {
     private func mesh(_ stroke: StoredStroke) -> StrokeGeometry? {
         guard !failed.contains(stroke.id) else { return nil }
         do {
-            let engine = try self.engine ?? InkEngineHandle()
-            self.engine = engine
-            try engine.upsertStroke(stroke)
-            // The points are needed only while drawing.
-            defer { try? engine.removeStroke(stroke.id) }
-            return try stroke.brush.isStamped
-                ? meshStamps(of: stroke, with: engine) : meshRibbon(of: stroke, with: engine)
+            return try MeshingWorker.shared.withStroke(stroke) { engine in
+                try stroke.brush.isStamped
+                    ? meshStamps(of: stroke, with: engine) : meshRibbon(of: stroke, with: engine)
+            }
         } catch {
             failed.insert(stroke.id)
             log.error("""
