@@ -156,6 +156,11 @@ final class PageInkStore: PageInkSource {
         }
     }
 
+    /// Copy-on-write snapshot for an eyedropper gesture. No meshing or lookup under the lock.
+    func eyedropperSnapshot() -> (strokes: [StoredStroke], geometry: [StrokeGeometry]) {
+        state.withLock { ($0.strokes, $0.picture) }
+    }
+
     func strokes(in pageRect: CGRect, plane: InkPlane) -> [StrokeGeometry] {
         let picture = state.withLock { $0.picture }
         return picture.filter { plane.contains($0.role) && $0.bounds.intersects(pageRect) }

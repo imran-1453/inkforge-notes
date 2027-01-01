@@ -20,6 +20,80 @@ static float ribbon_coverage(float edgeDist) {
     return saturate((1.0 - abs(edgeDist)) / max(perPixel, 1e-6) + 0.5);
 }
 
+// MARK: - Smart paper
+
+// 0 = original, 1 = dark, 2 = dark highlighter. Specialization removes all colour
+// math from regular drawing when the feature is off.
+constant uint kPaperMode [[function_constant(kConstPaperMode)]];
+
+static float3 paper_lab(float3 rgb) {
+    float3 linearRGB = select(pow((rgb + 0.055) / 1.055, float3(2.4)),
+                              rgb / 12.92, rgb <= 0.04045);
+    float3 lms = float3(
+        dot(linearRGB, float3(0.4122214708, 0.5363325363, 0.0514459929)),
+        dot(linearRGB, float3(0.2119034982, 0.6806995451, 0.1073969566)),
+        dot(linearRGB, float3(0.0883024619, 0.2817188376, 0.6299787005)));
+    float3 roots = pow(lms, float3(1.0 / 3.0));
+    return float3(
+        dot(roots, float3(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(roots, float3(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(roots, float3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+
+static float3 paper_linear_rgb(float lightness, float2 ab) {
+    float3 roots = lightness + float3(
+        dot(ab, float2(0.3963377774, 0.2158037573)),
+        dot(ab, float2(-0.1055613458, -0.0638541728)),
+        dot(ab, float2(-0.0894841775, -1.2914855480)));
+    float3 lms = roots * roots * roots;
+    return float3(
+        dot(lms, float3(4.0767416621, -3.3077115913, 0.2309699292)),
+        dot(lms, float3(-1.2684380046, 2.6097574011, -0.3413193965)),
+        dot(lms, float3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+
+static bool paper_in_gamut(float3 rgb) {
+    return all(rgb >= 0.0) && all(rgb <= 1.0);
+}
+
+static float3 paper_dark_rgb(float3 rgb) {
+    // The built-in Black Fountain Pen uses #12161F, not literal RGB zero.
+    if (all(rgb == 0.0) || all(abs(rgb * 255.0 - float3(18, 22, 31)) < 0.5)) {
+        return float3(234, 236, 239) / 255.0;
+    }
+    if (all(rgb == 1.0)) return float3(20, 22, 26) / 255.0;
+    float3 lab = paper_lab(rgb);
+    float ramp = pow(saturate(1.0 - lab.x), 1.05);
+    if (all(rgb == rgb.rrr)) {
+        return mix(float3(20, 22, 26), float3(234, 236, 239), ramp) / 255.0;
+    }
+    float lightness = 0.20 + 0.74 * ramp;
+    // A translucent marker must still brighten the paper under the writing.
+    if (kPaperMode == 2u) lightness = max(lightness, lab.x);
+    float2 ab = lab.yz * 1.08;
+    float3 result = paper_linear_rgb(lightness, ab);
+    if (!paper_in_gamut(result)) {
+        // Reduce chroma along one ray, never clip R/G/B independently.
+        float lo = 0.0, hi = 1.0;
+        for (int i = 0; i < 8; ++i) {
+            float mid = (lo + hi) * 0.5;
+            if (paper_in_gamut(paper_linear_rgb(lightness, ab * mid))) lo = mid;
+            else hi = mid;
+        }
+        result = paper_linear_rgb(lightness, ab * lo);
+    }
+    result = saturate(result);
+    return select(1.055 * pow(result, float3(1.0 / 2.4)) - 0.055,
+                  result * 12.92, result <= 0.0031308);
+}
+
+static half4 display_ink(half4 source) {
+    if (kPaperMode == 0u || source.a <= 0.0h) return source;
+    float alpha = float(source.a);
+    float3 rgb = saturate(float3(source.rgb) / alpha);
+    return half4(half3(paper_dark_rgb(rgb) * alpha), source.a);
+}
+
 // MARK: - Ribbons
 
 struct RibbonOut {
@@ -56,16 +130,16 @@ vertex RibbonOut vertex_stroke_full(
 
 // Dashes and dots arrive as separate geometry, so there is no pattern to apply here.
 fragment half4 fragment_stroke_ribbon(RibbonOut in [[stage_in]]) {
-    return in.color * half(ribbon_coverage(in.edgeDist));
+    return display_ink(in.color) * half(ribbon_coverage(in.edgeDist));
 }
 
 // MARK: - Stamps
 
 static half4 shade_stamp(half4 texel, half4 color, half opacity, uint slotAndSeed) {
     if ((slotAndSeed & INK_STAMP_MULTICOLOR_BIT) != 0u) {
-        return texel * (color.a * opacity);
+        return display_ink(texel) * (color.a * opacity);
     }
-    return color * (texel.a * opacity);
+    return display_ink(color) * (texel.a * opacity);
 }
 
 // Pixel coverage of an ellipse; `local` is 1 on its border. Uses the known radii: derivatives
@@ -126,7 +200,7 @@ fragment half4 fragment_point_stamp(
     float2 local = pointCoord * 2.0 - 1.0;
     if (!kHasTexture) {
         half coverage = half(disc_coverage(local * in.squarePerDisc, float2(in.radiusPx)));
-        return in.color * (coverage * in.opacity);
+        return display_ink(in.color) * (coverage * in.opacity);
     }
     // Inverse of the rotation in vertex_instanced_stamp: from the page back to the tip.
     float2 turned = float2( local.x * in.rotation.x + local.y * in.rotation.y,
@@ -175,7 +249,7 @@ fragment half4 fragment_instanced_stamp(
     texture2d<half> brushTex [[texture(kTexBrush), function_constant(kHasTexture)]])
 {
     if (!kHasTexture) {
-        return in.color * (half(disc_coverage(in.local, in.radiusPx)) * in.opacity);
+        return display_ink(in.color) * (half(disc_coverage(in.local, in.radiusPx)) * in.opacity);
     }
     half4 texel = brushTex.sample(kLinearSampler, in.local * 0.5 + 0.5);
     return shade_stamp(texel, in.color, in.opacity, in.slotAndSeed);
@@ -194,6 +268,20 @@ vertex FullscreenOut vertex_fullscreen_triangle(uint vid [[vertex_id]]) {
     out.uv = float2((vid << 1u) & 2u, vid & 2u);
     out.position = float4(out.uv.x * 2.0 - 1.0, 1.0 - out.uv.y * 2.0, 0.0, 1.0);
     return out;
+}
+
+// Optional bitmap tile input, display-encoded and premultiplied like ink. No pass
+// is needed for vector pages. Apply only to paper/content, never photo attachments.
+fragment half4 fragment_smart_dark_mode(
+    FullscreenOut in [[stage_in]],
+    texture2d<half> source [[texture(kTexBase)]],
+    constant float& warmth [[buffer(kBufUniforms)]])
+{
+    half4 pixel = source.sample(kLinearSampler, in.uv);
+    if (kPaperMode != 0u) return display_ink(pixel);
+    if (warmth <= 0.0) return pixel;
+    float3 tint = 1.0 - saturate(warmth) * float3(0, 1, 21) / 255.0;
+    return half4(pixel.rgb * half3(tint), pixel.a);
 }
 
 // Puts the isolated active stroke on the finished ink in one pass. The formulas are the

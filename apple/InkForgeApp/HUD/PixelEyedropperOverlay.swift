@@ -53,11 +53,22 @@ public struct PixelEyedropperOverlay: View {
     private let oldColor: UInt32
     private let onPick: (UInt32) -> Void
     private let onCancel: () -> Void
+    /// The loupe shows the screen. The chip and final choice use the document colour.
+    private let storedColor: (@Sendable (CGPoint) async -> UInt32?)?
     @State private var location: CGPoint?
+    @State private var picking = false
+    @State private var resolved: (point: CGPoint, color: UInt32)?
+
+    private struct Request: Equatable {
+        let point: CGPoint
+        let picking: Bool
+    }
 
     /// The image frame uses the overlay's local coordinate space, with its origin at the top left.
     public init(image: CGImage, imageFrame: CGRect, oldColor: UInt32,
-                onPick: @escaping (UInt32) -> Void, onCancel: @escaping () -> Void) {
+                onPick: @escaping (UInt32) -> Void, onCancel: @escaping () -> Void,
+                storedColor: (@Sendable (CGPoint) async -> UInt32?)? = nil) {
+        self.storedColor = storedColor
         sampler = PixelEyedropperSampler(image: image, frame: imageFrame)
         self.oldColor = oldColor
         self.onPick = onPick
@@ -68,13 +79,15 @@ public struct PixelEyedropperOverlay: View {
         GeometryReader { proxy in
             let point = location ?? CGPoint(x: sampler.frame.midX, y: sampler.frame.midY)
             let sample = sampler.sample(at: point)
+            let request = Request(point: point, picking: picking)
+            let color = resolved?.point == point ? resolved?.color : sample?.color
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { location = $0.location }
                         .onEnded {
                             location = $0.location
-                            if let sample = sampler.sample(at: $0.location) { onPick(sample.color) }
+                            picking = true
                         })
                     .accessibilityHidden(true)
                 if let sample {
@@ -89,9 +102,21 @@ public struct PixelEyedropperOverlay: View {
                             .padding(.horizontal, 8).background(InkTheme.surfaceElevated, in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    if let sample { comparison(sample.color) }
+                    if let color { comparison(color) }
                 }
                 .padding(12)
+            }
+            .task(id: request) {
+                guard let sample else { return }
+                let fraction = CGPoint(
+                    x: (point.x - sampler.frame.minX) / sampler.frame.width,
+                    y: (point.y - sampler.frame.minY) / sampler.frame.height
+                )
+                let value = await storedColor?(fraction) ?? sample.color
+                guard !Task.isCancelled, request.picking == picking,
+                      (location ?? point) == point else { return }
+                resolved = (point, value)
+                if request.picking { onPick(value) }
             }
         }
         .accessibilityAction(.escape) { onCancel() }
@@ -119,7 +144,7 @@ public struct PixelEyedropperOverlay: View {
 
     private func comparison(_ color: UInt32) -> some View {
         let hex = PickerColor(packed: color).hex
-        return Button { onPick(color) } label: {
+        return Button { picking = true } label: {
             ViewThatFits(in: .horizontal) {
                 HStack { comparisonLabels(color, hex: hex) }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading) { comparisonLabels(color, hex: hex) }

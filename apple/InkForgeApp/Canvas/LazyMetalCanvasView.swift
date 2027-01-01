@@ -40,8 +40,13 @@ public struct CanvasResources: Sendable {
             .instancedStamp(textured: false), .instancedStamp(textured: true)
         ]
         for shader in inkShaders {
-            _ = try pipelines.pipelineState(for: InkPipelineKey(shader, blend: .sourceOver))
-            _ = try pipelines.pipelineState(for: InkPipelineKey(shader, blend: .maximum))
+            for blend in [InkBlend.sourceOver, .maximum] {
+                var key = InkPipelineKey(shader, blend: blend)
+                for mode in [PaperMode.original, .dark, .marker] where mode != .marker || blend == .maximum {
+                    key.paperMode = mode
+                    _ = try pipelines.pipelineState(for: key)
+                }
+            }
         }
         _ = try pipelines.pipelineState(for: InkPipelineKey(.ephemeral(debugPredictedTint: false)))
         _ = try pipelines.pipelineState(for: InkPipelineKey(.compositor(.sourceOver)))
@@ -95,7 +100,7 @@ final class LazyMetalCanvasView: UIView {
     private let screenPass = LazyMetalCanvasView.makeClearingPass()
     private let scratchPass = LazyMetalCanvasView.makeClearingPass()
 
-    private var tool: Tool?
+    private(set) var tool: Tool?
     private var share: CensusShare?
     /// All finished ink of `planes`.
     private var base: (any MTLTexture)?
@@ -364,7 +369,10 @@ final class LazyMetalCanvasView: UIView {
                 radii: largestRadii, zoomScale: uniforms.zoomScale, textured: tip != nil
             )
         }
-        let key = InkPipelineKey(shader, blend: blend)
+        var key = InkPipelineKey(shader, blend: blend)
+        if !ink.isLaser, case .stroke(let role) = tool {
+            key.paperMode = PaperMode(dark: region.darkPaper, role: role)
+        }
         guard let pipeline = try? resources.pipelines.pipelineState(for: key) else { return }
 
         var frameUniforms = uniforms

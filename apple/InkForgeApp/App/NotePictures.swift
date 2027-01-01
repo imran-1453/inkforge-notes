@@ -106,6 +106,15 @@ struct NotePictureRenderer: Sendable {
             canvas.restoreGState()
         }
         canvas.draw(image, in: pixels)
+        // Guard the cache after compositing the transparent GPU readback onto the
+        // original template. A black template is allowed to produce a black card.
+        if page.paper.map({ $0.backgroundRgba >> 8 != 0 }) ?? true, let data = canvas.data,
+           BlackFrameGuard.isBitmapAllBlack(
+               UnsafeRawBufferPointer(start: data, count: canvas.bytesPerRow * image.height),
+               width: image.width, height: image.height, bytesPerRow: canvas.bytesPerRow
+           ) {
+            throw CanvasRenderError.gpuFailure
+        }
         guard let result = canvas.makeImage() else { throw CanvasRenderError.allocationFailed }
         return result
     }

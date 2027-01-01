@@ -223,7 +223,8 @@ public final class StrokeRenderer: StrokeRendering {
         case .isolated: composite = try compositePipelines(for: .sourceOver)
         case .highlighter: composite = try compositePipelines(for: highlighterMode)
         }
-        let key = InkPipelineKey(shader, blend: stroke.role == .ink ? .sourceOver : .maximum)
+        var key = InkPipelineKey(shader, blend: stroke.role == .ink ? .sourceOver : .maximum)
+        key.paperMode = PaperMode(dark: region.darkPaper, role: stroke.role)
         let instanced = if case .instancedStamp = shader { true } else { false }
         return Draw(
             stroke: stroke, pipeline: try pipelines.pipelineState(for: key), instanced: instanced,

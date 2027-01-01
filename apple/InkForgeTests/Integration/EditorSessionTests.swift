@@ -40,6 +40,37 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertEqual(attemptsAfterReopening, attempts, "nothing changed, so nothing to save")
     }
 
+    func testPaperToneReachesAllPagesAndPickerUsesStoredInk() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 3)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let first = pages.show(note.pages[0])
+        let second = pages.show(note.pages[1])
+        let ready = await eventually { first.session.isReady }
+        XCTAssertTrue(ready)
+        first.session.brush = TestBrush.pen
+        XCTAssertTrue(first.session.draw(line(from: [40, 100], to: [260, 100])))
+        first.session.brush = TestBrush.highlighter
+        XCTAssertTrue(first.session.draw(line(from: [150, 30], to: [150, 230])))
+        let drawn = await eventually { first.session.picture.count == 2 }
+        XCTAssertTrue(drawn)
+        let original = first.session.store.strokes.map(contents)
+        pages.setTone(PaperTone(dark: true))
+        let third = pages.show(note.pages[2])
+        for page in [first, second, third] { XCTAssertTrue(page.canvas.tone.dark) }
+        let pick = EyedropperPage(page: first, frame: first.canvas.bounds, scale: 2)
+        let crossing = await pick.color(at: CGPoint(x: 150, y: 100))
+        let yellow = await pick.color(at: CGPoint(x: 150, y: 150))
+        let paper = await pick.color(at: CGPoint(x: 40, y: 40))
+        XCTAssertEqual(crossing, TestBrush.pen.rgba_packed)
+        XCTAssertEqual(yellow, TestBrush.highlighter.rgba_packed)
+        XCTAssertEqual(paper, UInt32.max)
+        pages.setTone(PaperTone(warmth: 1))
+        for page in [first, second, third] { XCTAssertEqual(page.canvas.tone.paper, InkTheme.paperWarmCream) }
+        XCTAssertEqual(first.session.store.strokes.map(contents), original)
+    }
+
     func testBrushDecidesPlaneAndGeometry() async throws {
         let bench = try await Bench()
         let session = await bench.open(TestNote())

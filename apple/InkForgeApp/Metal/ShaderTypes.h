@@ -25,6 +25,7 @@ enum InkFunctionConstantIndex {
     kConstHasTexture = 0,
     kConstBlendMode = 1,
     kConstDebugPredictedTint = 2,
+    kConstPaperMode = 3,
 };
 
 enum InkCompositeMode {

@@ -46,7 +46,7 @@ struct EditorScreen: View {
             let pages = EditorPages(
                 document: note.document, resources: services.resources,
                 contactFilter: services.contactFilter, tools: services.tools,
-                telemetry: services.telemetry
+                telemetry: services.telemetry, tone: PaperTone(services.appearance.config)
             )
             services.openEditors.add(pages)
             return pages
@@ -243,6 +243,9 @@ struct EditorScreen: View {
                 Task { await pages.flush() }
             }
         }
+        .onChange(of: PaperTone(appearance.config), initial: true) { _, tone in
+            pages.setTone(tone)
+        }
         .onChange(of: showsVaultCover) { _, covered in
             if covered { eyedropper = nil }
         }
@@ -355,7 +358,7 @@ struct EditorScreen: View {
         activePopup = nil
         guard isInputAvailable, let surface = inputReference.surface else { return }
         // The capture covers the canvas view, outside the toolbar popover.
-        eyedropper = EditorEyedropper.capture(in: surface, slotID: slotID, tools: tools)
+        eyedropper = EditorEyedropper.capture(in: surface, slotID: slotID, tools: tools, pages: pages)
         showsCaptureFailure = eyedropper == nil
     }
 
@@ -627,10 +630,18 @@ final class EditorPage {
     let touchView = InkTouchView(frame: .zero)
     fileprivate var pdfBackground: PdfTileLayerView?
     fileprivate var changes: AnyCancellable?
+    private var readiness: AnyCancellable?
 
     fileprivate init(session: EditorSession, canvas: PageCanvasView) {
         self.session = session
         self.canvas = canvas
+        readiness = session.$loadState.sink { [weak touchView] state in
+            if case .ready = state {
+                touchView?.accessibilityTraits.remove(.notEnabled)
+            } else {
+                touchView?.accessibilityTraits.insert(.notEnabled)
+            }
+        }
     }
 
     fileprivate func clearPdfBackground() {
@@ -678,6 +689,7 @@ final class EditorPages: ObservableObject {
     private var memoryRelief: MemoryRelief?
     private var toolUpdates: AnyCancellable?
     private var hasShownLowMemoryNotice = false
+    private var tone: PaperTone
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
     private var pdfAdapters: [String: any PdfEngineAdapter] = [:]
@@ -689,8 +701,10 @@ final class EditorPages: ObservableObject {
         document: any NoteDocument, resources: CanvasResources, contactFilter: any ContactFilter,
         tools: EditorTools = EditorTools(), telemetry: TelemetryHUDModel? = nil,
         memory: MemoryBudgetGuard = .shared,
-        paperSource: any PaperTemplateSource = RustPaperTemplateSource()
+        paperSource: any PaperTemplateSource = RustPaperTemplateSource(),
+        tone: PaperTone = PaperTone()
     ) {
+        self.tone = tone
         self.document = document
         self.paperSource = paperSource
         self.resources = resources
@@ -858,6 +872,7 @@ final class EditorPages: ObservableObject {
 
         let session = EditorSession(document: document, page: notePage, resources: resources)
         let canvas = PageCanvasView(resources: resources)
+        canvas.setTone(displayTone(of: notePage))
         let page = EditorPage(session: session, canvas: canvas)
         page.touchView.handler = session
         page.touchView.contactFilter = contactFilter
@@ -1017,6 +1032,28 @@ extension EditorPages: TemplateSwitching {
         return notePages.first { onScreen.contains($0.id) }?.id
     }
 
+    /// Freeze the same page positions and strokes as the screenshot, even if the window resizes.
+    func eyedropperPages(in surface: UIView) -> [EyedropperPage] {
+        onScreen.compactMap { id in
+            guard let page = alive[id], page.canvas.isDescendant(of: surface) else { return nil }
+            let frame = page.canvas.convert(page.canvas.bounds, to: surface)
+            guard !frame.isEmpty, page.canvas.bounds.width > 0 else { return nil }
+            let scale = frame.width / page.canvas.bounds.width * surface.traitCollection.displayScale
+            return EyedropperPage(page: page, frame: frame, scale: scale)
+        }
+    }
+
+    func setTone(_ newTone: PaperTone) {
+        guard tone != newTone else { return }
+        tone = newTone
+        for page in alive.values { page.canvas.setTone(displayTone(of: page.session.page)) }
+    }
+
+    /// A PDF page stays white, so its ink must not turn white either.
+    private func displayTone(of page: NotePage) -> PaperTone {
+        page.pdf == nil ? tone : PaperTone()
+    }
+
     private func showPaper(onPage id: String) {
         guard let notePage = notePages.first(where: { $0.id == id }),
               let editorPage = alive[id]
@@ -1049,7 +1086,6 @@ extension EditorPages: TemplateSwitching {
         editorPage.clearPdfBackground()
         guard let paper = notePage.paper else {
             editorPage.canvas.setPaper([])
-            editorPage.canvas.paperColor = .white
             return
         }
         Task {

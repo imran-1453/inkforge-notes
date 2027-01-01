@@ -154,6 +154,7 @@ public struct WorkspaceSettingsSplitView: View {
                 isOn: $viewModel.appearanceConfig.smart_dark_paper_enabled
             )
             .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+            .accessibilityIdentifier("settings.smartPaper")
             .onChange(of: viewModel.appearanceConfig.smart_dark_paper_enabled) {
                 viewModel.persistAppearanceConfig()
             }
@@ -171,8 +172,7 @@ public struct WorkspaceSettingsSplitView: View {
 
                 Slider(
                     value: $viewModel.appearanceConfig.paper_warmth,
-                    in: 0.0...1.0,
-                    step: 0.05
+                    in: 0.0...1.0
                 ) {
                     Text("Paper Warmth")
                 } minimumValueLabel: {
@@ -187,49 +187,32 @@ public struct WorkspaceSettingsSplitView: View {
                         .frame(width: 18, height: 18)
                 }
                 .frame(minHeight: InkTheme.HIG.minimumTapTarget)
+                .accessibilityIdentifier("settings.warmth")
+                .disabled(viewModel.appearanceConfig.smart_dark_paper_enabled)
                 .onChange(of: viewModel.appearanceConfig.paper_warmth) {
                     viewModel.persistAppearanceConfig()
                 }
 
-                RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
-                    .fill(
-                        InkTheme.paperPreviewColor(
-                            warmth: viewModel.appearanceConfig.paper_warmth,
-                            smartDarkEnabled: viewModel.appearanceConfig.smart_dark_paper_enabled
-                        )
-                    )
-                    .overlay(
-                        HStack {
-                            Text("Live Paper Preview")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(
-                                    viewModel.appearanceConfig.smart_dark_paper_enabled
-                                        ? Color.white
-                                        : InkTheme.textPrimary
-                                )
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
+                Text("Live Paper Preview")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(viewModel.appearanceConfig.smart_dark_paper_enabled
+                        ? InkTheme.inkSmartLight.color : InkTheme.paperSmartDark.color)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget, alignment: .leading)
+                    .background(
+                        PaperTone(viewModel.appearanceConfig).paper.color,
+                        in: RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup, style: .continuous)
                             .strokeBorder(InkTheme.dividerSubtle, lineWidth: 0.75)
                     )
-                    .frame(height: 36)
-            }
-
-            Toggle(
-                "Export with Original Light Paper",
-                isOn: $viewModel.appearanceConfig.export_with_original_light_paper
-            )
-            .frame(minHeight: InkTheme.HIG.minimumTapTarget)
-            .onChange(of: viewModel.appearanceConfig.export_with_original_light_paper) {
-                viewModel.persistAppearanceConfig()
             }
         } header: {
             Text("Eye Care & Paper Tone")
         } footer: {
-            Text("Smart Dark Paper adapts page and ink tones in perceptual OKLab space while preserving original light paper for PDF and image exports.")
+            Text("Smart Dark Paper works independently of the app theme. Turn it off to adjust paper warmth. Your original ink colors are preserved.")
         }
     }
 
