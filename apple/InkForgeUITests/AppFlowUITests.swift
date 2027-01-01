@@ -184,6 +184,7 @@ final class AppFlowUITests: XCTestCase {
         settle()
         attach(XCUIScreen.main.screenshot(), named: "26-pen-case-and-pencil-settings")
         app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(mode.waitForNonExistence(timeout: 10))
 
         if !newNote.isHittable { closeSidebar(in: app) }
         _ = createNote(in: app)
