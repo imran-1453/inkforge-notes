@@ -43,7 +43,12 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
             defer { isOpening = false }
             do {
                 await environment.waitForPictureRead(note.id)
-                let document = try await library.openNote(id: note.id)
+                var document = try await library.openNote(id: note.id)
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-InkUITestThreePages") {
+                    document = ViewportTestNote(id: note.id)
+                }
+                #endif
                 guard !document.pages.isEmpty else { throw NoteLibraryError.damaged }
                 if note.isLocked {
                     await vault.syncStatus()
@@ -94,3 +99,16 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Isolated from the user's library. The test needs three pages before page creation ships.
+private actor ViewportTestNote: NoteDocument {
+    let id: String
+    let pages = (1...3).map { NotePage(id: String($0), size: CGSize(width: 360, height: 520)) }
+    private var ink: [String: [StoredStroke]] = [:]
+
+    init(id: String) { self.id = id }
+    func strokes(onPage pageID: String) async throws -> [StoredStroke] { ink[pageID] ?? [] }
+    func save(_ strokes: [StoredStroke], onPage pageID: String) async throws { ink[pageID] = strokes }
+}
+#endif

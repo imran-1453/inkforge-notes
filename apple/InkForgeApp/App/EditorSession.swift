@@ -37,10 +37,8 @@ public struct InkEraser: Sendable, Equatable {
 /// view as its handler. Call `flush()` before leaving the page and when the app goes to the
 /// background, and `close()` when the page goes away.
 ///
-/// There are two Rust engines, because a handle serves one thread at a time. This class keeps one
-/// on the main actor for the live stroke. That engine also knows every stroke of the page, for the
-/// eraser and for scribbling out. `PageInkStore` draws finished strokes with another one on its
-/// own queue, so opening a large page never makes the pen wait.
+/// Live input needs exclusive use of a page engine. All finished ink shares one separate
+/// background renderer, so loading another page never blocks a touch.
 @MainActor
 public final class EditorSession: ObservableObject {
     public enum LoadState {
@@ -93,7 +91,7 @@ public final class EditorSession: ObservableObject {
     /// seconds, and how long the main thread worked for it in microseconds. Must not allocate.
     var onFrame: ((_ presentationTime: Double, _ workMicros: Double) -> Void)?
 
-    let store: PageInkStore
+    private(set) var store: PageInkStore
     var saveTiming = SaveTiming()
 
     private let document: any NoteDocument
@@ -103,6 +101,9 @@ public final class EditorSession: ObservableObject {
     private var loading: Task<Void, Never>?
     /// `nil` until the page is loaded.
     private var tools: LiveTools?
+    var engineBudget: LiveEngineBudget?
+    private var hasLoadedInk = false
+    private var closed = false
 
     /// From the first to the last touch of a stroke or the eraser.
     private(set) var isDrawing = false
@@ -146,12 +147,14 @@ public final class EditorSession: ObservableObject {
 
     /// Loads the ink in the background.
     public func open() {
-        guard tools == nil, loading == nil else { return }
-        loadState = .loading
-        loading = Task { [weak self, document, page, resources] in
+        guard !closed, tools == nil, loading == nil else { return }
+        if case .failed = loadState { loadState = .loading }
+        // An offscreen page may still have a pending or failed write. Never reread stale disk ink.
+        let resident = hasLoadedInk ? store.strokes : nil
+        loading = Task { [weak self, document, page, resources, engineBudget] in
             do {
                 let (strokes, tools) = try await EditorSession.load(
-                    document, pageID: page.id, resources: resources
+                    document, pageID: page.id, resources: resources, resident: resident, budget: engineBudget
                 )
                 guard !Task.isCancelled else { return }
                 self?.didLoad(strokes, tools)
@@ -189,28 +192,57 @@ public final class EditorSession: ObservableObject {
 
     /// Stops loading, drawing and trying to save. Call `flush()` first.
     public func close() {
+        closed = true
         dropGesture()
         clearLaser()
         cutting?.cancel()
         loading?.cancel()
+        store.retire()
         saveTimer?.cancel()
         tools = nil
         driver = nil
         canvas = nil
     }
 
+    /// Free the expensive input state before waiting for storage. Keep the authoritative ink.
+    func park() {
+        guard !closed, !isCutting else { return }
+        finishGesture()
+        guard !isCutting else { return }
+        clearLaser()
+        loading?.cancel()
+        loading = nil
+        guard tools != nil else { return }
+        tools = nil
+        canvas?.prepareForReuse()
+        store.retire()
+        let strokes = store.strokes
+        store = PageInkStore(device: resources.context.device)
+        store.load(strokes)
+        loadState = .loading
+    }
+
     private nonisolated static func load(
-        _ document: any NoteDocument, pageID: String, resources: CanvasResources
+        _ document: any NoteDocument, pageID: String, resources: CanvasResources,
+        resident: [StoredStroke]?, budget: LiveEngineBudget?
     ) async throws -> ([StoredStroke], LiveTools) {
-        let strokes = try await document.strokes(onPage: pageID)
         try Task.checkCancellation()
-        let tools = try LiveTools(device: resources.context.device)
-        populate(tools.engine, with: strokes)
+        let strokes: [StoredStroke]
+        if let resident { strokes = resident }
+        else { strokes = try await document.strokes(onPage: pageID) }
+        try Task.checkCancellation()
+        let permit = await budget?.acquire()
+        try Task.checkCancellation()
+        let tools = try LiveTools(device: resources.context.device, permit: permit)
+        populate(tools.engine, with: strokes, cancellable: true)
         return (strokes, tools)
     }
 
-    private nonisolated static func populate(_ engine: InkEngineHandle, with strokes: [StoredStroke]) {
+    private nonisolated static func populate(
+        _ engine: InkEngineHandle, with strokes: [StoredStroke], cancellable: Bool = false
+    ) {
         for stroke in strokes {
+            if cancellable && Task.isCancelled { return }
             do {
                 try engine.upsertStroke(stroke)
             } catch {
@@ -231,8 +263,13 @@ public final class EditorSession: ObservableObject {
     private func didLoad(_ strokes: [StoredStroke], _ tools: LiveTools) {
         loading = nil
         self.tools = tools
-        store.load(strokes)
-        savedIDs = strokes.map(\.id)
+        if hasLoadedInk {
+            canvas?.setInk(store, revision: store.revision, pageSize: page.size)
+        } else {
+            hasLoadedInk = true
+            store.load(strokes)
+            savedIDs = strokes.map(\.id)
+        }
         loadState = .ready
         updatePicture { session, canvas, _, revision in
             let wholePage = CGRect(origin: .zero, size: session.page.size)
@@ -317,8 +354,11 @@ public final class EditorSession: ObservableObject {
             }
             // Keep the gesture open until the worker returns exclusive use of the engine.
             let initialCapacity = max(store.strokes.count, 64)
-            cutting = Task { [xy = lasso.xy, filter = lasso.highlighterOnly] in
-                defer { cutting = nil }
+            cutting = Task { [xy = lasso.xy, filter = lasso.highlighterOnly, permit = tools?.permit] in
+                defer {
+                    withExtendedLifetime(permit) {}
+                    cutting = nil
+                }
                 do {
                     try await engine.cutLasso(
                         xy, highlighterOnly: filter, initialCapacity: initialCapacity
@@ -590,16 +630,22 @@ public final class EditorSession: ObservableObject {
     private func updatePicture(
         _ present: @escaping @MainActor (EditorSession, PageCanvasView, PagePicture, UInt64) -> Void
     ) {
-        let strokes = store.strokes
+        let source = store
+        let strokes = source.strokes
         let previous = lastPictureUpdate
         pictureUpdatesInFlight += 1
         lastPictureUpdate = Task {
             if let previous {
                 await previous.value
             }
-            let picture = await store.makePicture(of: strokes)
-            let revision = store.show(picture)
+            guard !closed, source === store else {
+                pictureUpdatesInFlight -= 1
+                return
+            }
+            let picture = await source.makePicture(of: strokes)
             pictureUpdatesInFlight -= 1
+            guard !closed, source === store else { return }
+            let revision = source.show(picture)
             if let canvas {
                 present(self, canvas, picture, revision)
             }
@@ -740,7 +786,7 @@ public final class EditorSession: ObservableObject {
             firstUnsavedChange = ContinuousClock.now
             saveState = .failed(error)
             // Otherwise the end of the stroke does it.
-            if !isDrawing, tools != nil {
+            if !isDrawing, !closed {
                 scheduleSave(after: saveTiming.retry)
             }
             return false
@@ -937,8 +983,38 @@ private enum CanvasUse {
     case live
 }
 
+/// Per editor. One extra slot allows an offscreen history reload or an unfinished
+/// lasso cut. Cancelled loads count until they actually release their tools.
+actor LiveEngineBudget {
+    final class Permit: Sendable {
+        let budget: LiveEngineBudget
+        init(_ budget: LiveEngineBudget) { self.budget = budget }
+        deinit { Task { [budget] in await budget.release() } }
+    }
+
+    private var count = 0
+    private(set) var peak = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async -> Permit {
+        if count == PageLayoutEngine.pageLimit + 1 {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            count += 1
+            peak = max(peak, count)
+        }
+        return Permit(self)
+    }
+
+    private func release() {
+        if waiting.isEmpty { count -= 1 }
+        else { waiting.removeFirst().resume() }
+    }
+}
+
 /// The engine of the live stroke and the buffers it writes to. All made before the first stroke.
 private struct LiveTools: Sendable {
+    let permit: LiveEngineBudget.Permit?
     let engine: InkEngineHandle
     let ribbons: TripleBufferRing<InkRibbonVertex>
     let stamps: TripleBufferRing<StampInstance>
@@ -946,7 +1022,8 @@ private struct LiveTools: Sendable {
     let finished: TripleBufferRing<InkVertex>
     let onFrameDone: @Sendable (Int, CFTimeInterval) -> Void
 
-    init(device: any MTLDevice) throws {
+    init(device: any MTLDevice, permit: LiveEngineBudget.Permit?) throws {
+        self.permit = permit
         let ribbons = try TripleBufferRing<InkRibbonVertex>.makeLiveRibbonRing(device: device)
         let stamps = try TripleBufferRing<StampInstance>.makeStampRing(device: device)
         engine = try InkEngineHandle()
