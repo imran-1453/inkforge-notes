@@ -366,6 +366,7 @@ pub unsafe extern "C" fn ink_tessellate_stamps_into(
 
 /// Vuruşu sonlandırır, 3B RDP + 45° şerit + 0-ms ScribbleToErase/DrawnShape denetimi yapar.
 /// out_gesture_kind: 0=NormalStroke, 1=AutoShapeSnapped, 2=ScribbleErased.
+/// 1 yalnız kalem kalkmadan önce sabit tutulduysa, 2 yalnız karalayarak silme açıksa döner (§3.4).
 #[no_mangle]
 pub unsafe extern "C" fn ink_stroke_end(
     eng: *mut InkEngine,
@@ -378,6 +379,13 @@ pub unsafe extern "C" fn ink_stroke_end(
 #[no_mangle]
 pub unsafe extern "C" fn ink_stroke_cancel(eng: *mut InkEngine) -> InkFfiStatus;
 
+/// Karalayarak silmeyi açar (1, varsayılan) veya kapatır (0). Bkz. §3.4.
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_set_scribble_to_erase(
+    eng: *mut InkEngine,
+    enabled: u8,
+) -> InkFfiStatus;
+
 /// Poligon silgi (i_overlay) & rstar R*-Tree sıcak yolu.
 /// mode: 0=WholeStroke, 1=PrecisionVectorSlice, 2=HighlighterOnly.
 #[no_mangle]
@@ -387,6 +395,21 @@ pub unsafe extern "C" fn ink_eraser_move_slice(
     y: f32,
     radius: f32,
     mode: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// Kement silgisi: kapalı alanın içinde kalan mürekkebi tek seferde siler (T-020, bkz. §3.3).
+/// points_xy: [x0, y0, x1, y1, ...] sayfa puntosu, point_count nokta sayısı.
+/// highlighter_only: 0=bütün kalemler, 1=yalnız fosforlu.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_lasso_slice(
+    eng: *mut InkEngine,
+    points_xy: *const f32,
+    point_count: usize,
+    highlighter_only: u8,
     out_affected_ids_lo: *mut u64,
     out_affected_ids_hi: *mut u64,
     out_cap: usize,
@@ -500,6 +523,20 @@ let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
 - Her iki giriş de yazmadan önce motor kapasitesini, `u32` sayaçlarını ve çağıranın `out_cap` değerini denetler. Kapasite hatasında çıktı tamponuna ve yamaya hiçbir şey yazılmaz. Hata dönüşü `u64::MAX` olur ve geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
   - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`; alan `max_vertex_capacity` ve `max_stamp_capacity` değerlerinden türetilir, ama bu değerler tek başına vuruş sınırı değildir) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
   - **Yalnızca** motor çıktıyı üretebildiği halde `out_cap` gereken eleman sayısından küçükse `BufferTooSmall (-2)` döner. Çağıran yalnız bu durumda aynı kimlikle ve daha büyük bir tamponla yeniden deneyebilir.
+
+### 3.3. Kement silgisi (T-020)
+
+`ink_eraser_lasso_slice` kalem kalkınca bir kez çağrılır, 240 Hz akışında çağrılmaz. Alan son noktadan ilk noktaya kendiliğinden kapanır. Kendini kesen çizgide herhangi bir halkanın içi silinir.
+
+- Alanın içindeki parçalar silinir, dışındaki parçalar yerinde, aynı kalınlık ve basınçla kalır. Sonuç `ink_eraser_move_slice` mod 1 ile aynı kurala uyar: etkilenen kimlikler çıktıya, kalan alt vuruşlar `ink_eraser_drain_splits` çağrısına yazılır. Bir kement tek geri alma adımıdır.
+- `point_count` 3 ile 4.096 arasındadır. Sonlu olmayan nokta, sınır dışı sayı, 0 ve 1 dışında `highlighter_only` veya açık bir vuruş `InvalidArgument` verir ve sayfa değişmez. Alanı sıfır olan kement `Ok` ve 0 kimlik döndürür.
+- `out_cap` yetmezse `BufferTooSmall` döner, `*out_written` gereken sayıyı taşır, sayfa ve bekleyen parçalar değişmez. Çağıran büyük tamponla yineler.
+- §2.7 işaretçi kuralları ve `catch_unwind` geçerlidir. `ABI_VERSION` değişmez, çünkü mevcut hiçbir giriş değişmedi.
+
+### 3.4. Vuruş sonu hareketleri (T-009, T-010, T-020)
+
+- **Şekle çevirme:** `ink_stroke_end`, şekil tanımayı yalnız kalem kalkmadan hemen önce sabit tutulduysa çalıştırır. Sabit tutma: vuruş en az 16 ekran puntosu uzunluğundadır ve son 450 ms boyunca kalem, kalktığı noktadan 4 ekran puntosundan fazla uzaklaşmamıştır. Süre örneklerin `timestamp_sec` değerinden, ekran puntosu `zoom_scale` değerinden bulunur. Sabit duran kalem yeni örnek göndermeyebilir, bu yüzden son hareket ile kalkış arasındaki boşluk da sayılır. Sabit tutulmayan vuruş olduğu gibi kalır.
+- **Karalayarak silme:** `ink_engine_set_scribble_to_erase(eng, 0)` sonrasında karalama normal vuruş olarak kalır. Ayar motorda durur, sonraki vuruş sonundan itibaren geçerlidir, vuruşa ve belgeye yazılmaz. 0 ve 1 dışındaki değer `InvalidArgument` verir ve ayarı değiştirmez.
 
 ---
 
