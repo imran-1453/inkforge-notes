@@ -134,7 +134,8 @@ final class AppFlowUITests: XCTestCase {
                 let slider = app.sliders["settings.warmth"].firstMatch
                 if !toggle.isHittable { app.buttons["Dark"].firstMatch.swipeUp() }
                 XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 20))
-                toggle.tap()
+                // The row reports as a switch too, but only the switch inside it reacts.
+                toggle.switches.firstMatch.tap()
                 XCTAssertTrue(slider.waitForExistence(timeout: 20))
                 XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: tone == "warm", timeout: 20))
                 if tone == "warm" {
