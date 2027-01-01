@@ -4,6 +4,15 @@ import SwiftUI
 struct InkForgeApp: App {
     @State private var environment = AppEnvironment()
 
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        // Context menus on a slow CI simulator can hang in their opening animation.
+        if ProcessInfo.processInfo.arguments.contains("-InkUITestNoAnimations") {
+            UIView.setAnimationsEnabled(false)
+        }
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchView(environment: environment)
