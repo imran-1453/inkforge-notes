@@ -105,6 +105,18 @@ final class PdfImportAndTileTests: PdfTestCase {
         let plainURL = try writeSamplePdf(named: "secret-src.pdf", pageCount: 2)
         let lockedURL = tempDir.appendingPathComponent("ProtectedDoc.pdf")
         let doc = try XCTUnwrap(PDFDocument(url: plainURL))
+        let target = PDFDestination(page: try XCTUnwrap(doc.page(at: 1)), at: CGPoint(x: 0, y: 500))
+        let link = PDFAnnotation(
+            bounds: CGRect(x: 40, y: 40, width: 120, height: 30), forType: .link, withProperties: nil
+        )
+        link.destination = target
+        doc.page(at: 0)?.addAnnotation(link)
+        let chapter = PDFOutline()
+        chapter.label = "Second"
+        chapter.destination = target
+        let root = PDFOutline()
+        root.insertChild(chapter, at: 0)
+        doc.outlineRoot = root
         XCTAssertTrue(doc.write(to: lockedURL, withOptions: [
             .userPasswordOption: "open-sesame",
             .ownerPasswordOption: "owner-secret"
@@ -130,6 +142,14 @@ final class PdfImportAndTileTests: PdfTestCase {
         XCTAssertNotNil(prompts[1], "Wrong password attempt must report an error message")
         let wasUnlocked = await mockLibrary.importedPdfWasUnlocked
         XCTAssertTrue(wasUnlocked, "Unlocked temporary copy passed to Rust must be readable without storing the password")
+        let outline = await mockLibrary.importedOutline
+        XCTAssertEqual(outline.map(\.title), ["Second"])
+        XCTAssertEqual(outline.map(\.targetPageIndex), [1])
+        let links = await mockLibrary.importedLinks
+        guard case .internalPage(let index, _)? = links.first?.destination else {
+            return XCTFail("The link of the protected PDF is lost")
+        }
+        XCTAssertEqual(index, 1)
     }
 
     func testImportPipelineUnreadableFileThrowsClearError() async throws {
@@ -344,6 +364,8 @@ private actor MockPdfLibrary: PdfNoteImporting {
     private var notes: [WorkspaceNote] = []
     private(set) var lastImport: ImportCall?
     private(set) var importedPdfWasUnlocked = false
+    private(set) var importedOutline: [PdfOutlineNode] = []
+    private(set) var importedLinks: [PdfLinkRegion] = []
     private let pauseDuringCreate: Bool
     private var createEntered = false
     private var enteredWaiter: CheckedContinuation<Void, Never>?
@@ -378,6 +400,8 @@ private actor MockPdfLibrary: PdfNoteImporting {
         lastImport = ImportCall(title: title, folderID: folderID, pdfFileURL: pdfFileURL, pages: pages)
         if let adapter = try? ApplePdfKitAdapter(url: pdfFileURL) {
             importedPdfWasUnlocked = !adapter.isLocked && adapter.pageCount == pages.count
+            importedOutline = adapter.extractOutlines()
+            importedLinks = adapter.extractLinks(at: 0)
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let note = WorkspaceNote(

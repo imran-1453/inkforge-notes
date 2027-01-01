@@ -305,8 +305,15 @@ public enum PdfImportPipeline {
             }
         }
         try? FileManager.default.removeItem(at: unlockedURL)
-        // Write with empty options so the local working copy is readable without storing the password.
-        guard document.write(to: unlockedURL, withOptions: [:]) else {
+        // PDFKit keeps the encryption when it writes the document itself, even without options.
+        // The same page objects in a new document keep their links and the outline.
+        let plain = PDFDocument()
+        for index in 0..<document.pageCount {
+            guard !Task.isCancelled, let page = document.page(at: index) else { return .failed }
+            plain.insert(page, at: index)
+        }
+        plain.outlineRoot = document.outlineRoot
+        guard withExtendedLifetime(document, { plain.write(to: unlockedURL) }) else {
             return .failed
         }
         guard let verified = try? ApplePdfKitAdapter(url: unlockedURL, budget: budget),

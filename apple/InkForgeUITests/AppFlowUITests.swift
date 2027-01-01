@@ -703,10 +703,7 @@ final class AppFlowUITests: XCTestCase {
 
         let reopenedPage2 = relaunched.descendants(matching: .any)["editor.page.2"]
         XCTAssertTrue(reopenedPage2.waitForExistence(timeout: 30), "PDF page 2 did not reopen")
-        let reopenedStrip = relaunched.buttons["toolbar.floating.quickExtensionToggle"]
-        if reopenedStrip.waitForExistence(timeout: 5) {
-            reopenedStrip.tap()
-        }
+        // The app remembers that the quick strip is closed.
         try assertPage(
             reopenedPage2,
             looksLike: page2Drawn,
