@@ -34,7 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 52397956177 -R "$GITHUB_REPOSITORY" -n InkCore-xcframework -D core
+          gh run download 53195084034 -R "$GITHUB_REPOSITORY" -n InkCore-xcframework -D core
           ls -R core | head -30
           mkdir -p apple/Frameworks apple/Generated
           cp -R core/InkCore.xcframework apple/Frameworks/
@@ -85,7 +85,7 @@ jobs:
           grep ' warning: ' "$RUNNER_TEMP/build.log" | sort -u | cut -c1-300 | head -30 || true
           APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/InkForgeApp.app"
           ls -la "$APP"; shasum -a 256 "$APP/default.metallib"
-          plutil -p "$APP/Info.plist" | grep -E 'DTXcode|MinimumOS|Identifier'
+          plutil -p "$APP/Info.plist" | grep -E 'DTXcode|MinimumOS|Identifier|IconName'
           cd "$RUNNER_TEMP" && ditto -c -k --keepParent InkForge InkForge-Xcode.zip && ls -la InkForge-Xcode.zip
 
       - uses: actions/upload-artifact@v4
