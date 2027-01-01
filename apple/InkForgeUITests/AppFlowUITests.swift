@@ -26,7 +26,7 @@ final class AppFlowUITests: XCTestCase {
         drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.45))
         drag(on: page, from: CGVector(dx: 0.8, dy: 0.2), to: CGVector(dx: 0.2, dy: 0.45))
         settle()
-        let drawn = try pixels(of: page)
+        let drawn = try changedPixels(of: page, from: blank)
         attach(XCUIScreen.main.screenshot(), named: "02-drawing")
         let inkPixels = try XCTUnwrap(drawn.differingPixels(from: blank))
         XCTAssertGreaterThan(inkPixels, 300, "Drawing changed nothing on the page")
@@ -354,12 +354,12 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(lasso.isSelected)
         strip.tap()
         settle()
-        let drawn = try pixels(of: page)
+        let drawn = try changedPixels(of: page, from: blank)
         let drawnInk = try XCTUnwrap(drawn.differingPixels(from: blank))
         XCTAssertGreaterThan(drawnInk, 250)
         drag(on: page, from: CGVector(dx: 0.15, dy: 0.22), to: CGVector(dx: 0.85, dy: 0.22))
         settle()
-        let erased = try pixels(of: page)
+        let erased = try changedPixels(of: page, from: drawn)
         XCTAssertGreaterThan(try XCTUnwrap(erased.differingPixels(from: drawn)), 250)
         XCTAssertLessThan(
             try XCTUnwrap(erased.differingPixels(from: blank)), drawnInk / 2,
@@ -824,6 +824,16 @@ final class AppFlowUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// Tiles arrive late, and a picture of the simulator can miss them although they are on screen.
+    private func changedPixels(of element: XCUIElement, from old: Pixels) throws -> Pixels {
+        var new = try pixels(of: element)
+        for _ in 0..<10 where (new.differingPixels(from: old) ?? 0) <= 300 {
+            Thread.sleep(forTimeInterval: 1)
+            new = try pixels(of: element)
+        }
+        return new
     }
 
     private func pixels(of element: XCUIElement) throws -> Pixels {
