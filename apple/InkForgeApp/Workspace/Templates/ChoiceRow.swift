@@ -18,26 +18,27 @@ struct ChoiceRow<Value: Hashable>: View {
         let isLarge = textSize.isAccessibilitySize
         let layout = isLarge
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout())
-        layout {
-            Text(title).accessibilityHidden(true)
-            if !isLarge { Spacer(minLength: 12) }
-            Menu {
-                Picker(title, selection: $selection) {
-                    preparedToolItems(options, id: \.value) { Text($0.name).tag($0.value) }
-                }
-            } label: {
+        // The whole row opens the menu, as people expect it in a form.
+        Menu {
+            Picker(title, selection: $selection) {
+                preparedToolItems(options, id: \.value) { Text($0.name).tag($0.value) }
+            }
+        } label: {
+            layout {
+                Text(title).foregroundStyle(InkTheme.textPrimary)
+                if !isLarge { Spacer(minLength: 12) }
                 HStack(spacing: 4) {
-                    Text(currentName).multilineTextAlignment(.leading)
+                    Text(currentName)
                     Image(systemName: "chevron.up.chevron.down").imageScale(.small)
                 }
                 .foregroundStyle(InkTheme.accentPrimary())
-                .inkMinimumTapTarget()
-                .contentShape(Rectangle())
             }
-            .accessibilityLabel(title)
-            .accessibilityValue(currentName)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .inkMinimumTapTarget(alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(title)
+        .accessibilityValue(currentName)
     }
 
     private var currentName: String {

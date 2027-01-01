@@ -1338,3 +1338,21 @@ fn test_restore_document_moves_to_root_only_when_folder_trashed() {
     assert_eq!(root_doc.folder_id, None);
     assert_eq!(root_doc.updated_at_ms, t_restore + 2);
 }
+
+#[test]
+fn restored_folder_leaves_a_parent_that_stays_in_the_trash() {
+    let mut engine = StorageEngine::open_in_memory().unwrap();
+    engine
+        .create_folder(&NewFolder::new("f-root", None, "Root"))
+        .unwrap();
+    engine
+        .create_folder(&NewFolder::new("f-child", Some("f-root".into()), "Child"))
+        .unwrap();
+    engine.soft_delete_folder("f-root", 1).unwrap();
+    engine.restore_folder("f-child", 2).unwrap();
+
+    let child = engine.get_folder("f-child").unwrap().unwrap();
+    assert_eq!((child.trashed_at_ms, child.parent_id), (None, None));
+    let root = engine.get_folder("f-root").unwrap().unwrap();
+    assert_eq!(root.trashed_at_ms, Some(1));
+}

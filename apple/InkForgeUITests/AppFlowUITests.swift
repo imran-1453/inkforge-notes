@@ -217,7 +217,7 @@ final class AppFlowUITests: XCTestCase {
     }
 
     func testTrashRestoresAFolderAndItsNote() {
-        let app = launchApp()
+        let app = launchApp(with: ["-InkUITestNoAnimations"])
         let newNote = app.buttons["Create new note"].firstMatch
         XCTAssertTrue(newNote.waitForExistence(timeout: 30))
 
@@ -245,7 +245,10 @@ final class AppFlowUITests: XCTestCase {
         folder.press(forDuration: 1.1)
         let delete = app.buttons["Delete Folder"].firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
-        delete.tap()
+        for _ in 0..<3 where delete.exists {
+            delete.tap()
+            _ = delete.waitForNonExistence(timeout: 5)
+        }
 
         let trash = app.buttons["Trash"].firstMatch
         showSidebar(in: app, with: trash)

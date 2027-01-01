@@ -9,7 +9,7 @@ final class PaperDefaultsSettings {
 
     struct Selection {
         var size: PaperTemplate.Size.Kind = .a4
-        var style: PaperTemplate.Style = .ruled
+        var style: PaperTemplate.Style = .blank
     }
 
     var selection: Selection {
