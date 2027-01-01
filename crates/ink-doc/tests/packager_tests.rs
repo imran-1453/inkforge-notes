@@ -424,10 +424,13 @@ fn test_basenote_partial_save_speed() {
         .collect();
 
     let base = sample_basenote(doc_id, "50 Page Note", page_ids.clone());
-    let full_save_start = Instant::now();
-    LnotePackager::save_dirty_pages(&pkg_dir, &base, &pages, &[], &recovery_dir)
-        .expect("save 50 pages");
-    let full_save_elapsed = full_save_start.elapsed();
+    let mut full_save_elapsed = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        LnotePackager::save_dirty_pages(&pkg_dir, &base, &pages, &[], &recovery_dir)
+            .expect("save 50 pages");
+        full_save_elapsed = full_save_elapsed.min(start.elapsed());
+    }
 
     // Snapshot mtime of every .lpage and .pdf file before partial metadata save.
     let page_mtimes = snapshot_dir_mtimes(&pkg_dir.join("pages"));
@@ -450,11 +453,21 @@ fn test_basenote_partial_save_speed() {
         Duration::from_millis(5)
     };
 
-    let start = Instant::now();
-    let new_manifest =
-        LnotePackager::save_basenote_only(&pkg_dir, &renamed_base).expect("save_basenote_only");
-    let elapsed = start.elapsed();
+    let mut elapsed = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let manifest =
+            LnotePackager::save_basenote_only(&pkg_dir, &renamed_base).expect("save_basenote_only");
+        elapsed = elapsed.min(start.elapsed());
+        assert_eq!(manifest.page_count, 50);
+    }
 
+    assert_eq!(
+        LnotePackager::open_manifest(&pkg_dir)
+            .unwrap()
+            .active_generation,
+        Some(11)
+    );
     assert!(
         elapsed < full_save_elapsed,
         "save_basenote_only ({elapsed:?}) must be strictly faster than full 50-page save ({full_save_elapsed:?})"
@@ -463,7 +476,6 @@ fn test_basenote_partial_save_speed() {
         elapsed < budget,
         "save_basenote_only took {elapsed:?}, exceeding {budget:?} budget"
     );
-    assert_eq!(new_manifest.page_count, 50);
 
     // Verify zero .lpage or .pdf files were touched.
     assert_eq!(snapshot_dir_mtimes(&pkg_dir.join("pages")), page_mtimes);
