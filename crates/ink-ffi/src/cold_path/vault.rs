@@ -171,16 +171,22 @@ impl WorkspaceVault {
         let deadline = state
             .timeout
             .map_or(deadline, |duration| Instant::now() + duration);
+        let mut wake_at = deadline;
         let timer = std::thread::Builder::new()
             .spawn(move || loop {
-                std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+                std::thread::park_timeout(wake_at.saturating_duration_since(Instant::now()));
                 let Some(vault) = weak.upgrade() else { return };
                 let Ok(mut state) = vault.state.lock() else {
                     return;
                 };
-                if state.deadline != Some(deadline) {
+                if state.timer.as_ref().map(std::thread::Thread::id)
+                    != Some(std::thread::current().id())
+                {
                     return;
                 }
+                // Activity only moves the deadline forward. Reuse the same sleeper.
+                let Some(next) = state.deadline else { return };
+                wake_at = next;
                 if state.expired() {
                     state.failure = state.lock(&vault.root).err();
                     return;
@@ -212,6 +218,20 @@ impl WorkspaceVault {
             return Err(ColdCoreError::CryptoAuthFailed);
         }
         result.map_err(redacted)
+    }
+
+    fn finish_content<T>(&self, state: &mut State, result: Result<T>) -> Result<T> {
+        let value = self.finish(state, result)?;
+        let Ok(deadline) = state.keys.record_activity() else {
+            state.lock(&self.root)?;
+            return Err(ColdCoreError::CryptoAuthFailed);
+        };
+        #[cfg(test)]
+        let deadline = state
+            .timeout
+            .map_or(deadline, |duration| Instant::now() + duration);
+        state.deadline = Some(deadline);
+        Ok(value)
     }
 
     // Plain notes normally run in parallel. Wait for in-flight operations, then close
@@ -255,7 +275,7 @@ impl WorkspaceVault {
             return Err(ColdCoreError::CryptoAuthFailed);
         }
         let result = state.keys.finish_io(|keys| f(Some(keys)));
-        self.finish(&mut state, result)
+        self.finish_content(&mut state, result)
     }
 
     pub(super) fn create_note(
@@ -279,7 +299,7 @@ impl WorkspaceVault {
             state.members.insert(doc.doc_id.clone());
             state.titles.insert(doc.doc_id.clone(), doc.title.clone());
         }
-        self.finish(&mut state, result)
+        self.finish_content(&mut state, result)
     }
 
     fn header(&self, state: &State) -> Result<Option<VaultKeyHeader>> {
@@ -559,7 +579,7 @@ impl WorkspaceStore {
             return Ok(());
         }
         let result = self.rename_protected(&mut state, id, title);
-        self.vault.finish(&mut state, result)
+        self.vault.finish_content(&mut state, result)
     }
 }
 

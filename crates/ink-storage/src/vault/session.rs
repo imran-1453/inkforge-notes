@@ -83,6 +83,19 @@ impl VaultSession {
         self.unlocked.as_ref()?.1.checked_add(self.timeout)
     }
 
+    /// Record successful foreground work without consuming an expired snapshot key.
+    pub fn record_activity(&mut self) -> Result<Instant> {
+        let now = Instant::now();
+        if self.deadline().is_none_or(|deadline| now >= deadline) {
+            return Err(VaultError::VaultLocked);
+        }
+        let deadline = now
+            .checked_add(self.timeout)
+            .ok_or(VaultError::VaultLocked)?;
+        self.unlocked.as_mut().ok_or(VaultError::VaultLocked)?.1 = now;
+        Ok(deadline)
+    }
+
     /// Admit one operation before expiry. The workspace checks again before
     /// publishing its result. Leave an expired key only for the final snapshot.
     pub fn finish_io<T, E: From<VaultError>>(
@@ -128,6 +141,7 @@ impl VaultSession {
         if ms > 300_000 {
             return Err(VaultError::InvalidArgument);
         }
+        self.status();
         self.timeout = Duration::from_millis(ms);
         self.status();
         Ok(())

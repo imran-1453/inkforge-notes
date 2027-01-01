@@ -55,7 +55,7 @@ final class RustNoteLibraryTests: XCTestCase {
         reopened.resetPaperPreferences()
         XCTAssertFalse(reopened.tools.penCase.eraserPreferences.hold_to_erase_enabled)
         XCTAssertEqual(makeModel().defaultPaperSize, .a4)
-        XCTAssertEqual(makeModel().defaultPaperTemplate, .ruled)
+        XCTAssertEqual(makeModel().defaultPaperTemplate, .blank)
     }
 
     func testPaperIsKeptAndChanged() async throws {

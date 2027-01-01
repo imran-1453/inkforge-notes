@@ -78,10 +78,10 @@ jobs:
           echo "apple=${APPLE_TRIGGER}" >> "$GITHUB_OUTPUT"
 
   build-xcframework:
-    name: Build InkCore.xcframework & iPadOS App (macos-15)
+    name: Build InkCore.xcframework (macos-15)
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    timeout-minutes: 40
+    timeout-minutes: 25
     runs-on: macos-15
 
     steps:
@@ -112,13 +112,6 @@ jobs:
             cargo install cbindgen --locked
           fi
           cbindgen --version
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
 
       - name: Build host dylib & generate UniFFI Swift cold-path bindings
         run: |
@@ -203,6 +196,30 @@ jobs:
             build/InkCore.xcframework
             build/uniffi/ink_ffi.swift
           retention-days: 14
+
+  test-ipad-app:
+    name: Build & Test the iPadOS App (macos-15)
+    needs: build-xcframework
+    timeout-minutes: 40
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the core and its Swift bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: InkCore-xcframework
+          path: build
+
+      - name: Install XcodeGen
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          mkdir -p apple/Generated
+          cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
 
       - name: Generate Xcode project via XcodeGen, build iPadOS shell & run all iPad tests
         run: |
@@ -307,10 +324,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The Macs that install the app run a newer Xcode than the test runner.
+  build-xcode-27:
+    name: Build the iPadOS App with Xcode 27
+    needs: build-xcframework
+    timeout-minutes: 30
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the core and its Swift bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: InkCore-xcframework
+          path: build
+
+      # Xcode 26 and later ship the shader compiler as a separate download.
+      - name: Install the Metal toolchain & XcodeGen
+        run: |
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Build for a real iPad (unsigned)
+        run: |
+          mkdir -p apple/Generated apple/Frameworks
+          cp build/uniffi/ink_ffi.swift apple/Generated/ink_ffi.swift
+          cp -R build/InkCore.xcframework apple/Frameworks/InkCore.xcframework
+          xcodegen generate --spec apple/project.yml
+          xcodebuild build \
+            -project apple/InkForgeApp.xcodeproj \
+            -scheme InkForgeApp \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
   result:
     name: iPad gate
     if: always()
-    needs: [changes, build-xcframework]
+    needs: [changes, build-xcframework, test-ipad-app, build-xcode-27]
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate iPad validation gate
@@ -318,10 +376,12 @@ jobs:
           SCAN: ${{ needs.changes.result }}
           REQUIRED: ${{ needs.changes.outputs.apple }}
           BUILD: ${{ needs.build-xcframework.result }}
+          TESTS: ${{ needs.test-ipad-app.result }}
+          XCODE_27: ${{ needs.build-xcode-27.result }}
         run: |
           test "$SCAN" = "success"
           if [ "$REQUIRED" = "true" ]; then
-            test "$BUILD" = "success"
+            test "$BUILD" = "success" && test "$TESTS" = "success" && test "$XCODE_27" = "success"
           else
             test "$REQUIRED" = "false" && test "$BUILD" = "skipped"
           fi

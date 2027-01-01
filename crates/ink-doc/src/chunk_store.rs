@@ -144,16 +144,27 @@ fn read_chunk_file(package_dir: &Path, hash: &str) -> Result<Vec<u8>, DocError> 
     Ok(decoded)
 }
 
+fn pdf_matches(file: impl Read, len: u64, hash: &str) -> bool {
+    let mut digest = Sha256::new();
+    matches!(io::copy(&mut file.take(len.saturating_add(1)), &mut digest), Ok(n) if n == len)
+        && format!("{:x}", digest.finalize()) == hash
+}
+
 /// Deduplicates raw PDF bytes by SHA-256 under `pdfs/<sha256>.pdf`.
 ///
-/// If the target file already exists, returns its hash immediately with zero disk writes
+/// If the target file matches, returns its hash with zero disk writes
 /// (preserving existing mtime and adding 0 bytes of disk growth).
 pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, DocError> {
     let hash = sha256_hex(pdf_bytes);
     path_guard::check_package_dir(package_dir, "pdfs")?;
     crate::packager::reject_vault_header(package_dir)?;
     let target = package_dir.join("pdfs").join(format!("{hash}.pdf"));
-    if path_guard::metadata_without_links(&target)?.is_some() {
+    let matches = match path_guard::open_file(&target) {
+        Ok(Some((file, len))) => len == pdf_bytes.len() as u64 && pdf_matches(file, len, &hash),
+        Ok(None) | Err(DocError::Io(_)) => false,
+        Err(error) => return Err(error),
+    };
+    if matches {
         return Ok(hash);
     }
 
@@ -390,14 +401,25 @@ mod tests {
     }
 
     #[test]
+    fn pdf_comparison_stops_after_one_extra_byte() {
+        let mut data = &b"abc-extra"[..];
+        assert!(!pdf_matches(&mut data, 3, &sha256_hex(b"abc")));
+        assert_eq!(data, b"extra");
+        assert!(!pdf_matches(std::io::empty(), 3, &sha256_hex(b"abc")));
+    }
+
+    #[test]
     fn put_pdf_dedup_and_gc_unreferenced_blobs() {
         let dir = TempDir::new().expect("tempdir");
         let pdf_a = b"%PDF-1.7 sample document A";
         let pdf_b = b"%PDF-1.7 sample document B";
 
         let hash_a1 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a1");
+        let target = pdf_path(dir.path(), &hash_a1).unwrap();
+        fs::write(&target, vec![0; pdf_a.len()]).unwrap();
         let hash_a2 = put_pdf_dedup(dir.path(), pdf_a).expect("pdf a2");
         assert_eq!(hash_a1, hash_a2);
+        assert_eq!(fs::read(target).unwrap(), pdf_a);
         let hash_b = put_pdf_dedup(dir.path(), pdf_b).expect("pdf b");
 
         let chunk_keep = put_chunk(dir.path(), b"keep-me").expect("chunk keep");

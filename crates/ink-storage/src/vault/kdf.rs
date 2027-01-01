@@ -1,5 +1,5 @@
 use super::{Key, Result, VaultError};
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 
 // V1 accepts exactly one cost profile. Only the unit-test binary uses less memory.
 #[cfg(not(test))]
@@ -20,11 +20,27 @@ pub(super) fn profile() -> [u8; 12] {
 pub(super) fn derive(secret: &[u8], salt: &[u8; 32]) -> Result<Key> {
     let params = Params::new(MEMORY_KIB, PASSES, LANES, Some(32))
         .map_err(|_| VaultError::CryptoUnavailable)?;
+    let mut memory = zeroize::Zeroizing::new(Vec::new());
+    memory
+        .try_reserve_exact(params.block_count())
+        .map_err(|_| VaultError::CryptoUnavailable)?;
+    memory.resize(params.block_count(), Block::default());
     let mut key = Key::default();
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(secret, salt, &mut *key)
+        .hash_password_into_with_memory(secret, salt, &mut *key, memory.as_mut_slice())
         .map_err(|_| VaultError::CryptoUnavailable)?;
     Ok(key)
+}
+
+#[test]
+fn stable_v1_key() {
+    assert_eq!(
+        *derive(b"Test-only", &[17; 32]).unwrap(),
+        [
+            204, 44, 87, 184, 175, 226, 45, 174, 56, 203, 139, 156, 99, 97, 212, 76, 121, 169, 151,
+            66, 65, 102, 21, 252, 35, 121, 5, 31, 46, 158, 42, 167
+        ]
+    );
 }
 
 pub(super) fn validate(pass: &str) -> Result<()> {
