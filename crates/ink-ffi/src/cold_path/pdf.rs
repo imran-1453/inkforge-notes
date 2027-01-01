@@ -1,5 +1,5 @@
 //! Cold-path `UniFFI` bridge for importing a local PDF copy as a normal `.lnote` document
-//! and resolving verified `pdfs/<sha256>.pdf` paths (`CONTRACTS.md` §4.5, `T-029`).
+//! and resolving verified `pdfs/<sha256>.pdf` paths (`CONTRACTS.md` Â§4.5, `T-029`).
 
 use super::{
     corrupt_pkg, generate_ulid, invalid_arg, lock_or_err, make_doc_meta, page_to_storage_row,
@@ -16,14 +16,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 const MIN_PDF_PAGE_PT: f32 = 1.0;
 const MAX_PDF_PAGE_PT: f32 = 14_400.0;
 const MAX_IMPORT_PDF_PAGES: usize = 10_000;
 
 /// Page geometry (display points from `CropBox` + rotation) supplied when importing a PDF
-/// (`CONTRACTS.md` §4.5).
+/// (`CONTRACTS.md` Â§4.5).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PdfPageSpecRecord {
     pub width_pt: f32,
@@ -38,84 +38,119 @@ enum ImportCrashPoint {
     AfterPackageCommit,
 }
 
-fn active_imports() -> &'static Mutex<HashSet<(PathBuf, String)>> {
-    static ACTIVE: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
-    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
+fn lease(root: &Path, recovery: bool) -> Result<ink_storage::PackageImportLease, ColdCoreError> {
+    let path = root.join(".pdf-import-lock.sqlite");
+    path_guard::metadata_without_links(&path)?;
+    Ok(ink_storage::PackageImportLease::acquire(&path, recovery)?)
 }
 
-struct ActiveImportGuard {
-    key: (PathBuf, String),
-}
-
-impl ActiveImportGuard {
-    fn acquire(workspace_dir: &Path, doc_id: &str) -> Self {
-        let root = fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
-        let key = (root, doc_id.to_owned());
-        let mut set = active_imports()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set.insert(key.clone());
-        Self { key }
-    }
-}
-
-impl Drop for ActiveImportGuard {
-    fn drop(&mut self) {
-        let mut set = active_imports()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set.remove(&self.key);
-    }
-}
-
-/// Sweeps any orphaned `.lnote` directories left behind by a crash during PDF import.
 pub(super) fn cleanup_pending_imports(
     workspace_dir: &Path,
     engine: &mut StorageEngine,
 ) -> Result<(), ColdCoreError> {
-    let pending = engine.list_pending_package_imports()?;
-    if pending.is_empty() {
+    if engine.list_pending_package_imports()?.is_empty() {
         return Ok(());
     }
-    let root = fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
-    for doc_id in pending {
-        if !is_safe_id(&doc_id) {
-            let _ = engine.clear_pending_package_import(&doc_id);
-            continue;
-        }
-        let is_active = active_imports()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&(root.clone(), doc_id.clone()));
-        if is_active {
-            continue;
-        }
-        // If SQLite already has the document row, the import finished; clear the journal only.
-        if engine.get_document(&doc_id)?.is_some() {
-            engine.clear_pending_package_import(&doc_id)?;
-            continue;
-        }
-        let pkg_dir = workspace_dir.join(format!("{doc_id}.lnote"));
-        match path_guard::metadata_without_links(&pkg_dir) {
-            Ok(Some(meta)) if meta.is_dir() => {
-                if fs::remove_dir_all(&pkg_dir).is_ok() {
-                    engine.clear_pending_package_import(&doc_id)?;
-                }
-            }
-            Ok(None) => {
-                engine.clear_pending_package_import(&doc_id)?;
-            }
-            _ => {}
+    // Another process may still be writing. Never use a timestamp to infer liveness.
+    let Ok(_exclusive) = lease(workspace_dir, true) else {
+        return Ok(());
+    };
+    // Re-read under the lock: the earlier snapshot may already be obsolete.
+    for id in engine.list_pending_package_imports()? {
+        if is_safe_id(&id) {
+            // A damaged or inaccessible package must neither block startup nor be deleted.
+            let _ = recover_import(workspace_dir, engine, &id);
         }
     }
     Ok(())
+}
+
+fn recover_import(root: &Path, engine: &mut StorageEngine, id: &str) -> Result<(), ColdCoreError> {
+    if engine.get_document(id)?.is_some() {
+        engine.clear_pending_package_import(id)?;
+        return Ok(());
+    }
+    let rel = format!("{id}.lnote");
+    let dir = root.join(&rel);
+    let Some(meta) = path_guard::metadata_without_links(&dir)? else {
+        engine.clear_pending_package_import(id)?;
+        return Ok(());
+    };
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    if path_guard::metadata_without_links(&dir.join("manifest.lnm"))?.is_none() {
+        // Never erase a package with saved metadata, even if its manifest was lost.
+        for entry in fs::read_dir(&dir).map_err(DocError::Io)? {
+            let name = entry.map_err(DocError::Io)?.file_name();
+            if name != "pdfs" {
+                return Ok(());
+            }
+        }
+        fs::remove_dir_all(&dir).map_err(DocError::Io)?;
+        ink_doc::atomic_io::sync_dir(root)?;
+        engine.clear_pending_package_import(id)?;
+        return Ok(());
+    }
+    let manifest = LnotePackager::open_manifest(&dir)?;
+    let base = LnotePackager::open_basenote(&dir)?;
+    if manifest.document_id != id
+        || base.document_id != id
+        || manifest.encrypted_vault
+        || base.page_order.is_empty()
+        || !LnotePackager::verify_health(&dir, true)?.healthy
+    {
+        return Ok(());
+    }
+    let pages = super::load_and_validate_pages(&dir, &base, &mut None, |_| None)?;
+    let mut verified = HashSet::new();
+    let mut ordered = Vec::with_capacity(pages.len());
+    for pid in &base.page_order {
+        let page = pages.get(pid).ok_or_else(|| corrupt_pkg("missing page"))?;
+        if let Some(ptr) = &page.pdf_pointer {
+            if verified.insert(&ptr.pdf_hash) {
+                LnotePackager::verify_pdf_file(&dir, &ptr.pdf_hash)?;
+            }
+        }
+        ordered.push(page);
+    }
+    if !verified.is_empty() {
+        ink_doc::atomic_io::sync_dir(root)?;
+        publish(engine, &base, &rel, &ordered)?;
+    }
+    Ok(())
+}
+
+fn publish(
+    engine: &mut StorageEngine,
+    base: &BaseNoteMeta,
+    rel: &str,
+    pages: &[&PageRecord],
+) -> Result<ink_storage::DocumentRow, ColdCoreError> {
+    let ranks = LexoRank::generate_balanced(pages.len());
+    let rows: Vec<_> = pages
+        .iter()
+        .zip(ranks)
+        .map(|(page, key)| {
+            page_to_storage_row(
+                &base.document_id,
+                page,
+                key.as_str().to_owned(),
+                page.edited_at_ms,
+            )
+        })
+        .collect();
+    let mut doc = NewDocument::new(&base.document_id, base.folder_id.clone(), &base.title, rel);
+    doc.page_count =
+        i32::try_from(pages.len()).map_err(|_| invalid_arg("page count overflows i32"))?;
+    Ok(engine.create_document_with_pages(&doc, &rows)?)
 }
 
 #[uniffi::export]
 #[allow(clippy::needless_pass_by_value)]
 impl DocumentSession {
     /// Creates a normal (non-vault) note from an app-owned temporary local PDF copy and its page
-    /// sizes (`CONTRACTS.md` §4.5).
+    /// sizes (`CONTRACTS.md` Â§4.5).
     pub fn create_document_from_pdf(
         &self,
         title: String,
@@ -134,7 +169,7 @@ impl DocumentSession {
     }
 
     /// Resolves and verifies the local path of `pdfs/<pdf_hash>.pdf` for an open document
-    /// (`CONTRACTS.md` §4.5).
+    /// (`CONTRACTS.md` Â§4.5).
     pub fn document_pdf_path(
         &self,
         doc_id: String,
@@ -292,7 +327,8 @@ impl DocumentSession {
     ) -> Result<DocumentMetaRecord, ColdCoreError> {
         validate_pdf_import_inputs(title, pdf_path, page_specs)?;
 
-        let (doc_id, rel_path, pkg_dir, _active_guard) = {
+        let _lease = lease(&self.workspace_dir, false)?;
+        let (doc_id, rel_path, pkg_dir) = {
             let mut guard = lock_or_err(&self.storage)?;
             if let Some(ref fid) = folder_id {
                 if guard.get_folder(fid)?.is_none() {
@@ -301,12 +337,12 @@ impl DocumentSession {
             }
             let (doc_id, rel_path, pkg_dir) =
                 reserve_package_dir(&self.workspace_dir, &guard, generate_ulid)?;
-            let active_guard = ActiveImportGuard::acquire(&self.workspace_dir, &doc_id);
+
             if let Err(err) = guard.record_pending_package_import(&doc_id) {
                 let _ = fs::remove_dir_all(&pkg_dir);
                 return Err(err.into());
             }
-            (doc_id, rel_path, pkg_dir, active_guard)
+            (doc_id, rel_path, pkg_dir)
         };
 
         let now_ms = MetaDatabase::now_unix_ms();
@@ -338,23 +374,14 @@ impl DocumentSession {
                 });
             }
 
-            let ranks = LexoRank::generate_balanced(page_records.len());
-            let page_rows: Vec<_> = page_records
-                .iter()
-                .enumerate()
-                .map(|(idx, page)| {
-                    let key = ranks
-                        .get(idx)
-                        .map_or_else(|| LEXO_INITIAL.to_owned(), |r| r.as_str().to_owned());
-                    page_to_storage_row(&doc_id, page, key, now_ms)
-                })
-                .collect();
-
-            let mut new_doc = NewDocument::new(&doc_id, folder_id, title, &rel_path);
-            new_doc.page_count = i32::try_from(page_rows.len())
-                .map_err(|_| invalid_arg("page count overflows i32"))?;
-            let doc_row =
-                lock_or_err(&self.storage)?.create_document_with_pages(&new_doc, &page_rows)?;
+            ink_doc::atomic_io::sync_dir(&self.workspace_dir)?;
+            let ordered = page_records.iter().collect::<Vec<_>>();
+            let doc_row = publish(
+                &mut *lock_or_err(&self.storage)?,
+                &basenote,
+                &rel_path,
+                &ordered,
+            )?;
             basenote.order_key.clone_from(&doc_row.order_key);
             Ok((manifest, doc_row, basenote, page_records))
         })();
@@ -367,10 +394,19 @@ impl DocumentSession {
                 #[cfg(not(test))]
                 let skip_cleanup = false;
 
+                // A failed COMMIT can have an uncertain outcome after an I/O error.
+                // Remove only our own unpublished import, retaining the journal on failure.
                 if !skip_cleanup {
-                    let _ = fs::remove_dir_all(&pkg_dir);
                     if let Ok(guard) = lock_or_err(&self.storage) {
-                        let _ = guard.clear_pending_package_import(&doc_id);
+                        if matches!(guard.get_document(&doc_id), Ok(None))
+                            && guard
+                                .list_pending_package_imports()
+                                .is_ok_and(|ids| ids.contains(&doc_id))
+                            && fs::remove_dir_all(&pkg_dir).is_ok()
+                            && ink_doc::atomic_io::sync_dir(&self.workspace_dir).is_ok()
+                        {
+                            let _ = guard.clear_pending_package_import(&doc_id);
+                        }
                     }
                 }
                 return Err(err);
@@ -648,7 +684,25 @@ mod tests {
     }
 
     #[test]
-    fn import_crash_between_steps_cleans_up_orphan_package_on_reopen() {
+    fn recovery_skips_active_import_and_keeps_unverifiable_manifest() {
+        let ws = TestDir::new();
+        let mut engine = StorageEngine::open(ws.path().join("meta.sqlite")).unwrap();
+        let id = generate_ulid();
+        let dir = ws.path().join(format!("{id}.lnote"));
+        fs::create_dir(&dir).unwrap();
+        let active = lease(ws.path(), false).unwrap();
+        engine.record_pending_package_import(&id).unwrap();
+        cleanup_pending_imports(ws.path(), &mut engine).unwrap();
+        assert!(dir.is_dir());
+        drop(active);
+        fs::write(dir.join("manifest.lnm"), b"corrupt").unwrap();
+        cleanup_pending_imports(ws.path(), &mut engine).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(engine.list_pending_package_imports().unwrap(), [id]);
+    }
+
+    #[test]
+    fn recovery_publishes_complete_import_and_removes_only_partial_copy() {
         for point in [
             ImportCrashPoint::AfterPdfCopy,
             ImportCrashPoint::AfterPackageCommit,
@@ -679,15 +733,15 @@ mod tests {
             assert_eq!(orphan_count_before, 1);
             drop(session);
 
-            // Reopening the workspace sweeps the half-imported package and leaves zero notes.
+            let expected = usize::from(point == ImportCrashPoint::AfterPackageCommit);
             let store = WorkspaceStore::open(ws_str).unwrap();
-            assert_eq!(store.list_documents(true).unwrap().len(), 0);
+            assert_eq!(store.list_documents(true).unwrap().len(), expected);
             let orphan_count_after = fs::read_dir(ws.path())
                 .unwrap()
                 .filter_map(Result::ok)
                 .filter(|e| e.file_name().to_string_lossy().ends_with(".lnote"))
                 .count();
-            assert_eq!(orphan_count_after, 0, "crash at {point:?} left orphan pkg");
+            assert_eq!(orphan_count_after, expected);
         }
     }
 

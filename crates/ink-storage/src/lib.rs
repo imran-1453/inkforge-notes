@@ -58,7 +58,40 @@ pub struct StorageEngine {
     db: MetaDatabase,
 }
 
+/// A separate rollback-journal database gives imports a shared OS lock and recovery
+/// an exclusive one, without holding the workspace WAL writer during file I/O.
+/// Closing the connection (including process death) releases the transaction.
+pub struct PackageImportLease {
+    _connection: Connection,
+}
+
+impl PackageImportLease {
+    pub fn acquire(path: &Path, recovery: bool) -> Result<Self, StorageError> {
+        let conn = Connection::open(path)?;
+        if recovery {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            conn.execute_batch("BEGIN EXCLUSIVE")?;
+        } else {
+            conn.execute_batch("BEGIN DEFERRED; SELECT count(*) FROM sqlite_master;")?;
+        }
+        Ok(Self { _connection: conn })
+    }
+}
+
 impl StorageEngine {
+    fn durable_import<T>(
+        &mut self,
+        write: impl FnOnce(&mut Connection) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let conn = self.conn_mut();
+        let previous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let result = write(conn);
+        // A successful publication must never be reported as rolled back.
+        let _ = conn.pragma_update(None, "synchronous", previous);
+        result
+    }
+
     /// Opens (or creates) a WAL-enabled `meta.sqlite` database at `path`, runs migrations,
     /// and idempotently seeds factory-default UI preferences.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
@@ -173,11 +206,11 @@ impl StorageEngine {
         new_doc: &NewDocument,
         pages: &[PageRow],
     ) -> Result<DocumentRow, StorageError> {
-        doc_repo::create_document_with_pages(self.db.conn_mut(), new_doc, pages)
+        self.durable_import(|conn| doc_repo::create_document_with_pages(conn, new_doc, pages))
     }
 
     pub fn record_pending_package_import(&mut self, doc_id: &str) -> Result<(), StorageError> {
-        doc_repo::record_pending_package_import(self.db.conn_mut(), doc_id)
+        self.durable_import(|conn| doc_repo::record_pending_package_import(conn, doc_id))
     }
 
     pub fn clear_pending_package_import(&self, doc_id: &str) -> Result<(), StorageError> {
