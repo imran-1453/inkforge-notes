@@ -170,12 +170,13 @@ final class PdfImportAndTileTests: PdfTestCase {
         let pdfURL = try writeSamplePdf(named: "cancel.pdf", pageCount: 1)
         let mockLibrary = MockPdfLibrary(pauseDuringCreate: true)
 
+        let budget = makeAmpleBudget()
         let task = Task {
             try await PdfImportPipeline.importPdf(
                 from: pdfURL,
                 folderID: nil,
                 library: mockLibrary,
-                budget: makeAmpleBudget(),
+                budget: budget,
                 requestPassword: { _, _ in nil }
             )
         }
