@@ -838,14 +838,15 @@ fn document_pdf_path(
 2. Yeterli disk alanı (`dosya boyutu + üstveri + 50 MiB` tabanı) doğrulandıktan sonra kaynak PDF dosyasının tamamı belleğe alınmadan sabit tamponla (`64 KiB`) `<doc_id>.lnote/pdfs/` içindeki geçici dosyaya akışla kopyalanır. Akış boyunca üst boyut sınırı, `%PDF-` başlığı ve SHA-256 özeti denetlenir; `sync_all` sonrasında atomik olarak `pdfs/<sha256>.pdf` adına taşınır. Aynı paket içinde aynı özet zaten doğrulanan biçimde varsa yeniden yazılmaz; aynı PDF ile ikinci kez not oluşturulduğunda ayrı bir `doc_id` ve bağımsız `.lnote` paketi oluşur.
 3. Her sayfa `i` için `PdfPagePointer { pdf_hash, page_index: i }`, boş `layer-1` ve `template_override = None` ile 1. nesil `pages/p<id>.v1.lpage`, `basenote.v1.json` ve atomik `manifest.lnm` (`minReader = 2`, `pdfCount = 1`) yazılır.
 4. Paket diske oturduktan sonra tek bir `BEGIN IMMEDIATE` SQLite işleminde `documents` satırı, tüm `pages` satırları (`pdf_hash`, `pdf_page_index` dahil) yazılır ve `pending_package_imports` kaydı kaldırılır. Oturum açılır ve `DocumentMetaRecord` döndürülür.
-5. Herhangi bir adımda hata olursa ayrılan `<doc_id>.lnote` dizini ve günlük kaydı derhâl silinir. İşlem ortasında ani kesinti yaşanırsa sonraki `DocumentSession::open` veya `WorkspaceStore::open` açılışında bekleyen günlük kaydı taranır, etkin içe aktarımla çakışmayan yarım `<doc_id>.lnote` dizini kaldırılır ve veritabanında yarım kayıt bırakılmaz.
+5. Yayımlamadan (4. adım) önceki hatada yalnız bu içe aktarımın henüz yayımlanmamış paketi silinir; günlük kaydı ancak paket gerçekten kalktıktan sonra temizlenir. Ani kesintiden sonraki açılışta Rust bekleyen kayıtları süreçler arası özel kilit altında yeniden okur. Kilit alınamazsa (içe aktarım sürüyorsa) hiçbir şey yapmaz. Manifesti, temel notu, sayfaları ve PDF özeti doğrulanan paket silinmez, yarım kalan 4. adım tamamlanır ve not görünür olur. Yalnız `pdfs/` içeren, yani üstverisi hiç yazılmamış paket kaldırılır. Emin olunamayan her durumda dosyalara dokunulmaz.
+   Çağıran, içe aktarımı geçici kopyasını silerek iptal eder; kopyalama bunu en geç 1 MiB içinde fark eder. Yayımlanan not iptalle silinmez.
 6. Not kalıcı olarak silindiğinde (`delete_trashed_documents` / `purge_expired_trash`) tüm `.lnote` paketiyle birlikte `pdfs/<sha256>.pdf` de diskten silinir.
 
 **PDF yolunu çözme (`document_pdf_path`).**
 
 - `doc_id` oturumda açık olmalıdır. `pdf_hash` 64 küçük harf onaltılık karakter olmalı ve açık belgenin etkin sayfalarından en az birinin `pdf_pointer` alanında geçmelidir; aksi halde `InvalidArgument` döner.
 - Kilitli kasa belgesi §4.4 kurallarına uyar (`CryptoAuthFailed`).
-- Rust `<paket>/pdfs/<pdf_hash>.pdf` yolunu sembolik bağ olmaksızın normal dosya olarak açar, boyut sınırını ve akışlı SHA-256 özetini `pdf_hash` ile karşılaştırır. Eksik dosya, sembolik bağ veya özet uyuşmazlığı `CorruptPackage` verir; doğrulama geçerse dosyanın mutlak yerel yolu döndürülür.
+- Rust `<paket>/pdfs/<pdf_hash>.pdf` yolunu sembolik bağ olmaksızın normal dosya olarak açar, boyut sınırını ve akışlı SHA-256 özetini `pdf_hash` ile karşılaştırır. Uzun okuma belge kilidinin dışında yapılır. Aynı açık belgede dosyanın boyutu ve değişiklik zamanı değişmedikçe özet yeniden hesaplanmaz. Eksik dosya, sembolik bağ veya özet uyuşmazlığı `CorruptPackage` verir; doğrulama geçerse dosyanın mutlak yerel yolu döndürülür.
 
 **§7 hata eşlemesi.**
 
