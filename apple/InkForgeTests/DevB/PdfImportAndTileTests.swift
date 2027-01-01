@@ -29,7 +29,7 @@ final class PdfImportAndTileTests: PdfTestCase {
     }
 
     @MainActor
-    func testPdfTileLayerViewUsesZeroFadeLayerAndReleasesOffScreenMemory() throws {
+    func testPdfTileLayerViewUsesZeroFadeLayerAndReleasesOffScreenMemory() async throws {
         XCTAssertEqual(ZeroFadeTiledLayer.fadeDuration(), 0.0)
 
         let pdfURL = try writeSamplePdf(named: "tiles.pdf", pageCount: 1)
@@ -47,6 +47,13 @@ final class PdfImportAndTileTests: PdfTestCase {
         window.makeKeyAndVisible()
         view.layoutIfNeeded()
         XCTAssertTrue(view.hasActiveTiles, "Attaching to a window must activate PDF tiles")
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !view.hasLowResPreview && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(view.hasLowResPreview, "A preview must actually render before teardown")
+        XCTAssertLessThanOrEqual(PdfTileLayerView.previewScale(longEdge: 14_400) * 14_400, 1_024)
 
         // Moving off-screen must immediately tear down tiles and preview bitmap.
         view.removeFromSuperview()

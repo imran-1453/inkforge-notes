@@ -379,12 +379,7 @@ impl DocumentSession {
             }
 
             let (page_records, mut basenote) = build_pdf_pages_and_basenote(
-                &doc_id,
-                title,
-                folder_id.clone(),
-                &pdf_hash,
-                page_specs,
-                now_ms,
+                &doc_id, title, folder_id, &pdf_hash, page_specs, now_ms,
             )?;
             let manifest = LnotePackager::create_with_pages(&pkg_dir, &basenote, &page_records)?;
 
@@ -443,7 +438,7 @@ impl DocumentSession {
             .collect();
         let page_count = u32::try_from(doc_row.page_count).unwrap_or(0);
         let state = OpenDocumentState {
-            verified_pdfs: Default::default(),
+            verified_pdfs: HashMap::new(),
             package_dir: pkg_dir,
             active_generation: manifest.active_generation.unwrap_or(1),
             basenote,

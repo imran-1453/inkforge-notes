@@ -658,7 +658,7 @@ final class AppFlowUITests: XCTestCase {
         // Wait (by polling, no fixed sleep) until PDF page 2's green header banner renders.
         try waitUntil(timeout: 20, message: "PDF page 2 banner did not render") {
             let snap = try pixels(of: page2)
-            return snap.brightness(atX: 0.5, y: 0.1) < 180
+            return snap.isGreenHeader(atX: 0.5, y: 0.1)
         }
         let page2Before = try pixels(of: page2)
         attach(XCUIScreen.main.screenshot(), named: "27-pdf-imported")
@@ -863,6 +863,12 @@ private struct Pixels {
             return true
         }
         if !isDrawn { return nil }
+    }
+
+    func isGreenHeader(atX x: Double, y: Double) -> Bool {
+        let index = 4 * (Int(y * Double(height)) * width + Int(x * Double(width)))
+        let rgb = bytes[index..<(index + 3)].map { Int($0) }
+        return abs(rgb[0] - 26) < 32 && abs(rgb[1] - 138) < 32 && abs(rgb[2] - 71) < 32
     }
 
     /// 0...255. Both coordinates are 0...1.

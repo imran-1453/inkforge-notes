@@ -70,40 +70,48 @@ public final class ApplePdfKitAdapter: PdfEngineAdapter, Sendable {
         smartDarkInvert: Bool
     ) throws -> CGImage {
         _ = smartDarkInvert // Unsupported here; handled by T-016 OKLab Metal shader pass.
-        guard scale.isFinite, scale > 0 else {
-            throw PdfEngineError.corruptPdfStructure("Invalid render scale \(scale)")
-        }
-        let crop = cropRectPt.standardized
-        guard !crop.isNull, !crop.isInfinite,
-              crop.origin.x.isFinite, crop.origin.y.isFinite,
-              crop.width.isFinite, crop.height.isFinite,
-              crop.width > 0, crop.height > 0
-        else {
-            throw PdfEngineError.corruptPdfStructure("Invalid cropRectPt")
-        }
+        return try renderVisibleTile(pageIndex: pageIndex, cropRectPt: cropRectPt, scale: scale) { true }
+    }
 
-        let requestedPx = CGSize(width: (crop.width * scale).rounded(.up), height: (crop.height * scale).rounded(.up))
-        let tile = try budget.safeTilePixelSize(for: requestedPx)
-
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                  data: nil,
-                  width: tile.width,
-                  height: tile.height,
-                  bitsPerComponent: 8,
-                  bytesPerRow: tile.width * 4,
-                  space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-              )
-        else {
-            throw PdfEngineError.lowMemoryRefusal(availableMB: budget.availableMB())
-        }
-
-        context.setFillColor(gray: 1.0, alpha: 1.0)
-        context.fill(CGRect(x: 0, y: 0, width: tile.width, height: tile.height))
-        context.interpolationQuality = .high
-
+    func renderVisibleTile(
+        pageIndex: Int, cropRectPt: CGRect, scale: CGFloat, isVisible: () -> Bool
+    ) throws -> CGImage {
         try stateLock.withLockUnchecked { state in
+            // Recheck after waiting behind other tiles, before allocating the bitmap.
+            guard isVisible() else { throw CancellationError() }
+            guard scale.isFinite, scale > 0 else {
+                throw PdfEngineError.corruptPdfStructure("Invalid render scale \(scale)")
+            }
+            let crop = cropRectPt.standardized
+            guard !crop.isNull, !crop.isInfinite,
+                  crop.origin.x.isFinite, crop.origin.y.isFinite,
+                  crop.width.isFinite, crop.height.isFinite,
+                  crop.width > 0, crop.height > 0
+            else {
+                throw PdfEngineError.corruptPdfStructure("Invalid cropRectPt")
+            }
+
+            let requestedPx = CGSize(width: (crop.width * scale).rounded(.up), height: (crop.height * scale).rounded(.up))
+            let tile = try budget.safeTilePixelSize(for: requestedPx)
+
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(
+                      data: nil,
+                      width: tile.width,
+                      height: tile.height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: tile.width * 4,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                  )
+            else {
+                throw PdfEngineError.lowMemoryRefusal(availableMB: budget.availableMB())
+            }
+
+            context.setFillColor(gray: 1.0, alpha: 1.0)
+            context.fill(CGRect(x: 0, y: 0, width: tile.width, height: tile.height))
+            context.interpolationQuality = .high
+
             let page = try Self.unlockedPage(at: pageIndex, in: state.document)
             guard let geom = Self.extractGeometry(from: page, pageIndex: pageIndex),
                   let cgPage = page.pageRef
@@ -140,12 +148,12 @@ public final class ApplePdfKitAdapter: PdfEngineAdapter, Sendable {
             context.translateBy(x: -cropBox.minX, y: -cropBox.minY)
             context.clip(to: cropBox)
             context.drawPDFPage(cgPage)
-        }
 
-        guard let image = context.makeImage() else {
-            throw PdfEngineError.lowMemoryRefusal(availableMB: budget.availableMB())
+            guard let image = context.makeImage() else {
+                throw PdfEngineError.lowMemoryRefusal(availableMB: budget.availableMB())
+            }
+            return image
         }
-        return image
     }
 
     public func extractOutlines() -> [PdfOutlineNode] {

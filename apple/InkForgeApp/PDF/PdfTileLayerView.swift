@@ -111,65 +111,78 @@ public final class PdfTileLayerView: UIView {
 
         tiles = newTiles
         proxy = newProxy
-        let previewTask = startLowResPreview()
-        lifetime.replace(drawer: newDrawer, previewTask: previewTask)
+        lifetime.replace(drawer: newDrawer)
+        startLowResPreview(newDrawer)
         newTiles.setNeedsDisplay()
     }
 
-    private func startLowResPreview() -> Task<Void, Never> {
-        let adapter = adapter
-        let pageIndex = pageIndex
-        let pageSize = pageSize
-        let maxDim = max(pageSize.width, pageSize.height)
-        guard maxDim.isFinite, maxDim > 0 else { return Task {} }
-        let previewScale = max(min(Self.lowResPreviewScale, Self.maxLowResEdgePx / maxDim), 0.1)
-        let cropRect = CGRect(origin: .zero, size: pageSize)
+    static func previewScale(longEdge: CGFloat) -> CGFloat {
+        min(lowResPreviewScale, maxLowResEdgePx / longEdge)
+    }
 
-        return Task.detached(priority: .userInitiated) { [weak self] in
-            guard !Task.isCancelled else { return }
-            guard let cgImage = try? adapter.renderTile(
-                pageIndex: pageIndex,
-                cropRectPt: cropRect,
-                scale: previewScale,
-                smartDarkInvert: false
-            ) else { return }
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.window != nil, self.tiles != nil else { return }
-                self.lowResImageView.image = UIImage(cgImage: cgImage)
+    private func startLowResPreview(_ drawer: PdfTileDrawer) {
+        let edge = max(pageSize.width, pageSize.height)
+        guard edge.isFinite, edge > 0 else { return }
+        let scale = Self.previewScale(longEdge: edge)
+        let rect = CGRect(origin: .zero, size: pageSize)
+        PdfPreviewQueue.shared.enqueue(drawer: drawer, rect: rect, scale: scale) { [weak self] image in
+            guard let self, self.window != nil, self.tiles != nil else { return }
+            self.lowResImageView.image = UIImage(cgImage: image)
+        }
+    }
+}
+
+/// Prioritize newly visible pages, without starting one task per page while scrolling.
+/// Sharp tiles use Core Animation's own workers and do not depend on preview delivery.
+@MainActor
+private final class PdfPreviewQueue {
+    static let shared = PdfPreviewQueue()
+    private struct Job {
+        let drawer: PdfTileDrawer
+        let rect: CGRect
+        let scale: CGFloat
+        let deliver: @MainActor (CGImage) -> Void
+    }
+    private var waiting: [Job] = []
+    private var running = 0
+
+    func enqueue(drawer: PdfTileDrawer, rect: CGRect, scale: CGFloat,
+                 deliver: @escaping @MainActor (CGImage) -> Void) {
+        waiting.removeAll { !$0.drawer.isActive }
+        if waiting.count == 8 { waiting.removeFirst() }
+        waiting.append(Job(drawer: drawer, rect: rect, scale: scale, deliver: deliver))
+        drain()
+    }
+
+    private func drain() {
+        while running < 2, let job = waiting.popLast() {
+            guard job.drawer.isActive else { continue }
+            running += 1
+            Task { @MainActor in
+                if let image = await job.drawer.preview(rect: job.rect, scale: job.scale), job.drawer.isActive {
+                    job.deliver(image)
+                }
+                running -= 1
+                drain()
             }
         }
     }
 }
 
-/// Thread-safe holder cleaned up from both `@MainActor` teardown and `nonisolated deinit`.
+/// Thread-safe holder for main-actor teardown and nonisolated deinit.
 private final class LifetimeState: Sendable {
-    private struct State: Sendable {
-        var drawer: PdfTileDrawer?
-        var previewTask: Task<Void, Never>?
-    }
+    private let current = OSAllocatedUnfairLock<PdfTileDrawer?>(initialState: nil)
 
-    private let lock = OSAllocatedUnfairLock(initialState: State())
-
-    func replace(drawer: PdfTileDrawer, previewTask: Task<Void, Never>) {
-        let previous = lock.withLock { state -> State in
-            let old = state
-            state = State(drawer: drawer, previewTask: previewTask)
-            return old
+    func replace(drawer: PdfTileDrawer?) {
+        let old = current.withLock { value in
+            let previous = value
+            value = drawer
+            return previous
         }
-        previous.previewTask?.cancel()
-        previous.drawer?.shutdown()
+        old?.shutdown()
     }
 
-    func shutdown() {
-        let previous = lock.withLock { state -> State in
-            let old = state
-            state = State()
-            return old
-        }
-        previous.previewTask?.cancel()
-        previous.drawer?.shutdown()
-    }
+    func shutdown() { replace(drawer: nil) }
 }
 
 /// Draws individual `ZeroFadeTiledLayer` tiles off the main thread via `PdfEngineAdapter`.
@@ -187,17 +200,30 @@ final class PdfTileDrawer: PdfTileLayerDrawing, Sendable {
         isShutDown.withLock { $0 = true }
     }
 
+    var isActive: Bool { !isShutDown.withLock { $0 } }
+
+    func preview(rect: CGRect, scale: CGFloat) async -> CGImage? {
+        render(rect: rect, scale: scale)
+    }
+
+    private func render(rect: CGRect, scale: CGFloat) -> CGImage? {
+        guard isActive else { return nil }
+        if let kit = adapter as? ApplePdfKitAdapter {
+            return try? kit.renderVisibleTile(pageIndex: pageIndex, cropRectPt: rect, scale: scale) {
+                self.isActive
+            }
+        }
+        return try? adapter.renderTile(
+            pageIndex: pageIndex, cropRectPt: rect, scale: scale, smartDarkInvert: false
+        )
+    }
+
     func drawTile(of layer: CALayer, in ctx: CGContext) {
         guard !isShutDown.withLock({ $0 }),
               let tile = TilePlacement(context: ctx)
         else { return }
 
-        guard let image = try? adapter.renderTile(
-            pageIndex: pageIndex,
-            cropRectPt: tile.region.pageRect,
-            scale: tile.region.scale,
-            smartDarkInvert: false
-        ) else { return }
+        guard let image = render(rect: tile.region.pageRect, scale: tile.region.scale) else { return }
 
         guard !isShutDown.withLock({ $0 }) else { return }
         tile.draw(image, in: ctx)
