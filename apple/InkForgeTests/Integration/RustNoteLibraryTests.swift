@@ -334,7 +334,11 @@ final class RustNoteLibraryTests: XCTestCase {
         let otherWindow = WorkspaceViewModel(library: library, appearance: settings)
         XCTAssertNil(window.preferredColorScheme)
 
+        window.appearanceConfig.smart_dark_paper_enabled = true
+        window.appearanceConfig.paper_warmth = 0.673
         window.appearanceConfig.color_scheme = "light"
+        XCTAssertTrue(otherWindow.appearanceConfig.smart_dark_paper_enabled)
+        XCTAssertEqual(otherWindow.appearanceConfig.paper_warmth, 0.673)
         window.persistAppearanceConfig()
         window.appearanceConfig.color_scheme = "dark"
         window.persistAppearanceConfig()
@@ -347,6 +351,8 @@ final class RustNoteLibraryTests: XCTestCase {
         let reopenedStorage = try AppearanceStorage(folder: folder)
         let reopened = await reopenedStorage.load()
         XCTAssertEqual(reopened.color_scheme, "dark")
+        XCTAssertTrue(reopened.smart_dark_paper_enabled)
+        XCTAssertEqual(reopened.paper_warmth, 0.673)
         XCTAssertEqual(reopened.accent_theme_id, InkAccentTheme.forestGreen.rawValue)
     }
 

@@ -60,10 +60,13 @@ public final class PageCanvasView: UIView {
     /// the canvas. Translucent ink looks too dark for a moment, but none is ever missing.
     private(set) var tilesShowThrough = false
 
+    var renderer: any StrokeRendering { resources.renderer }
     private let resources: CanvasResources
     private let highlighterTiles = InkPlaneView(plane: .highlighter)
     private let inkTiles = InkPlaneView(plane: .ink)
     private var paperPattern: PaperPatternView?
+    private(set) var tone = PaperTone()
+    private(set) var paperShapes: [PaperShape] = []
     private let bridgeView = UIView()
     private let bridge: VectorTemporaryLayer
     private var bridgeObservation: NSKeyValueObservation?
@@ -134,7 +137,7 @@ public final class PageCanvasView: UIView {
         CATransaction.commit()
         for tiles in [highlighterTiles, inkTiles] {
             let plane = tiles.plane
-            tiles.showTiles(of: newSource, resources: resources) { [weak self] in
+            tiles.showTiles(of: newSource, resources: resources, darkPaper: tone.dark) { [weak self] in
                 self?.tilesDidIdle(on: plane)
             }
         }
@@ -144,20 +147,36 @@ public final class PageCanvasView: UIView {
     /// Shows the drawing list of a paper template, made for the size of this page. The first shape is
     /// the background.
     public func setPaper(_ shapes: [PaperShape]) {
+        paperShapes = shapes
         paperPattern?.removeFromSuperview()
         paperPattern = nil
         var pattern = shapes[...]
         if case .fillRect(_, _, _, _, let rgba)? = shapes.first {
-            paperColor = UIColor(
-                red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 255) / 255,
-                blue: CGFloat(rgba >> 8 & 255) / 255, alpha: 1
-            )
+            paperColor = tone.color(rgba | 255).uiColor
             pattern = shapes.dropFirst()
+        } else {
+            paperColor = tone.paper.uiColor
         }
         guard !pattern.isEmpty else { return }
-        let view = PaperPatternView(shapes: Array(pattern), frame: paperView.bounds)
+        let view = PaperPatternView(shapes: pattern, frame: paperView.bounds, tone: tone)
         paperView.addSubview(view)
         paperPattern = view
+    }
+
+    /// Retire old tile delegates and bridge tickets together. A late result from the
+    /// previous palette must never cover a newly coloured stroke. Warmth touches paper only.
+    func setTone(_ newTone: PaperTone) {
+        guard tone != newTone else { return }
+        let inkChanges = tone.dark != newTone.dark
+        tone = newTone
+        setPaper(paperShapes)
+        guard inkChanges, let source else { return }
+        let tool = canvas?.tool
+        let planes = canvas?.planes
+        setInk(source, revision: revision, pageSize: bounds.size)
+        // Another window can change the shared preference while this pen is down.
+        // The next frame supplies the whole live stroke, including its predicted tail.
+        if let tool, let planes { _ = begin(tool, planes: planes) }
     }
 
     /// Reports a change that did not come from the live canvas: undo, sync, stroke eraser. Update
@@ -310,10 +329,11 @@ public final class PageCanvasView: UIView {
     }
 
     private func openCanvas(for planes: [InkPlane]) -> LazyMetalCanvasView? {
-        guard let region = LazyMetalCanvasView.region(
+        guard var region = LazyMetalCanvasView.region(
             covering: viewport.visibleRect, scale: viewport.zoom * displayScale,
             resources: resources
         ) else { return nil }
+        region.darkPaper = tone.dark
         if let owner = Self.canvasOwner, owner !== self {
             owner.closeCanvas()
         }
@@ -482,7 +502,7 @@ public final class PageCanvasView: UIView {
         bridge.schedule(
             visibleRect: viewport.visibleRect, pageBounds: bounds,
             scale: viewport.zoom * displayScale, revision: revision, source: source,
-            renderer: resources.renderer, budget: resources.budget
+            renderer: resources.renderer, budget: resources.budget, darkPaper: tone.dark
         )
         waitForTiles()
     }
@@ -541,11 +561,12 @@ private final class InkPlaneView: UIView {
     func showTiles(
         of source: any PageInkSource,
         resources: CanvasResources,
+        darkPaper: Bool,
         onIdle: @escaping @MainActor @Sendable () -> Void
     ) {
         removeTiles()
         let newDrawer = TiledInkDrawer(
-            source: source, plane: plane, renderer: resources.renderer, census: resources.census
+            source: source, plane: plane, renderer: resources.renderer, census: resources.census, darkPaper: darkPaper
         )
         newDrawer.onIdle = onIdle
         let newTiles = ZeroFadeTiledLayer()

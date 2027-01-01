@@ -388,7 +388,7 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(viewModel.availableBatchActions, [.selectAll, .move, .recover, .delete, .close])
         XCTAssertFalse(viewModel.canRecordVoice)
         XCTAssertFalse(viewModel.canUseVault)
-        XCTAssertFalse(viewModel.canAdjustPaperTone)
+        XCTAssertTrue(viewModel.canAdjustPaperTone)
         XCTAssertEqual(
             viewModel.availableSettingsCategories,
             [.appearanceAndIcons, .penCaseAndPencil, .cloudAndSync, .privacyAndVault]

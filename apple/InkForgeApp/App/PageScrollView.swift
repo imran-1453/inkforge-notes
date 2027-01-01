@@ -186,7 +186,7 @@ final class PageStackScrollView: UIScrollView {
 
         let touchView = page.touchView
         touchView.isAccessibilityElement = true
-        touchView.accessibilityTraits = .allowsDirectInteraction
+        touchView.accessibilityTraits.insert(.allowsDirectInteraction)
         touchView.accessibilityLabel = "Page \(number)"
         touchView.accessibilityIdentifier = "editor.page.\(number)"
         addSubview(touchView)

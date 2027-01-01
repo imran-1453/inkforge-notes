@@ -29,6 +29,18 @@ enum InkFunctionConstantIndex {
     static let hasTexture = 0
     static let blendMode = 1
     static let debugPredictedTint = 2
+    static let paperMode = 3
+}
+
+/// A specialization of the ink fragments. Never applied to a finished composite.
+enum PaperMode: UInt32, Sendable {
+    case original = 0
+    case dark = 1
+    case marker = 2
+
+    init(dark: Bool, role: InkStrokeRole) {
+        self = dark ? (role == .highlighter ? .marker : .dark) : .original
+    }
 }
 
 /// How `fragment_dual_compositor` puts the active stroke on the page.
@@ -174,6 +186,7 @@ public struct InkPipelineKey: Hashable, Sendable {
     /// Must be a non-sRGB format: ink colours are display-encoded already.
     public var pixelFormat: MTLPixelFormat
     public var sampleCount: Int
+    var paperMode: PaperMode = .original
 
     public init(
         _ shader: InkShader,
@@ -192,6 +205,7 @@ public struct InkPipelineKey: Hashable, Sendable {
     var cacheKey: String {
         let packed = shader.code
             | UInt64(blend.rawValue) << 4
+            | UInt64(paperMode.rawValue) << 6
             | UInt64(truncatingIfNeeded: sampleCount & 0xFF) << 8
             | UInt64(pixelFormat.rawValue) << 16
         return String(packed, radix: 16)
@@ -220,6 +234,8 @@ public struct PipelineLibrary: Sendable {
     func makeDescriptor(for key: InkPipelineKey) throws -> MTLRenderPipelineDescriptor {
         let library = try context.requireDefaultLibrary()
         let constants = key.shader.constantValues
+        var mode = key.paperMode.rawValue
+        constants.setConstantValue(&mode, type: .uint, index: InkFunctionConstantIndex.paperMode)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "\(key.shader) \(key.blend)"
         descriptor.vertexFunction = try library.makeFunction(

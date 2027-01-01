@@ -988,8 +988,7 @@ public final class WorkspaceViewModel {
     public var canUseVault: Bool { library == nil || vault != nil }
     public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
     public var canChooseNoteDefaults: Bool { canChooseTemplate }
-    /// Paper tones and Smart Dark Paper arrive with T-016.
-    public var canAdjustPaperTone: Bool { library == nil }
+    public var canAdjustPaperTone: Bool { true }
     public var canChangeAppIcon: Bool { iconApplicator.supportsAlternateIcons }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
     public var canSync: Bool { library == nil }

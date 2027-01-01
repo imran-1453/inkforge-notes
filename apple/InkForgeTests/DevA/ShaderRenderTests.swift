@@ -16,6 +16,79 @@ final class ShaderRenderTests: XCTestCase {
 
     // MARK: - 1. Spec acceptance tests
 
+    func testPaperShaderAgainstTemplateReference() throws {
+        let gpu = try GPU()
+        let colors: [SIMD4<Float>] = [
+            .zero, [0, 0, 0, 0.25], [0, 0, 0, 1], [1, 1, 1, 1], [0.5, 0.5, 0.5, 1],
+            [1, 0, 0, 1], [0, 0.3, 1, 1], [0, 0.7, 0.2, 1], [0.5, 0.47, 0.27, 0.5],
+            SIMD4(18, 22, 31, 255) / 255, [0, 1, 0, 1], [0, 0, 1, 1]
+        ]
+        var input = Picture(width: colors.count, height: 1, rgba: .zero)
+        input.bytes = colors.flatMap { Picture(width: 1, height: 1, rgba: $0).bytes }
+        let texture = try gpu.texture(input)
+        func render(_ mode: PaperMode, warmth: Float = 0) throws -> Picture {
+            let descriptor = MTLRenderPipelineDescriptor()
+            let library = try gpu.context.requireDefaultLibrary()
+            descriptor.vertexFunction = library.makeFunction(name: "vertex_fullscreen_triangle")
+            let constants = MTLFunctionConstantValues()
+            var value = mode.rawValue
+            constants.setConstantValue(&value, type: .uint, index: InkFunctionConstantIndex.paperMode)
+            descriptor.fragmentFunction = try library.makeFunction(
+                name: "fragment_smart_dark_mode", constantValues: constants
+            )
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            let pipeline = try gpu.device.makeRenderPipelineState(descriptor: descriptor)
+            return try gpu.render(input.width, 1) { encoder in
+                var warmth = warmth
+                encoder.setRenderPipelineState(pipeline)
+                encoder.setFragmentTexture(texture, index: 0)
+                encoder.setFragmentBytes(&warmth, length: MemoryLayout<Float>.size, index: 1)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+        }
+        XCTAssertEqual(try render(.original).bytes, input.bytes)
+        let cream = try render(.original, warmth: 1)
+        XCTAssertEqual(cream.rgba(3, 0), SIMD4(255, 254, 234, 255) / 255)
+        let output = try render(.dark)
+        XCTAssertEqual(output.rgba(0, 0), .zero)
+        XCTAssertEqual(output.rgba(2, 0), SIMD4(234, 236, 239, 255) / 255)
+        XCTAssertEqual(output.rgba(3, 0), SIMD4(20, 22, 26, 255) / 255)
+        XCTAssertEqual(output.rgba(9, 0), output.rgba(2, 0), "The default Black Fountain Pen")
+        let marker = try render(.marker)
+        for x in 1..<input.width {
+            let src = input.rgba(x, 0)
+            let alpha = Double(src.w)
+            let rgb = SIMD3<Double>(Double(src.x), Double(src.y), Double(src.z)) / alpha
+            let actual = (x == 8 ? marker : output).rgba(x, 0)
+            let result = SIMD3<Double>(Double(actual.x), Double(actual.y), Double(actual.z))
+            let reference = PaperTone.darkRGB(rgb, marker: x == 8)
+            XCTAssertEqual(actual.w, src.w)
+            XCTAssertLessThan(simd_reduce_max(simd_abs(result - reference * alpha)), 3.0 / 255)
+            if x >= 5 && x != 9 {
+                let a = PaperTone.lab(rgb)
+                let b = PaperTone.lab(result / alpha)
+                let angle = atan2(a.y * b.z - a.z * b.y, a.y * b.y + a.z * b.z)
+                XCTAssertLessThan(abs(angle) * 180 / .pi, 2, "sample \(x)")
+            }
+        }
+    }
+
+    func testIsBitmapAllBlackRespectsRowStride() {
+        var bytes = [UInt8](repeating: 0, count: 512 * 100)
+        for y in 0..<100 {
+            bytes[y * 512 + 400] = 99
+            for x in 0..<100 { bytes[y * 512 + 4 * x + 3] = 255 }
+        }
+        func black() -> Bool {
+            bytes.withUnsafeBytes {
+                BlackFrameGuard.isBitmapAllBlack($0, width: 100, height: 100, bytesPerRow: 512)
+            }
+        }
+        XCTAssertTrue(black())
+        bytes[99 * 512 + 99 * 4 + 2] = 1
+        XCTAssertFalse(black())
+    }
+
     func testHighlighterNoAlphaBuildup() throws {
         let gpu = try GPU()
         let yellow = packed(255, 224, 0, alpha: 0.35)
@@ -869,6 +942,7 @@ final class ShaderRenderTests: XCTestCase {
         }
         XCTAssertEqual(constants, [
             "kHasTexture": InkFunctionConstantIndex.hasTexture,
+            "kPaperMode": InkFunctionConstantIndex.paperMode,
             "kBlendMode": InkFunctionConstantIndex.blendMode,
             "kDebugPredictedTint": InkFunctionConstantIndex.debugPredictedTint
         ])
@@ -892,6 +966,11 @@ final class ShaderRenderTests: XCTestCase {
                         ).cacheKey
                         XCTAssertLessThanOrEqual(key.utf8.count, 15, "would allocate")
                         XCTAssertTrue(keys.insert(key).inserted, "duplicate key")
+                        for mode in [PaperMode.dark, .marker] {
+                            var toned = InkPipelineKey(shader, blend: blend, pixelFormat: format, sampleCount: samples)
+                            toned.paperMode = mode
+                            XCTAssertTrue(keys.insert(toned.cacheKey).inserted, "duplicate paper key")
+                        }
                     }
                 }
             }
