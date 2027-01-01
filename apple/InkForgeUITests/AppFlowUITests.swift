@@ -194,7 +194,9 @@ final class AppFlowUITests: XCTestCase {
         let eraser = app.buttons["penCase.slot.slot-eraser"]
         XCTAssertTrue(eraser.waitForExistence(timeout: 5))
         eraser.tap()
-        let lasso = app.buttons["quickStrip.eraserMode.lasso"]
+        let lasso = stickyToolbar.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Lasso eraser mode'")
+        ).firstMatch
         XCTAssertTrue(lasso.waitForExistence(timeout: 5))
         XCTAssertTrue(lasso.isSelected)
     }
