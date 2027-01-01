@@ -10,6 +10,7 @@ private let log = Logger(subsystem: "com.inkforge.notes", category: "Appearance"
 @Observable
 public final class AppearanceSettings {
     public var config: AppearanceEyeCarePayload
+    let paperDefaults: PaperDefaultsSettings
 
     @ObservationIgnored private let storage: AppearanceStorage?
     @ObservationIgnored private var lastSave: Task<Void, Never>?
@@ -17,10 +18,12 @@ public final class AppearanceSettings {
     /// Without a `storage` they are kept in memory only (previews and tests).
     init(
         config: AppearanceEyeCarePayload = AppearanceEyeCarePayload(),
-        storage: AppearanceStorage? = nil
+        storage: AppearanceStorage? = nil,
+        paperDefaults: PaperDefaultsSettings = PaperDefaultsSettings()
     ) {
         self.config = config
         self.storage = storage
+        self.paperDefaults = paperDefaults
     }
 
     /// Writes in the background, in the order of the calls.

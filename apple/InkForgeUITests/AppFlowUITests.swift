@@ -142,6 +142,100 @@ final class AppFlowUITests: XCTestCase {
         try assertPage(page, looksLike: blank, within: 150, "Redo did not restore blank paper")
     }
 
+    func testNewNoteStartsWithThePaperChosenInSettings() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let paper = app.staticTexts["Paper & Defaults"].firstMatch
+        XCTAssertTrue(paper.waitForExistence(timeout: 10))
+        paper.tap()
+        choose("A5", for: "Default Paper Size", in: app)
+        choose("Grid", for: "Default Paper Template", in: app)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Default Paper Size"].firstMatch.waitForNonExistence(timeout: 10))
+
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        let template = app.buttons["Template"].firstMatch
+        let pageSize = app.buttons["Page size"].firstMatch
+        XCTAssertTrue(template.waitForExistence(timeout: 10))
+        XCTAssertEqual(template.value as? String, "Grid")
+        XCTAssertEqual(pageSize.value as? String, "A5")
+    }
+
+    func testAppIconPickerShowsCuratedIcons() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        if !dark.waitForExistence(timeout: 5) {
+            app.staticTexts["Appearance & Icons"].firstMatch.tap()
+            XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        }
+
+        let amber = app.buttons["app-icon-amber-ink"].firstMatch
+        for _ in 0..<3 where !amber.isHittable { app.swipeUp() }
+        XCTAssertTrue(amber.isHittable)
+        attach(XCUIScreen.main.screenshot(), named: "24-app-icon-picker")
+    }
+
+    func testTrashRestoresAFolderAndItsNote() {
+        let app = launchApp(with: ["-InkUITestNoAnimations"])
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+
+        let newFolder = app.buttons["New Folder"].firstMatch
+        showSidebar(in: app, with: newFolder)
+        newFolder.tap()
+        let folderField = app.textFields["Folder name"].firstMatch
+        XCTAssertTrue(folderField.waitForExistence(timeout: 10))
+        folderField.tap()
+        folderField.typeText("Fieldwork")
+        app.alerts.buttons["Create"].tap()
+
+        let folder = app.buttons["Fieldwork"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        choose("Fieldwork", for: "Folder", in: app)
+        app.buttons["Create"].firstMatch.tap()
+        let editorBack = app.buttons["editor.back"]
+        XCTAssertTrue(editorBack.waitForExistence(timeout: 20))
+        editorBack.tap()
+        XCTAssertTrue(newNote.waitForExistence(timeout: 20))
+
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.press(forDuration: 1.1)
+        let delete = app.buttons["Delete Folder"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        for _ in 0..<3 where delete.exists {
+            delete.tap()
+            _ = delete.waitForNonExistence(timeout: 5)
+        }
+
+        let trash = app.buttons["Trash"].firstMatch
+        showSidebar(in: app, with: trash)
+        trash.tap()
+        let restore = app.buttons["Restore Fieldwork"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 10))
+        if !restore.isHittable { closeSidebar(in: app) }
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        attach(XCUIScreen.main.screenshot(), named: "25-trash-deleted-folder")
+
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(note.waitForNonExistence(timeout: 10))
+        showSidebar(in: app, with: folder)
+        folder.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+    }
+
     func testVaultHidesItsNoteWhenItIsLocked() throws {
         let app = launchApp()
         let newNote = app.buttons["Create new note"].firstMatch

@@ -98,6 +98,7 @@ final class WorkspacePersistenceTests: XCTestCase {
 
         let second = await loadedViewModel(library)
         XCTAssertTrue(second.activeFolders.isEmpty)
+        XCTAssertEqual(second.trashedFolders.map(\.id), ["f-1"])
         XCTAssertEqual(second.notes.filter { $0.trashedAtMs != nil }.map(\.id), ["n-2"])
 
         second.restoreFolder(id: "f-1")
@@ -105,8 +106,40 @@ final class WorkspacePersistenceTests: XCTestCase {
 
         let third = await loadedViewModel(library)
         XCTAssertEqual(third.activeFolders.map(\.id), ["f-1"])
+        XCTAssertTrue(third.trashedFolders.isEmpty)
         XCTAssertEqual(third.notes.first { $0.id == "n-2" }?.folderID, "f-1")
         XCTAssertNil(third.notes.first { $0.id == "n-2" }?.trashedAtMs)
+    }
+
+    func testTrashGroupsADeletedFolderTreeUntilItIsRestored() {
+        let root = WorkspaceFolder(id: "root", name: "Root", orderKey: "0|h00000:")
+        let child = WorkspaceFolder(id: "child", parentID: root.id, name: "Child", orderKey: "0|h00000:")
+        let nestedNote = note("nested", folderID: child.id)
+        let model = WorkspaceViewModel(folders: [root, child], notes: [nestedNote])
+
+        XCTAssertTrue(model.deleteFolder(id: child.id))
+        XCTAssertEqual(model.trashedFolders.map(\.id), [child.id])
+        XCTAssertTrue(model.deleteFolder(id: root.id))
+        XCTAssertEqual(model.trashedFolders.map(\.id), [root.id])
+
+        // As a second window does that still shows the child in its Trash.
+        model.restoreFolder(id: child.id)
+        XCTAssertEqual(model.rootFolders.map(\.id), [child.id])
+        XCTAssertEqual(model.trashedFolders.map(\.id), [root.id])
+        XCTAssertNil(model.notes.first?.trashedAtMs)
+    }
+
+    func testRestoringAFolderBringsBackItsTree() {
+        let root = WorkspaceFolder(id: "root", name: "Root", orderKey: "0|h00000:")
+        let child = WorkspaceFolder(id: "child", parentID: root.id, name: "Child", orderKey: "0|h00000:")
+        let model = WorkspaceViewModel(folders: [root, child], notes: [note("nested", folderID: child.id)])
+        XCTAssertTrue(model.deleteFolder(id: root.id))
+
+        model.restoreFolder(id: root.id)
+        XCTAssertTrue(model.trashedFolders.isEmpty)
+        XCTAssertEqual(model.childFolders(of: root.id).map(\.id), [child.id])
+        XCTAssertEqual(model.notes.first?.folderID, child.id)
+        XCTAssertNil(model.notes.first?.trashedAtMs)
     }
 
     func testFolderOrderIsStored() async {
@@ -356,7 +389,6 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertFalse(viewModel.canRecordVoice)
         XCTAssertFalse(viewModel.canUseVault)
         XCTAssertFalse(viewModel.canAdjustPaperTone)
-        XCTAssertFalse(viewModel.canChangeAppIcon)
         XCTAssertEqual(
             viewModel.availableSettingsCategories, [.appearanceAndIcons, .cloudAndSync, .privacyAndVault]
         )

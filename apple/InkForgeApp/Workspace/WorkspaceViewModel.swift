@@ -577,26 +577,6 @@ public struct AlternateAppIconOption: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum WorkspacePaperSizeOption: String, CaseIterable, Identifiable, Codable, Sendable {
-    case a4 = "A4"
-    case a5 = "A5"
-    case letter = "Letter"
-    case legal = "Legal"
-    case infinite = "Infinite Canvas"
-
-    public var id: String { rawValue }
-}
-
-public enum WorkspacePaperTemplateOption: String, CaseIterable, Identifiable, Codable, Sendable {
-    case blank = "Blank"
-    case ruled = "Ruled"
-    case grid = "Grid"
-    case dotted = "Dotted"
-    case cornell = "Cornell"
-
-    public var id: String { rawValue }
-}
-
 // MARK: - Protocols for Cold-Path UniFFI, App Icon Application & Dev A Editor Routing
 
 @MainActor
@@ -899,6 +879,7 @@ public final class WorkspaceViewModel {
     var pendingDeletion: [String]?
     public var alertMessage: String?
     public var iconStatusMessage: String?
+    public private(set) var isChangingAppIcon = false
 
     // MARK: - Cold-Path Synced Preferences (`CONTRACTS.md` §8)
 
@@ -912,9 +893,20 @@ public final class WorkspaceViewModel {
 
     // MARK: - Workspace Local Settings (Paper, Cloud & Privacy)
 
-    public var defaultPaperSize: WorkspacePaperSizeOption = .a4
-    public var defaultPaperTemplate: WorkspacePaperTemplateOption = .ruled
-    public var defaultScrollDirectionHorizontal: Bool = false
+    public var defaultPaperSize: PaperTemplate.Size.Kind {
+        get { appearance.paperDefaults.selection.size }
+        set {
+            guard PaperDefaultsSettings.sizes.contains(newValue) else { return }
+            appearance.paperDefaults.selection.size = newValue
+        }
+    }
+
+    public var defaultPaperTemplate: PaperTemplate.Style {
+        get { appearance.paperDefaults.selection.style }
+        set { appearance.paperDefaults.selection.style = newValue }
+    }
+
+    var newNotePaper: PaperTemplate { appearance.paperDefaults.paper() }
     public var iCloudSyncEnabled: Bool = true
     public var cellularSyncEnabled: Bool = false
     public var biometricVaultEnabled: Bool = true
@@ -977,6 +969,7 @@ public final class WorkspaceViewModel {
         self.loadState = library == nil ? .loaded : .loading
 
         loadPreferencesFromStore()
+        appearanceConfig.alternate_app_icon_name = self.iconApplicator.currentAlternateIconName
         reload()
     }
 
@@ -988,14 +981,12 @@ public final class WorkspaceViewModel {
     /// The switches in the settings are not connected to the vault.
     public var canAdjustVaultPreferences: Bool { library == nil }
     public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
-    /// Default paper and scroll direction are not connected yet.
-    public var canChooseNoteDefaults: Bool { library == nil }
+    public var canChooseNoteDefaults: Bool { canChooseTemplate }
     /// The editor has one pen until the pen case and the eraser settings arrive with T-020.
     public var canCustomizeTools: Bool { library == nil }
     /// Paper tones and Smart Dark Paper arrive with T-016.
     public var canAdjustPaperTone: Bool { library == nil }
-    /// The app contains no alternate icons yet.
-    public var canChangeAppIcon: Bool { library == nil }
+    public var canChangeAppIcon: Bool { iconApplicator.supportsAlternateIcons }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
     public var canSync: Bool { library == nil }
     var hasTrashedNotes: Bool { notes.contains { $0.trashedAtMs != nil } }
@@ -1162,6 +1153,17 @@ public final class WorkspaceViewModel {
         activeFolders.filter { $0.parentID == nil }
     }
 
+    /// Restoring a folder also restores its subtree.
+    var trashedFolders: [WorkspaceFolder] {
+        let trashed = folders.filter { $0.trashedAtMs != nil }
+        let ids = Set(trashed.map(\.id))
+        return trashed.filter { folder in
+            guard let parentID = folder.parentID else { return true }
+            return !ids.contains(parentID)
+        }
+        .sorted { ($0.trashedAtMs ?? 0) > ($1.trashedAtMs ?? 0) }
+    }
+
     public func childFolders(of parentID: String) -> [WorkspaceFolder] {
         activeFolders.filter { $0.parentID == parentID }
     }
@@ -1306,21 +1308,9 @@ public final class WorkspaceViewModel {
         )
     }
 
-    public func resetPreferences() {
-        if let client = preferencesClient {
-            do {
-                try client.resetUiPreferences()
-                loadPreferencesFromStore()
-                return
-            } catch {
-                alertMessage = "Could not reset preferences: \(error.localizedDescription)"
-                return
-            }
-        }
-        appearanceConfig = AppearanceEyeCarePayload()
-        eraserPrefs = EraserPreferencesPayload()
-        toolbarLayout = ToolbarLayoutPayload()
-        penCase = CustomPenCasePayload()
+    public func resetPaperPreferences() {
+        appearance.paperDefaults.selection = .init()
+        appearanceConfig.export_with_original_light_paper = AppearanceEyeCarePayload().export_with_original_light_paper
         persistAppearanceConfig()
     }
 
@@ -1338,24 +1328,21 @@ public final class WorkspaceViewModel {
     // MARK: - Zero-Restart Alternate App Icon Selection
 
     public func selectAlternateAppIcon(_ option: AlternateAppIconOption) async {
+        guard !isChangingAppIcon, canChangeAppIcon else { return }
         let targetName = option.alternateIconName
-
-        if iconApplicator.supportsAlternateIcons {
-            do {
-                try await iconApplicator.setAlternateIconName(targetName)
-                appearanceConfig.alternate_app_icon_name = targetName
-                persistAppearanceConfig()
-                iconStatusMessage = "App icon updated to \(option.displayName)."
-            } catch {
-                // Keep UI preference responsive while informing the user if the OS declined the icon asset.
-                appearanceConfig.alternate_app_icon_name = targetName
-                persistAppearanceConfig()
-                iconStatusMessage = "Saved \(option.displayName) icon preference."
-            }
-        } else {
+        iconStatusMessage = nil
+        guard iconApplicator.currentAlternateIconName != targetName else {
+            appearanceConfig.alternate_app_icon_name = targetName
+            return
+        }
+        isChangingAppIcon = true
+        defer { isChangingAppIcon = false }
+        do {
+            try await iconApplicator.setAlternateIconName(targetName)
             appearanceConfig.alternate_app_icon_name = targetName
             persistAppearanceConfig()
-            iconStatusMessage = "Saved \(option.displayName) icon preference (device supports instant switching)."
+        } catch {
+            iconStatusMessage = "Could not change the app icon to \(option.displayName). \(error.localizedDescription)"
         }
     }
 
@@ -1366,7 +1353,7 @@ public final class WorkspaceViewModel {
     public func createNote(
         title: String,
         folderID: String? = nil,
-        template: WorkspacePaperTemplateOption? = nil
+        template: PaperTemplate.Style? = nil
     ) async -> WorkspaceNote? {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = resolvedTitle.isEmpty ? "Untitled Note" : resolvedTitle
@@ -1380,7 +1367,10 @@ public final class WorkspaceViewModel {
         }
 
         if let library {
-            return await storeNewNote(title: finalTitle, folderID: resolvedFolderID, in: library)
+            return await storeNewNote(
+                title: finalTitle, folderID: resolvedFolderID, paper: appearance.paperDefaults.paper(style: template),
+                in: library
+            )
         }
 
         let now = Self.nowUnixMs()
@@ -1388,7 +1378,7 @@ public final class WorkspaceViewModel {
         let newKey = WorkspaceLexoRank.between(lastKey, nil)
         var initialTags: [String] = []
         if let template {
-            initialTags.append(template.rawValue.lowercased())
+            initialTags.append(template.name.lowercased())
         }
 
         let note = WorkspaceNote(
@@ -1414,6 +1404,7 @@ public final class WorkspaceViewModel {
     private func storeNewNote(
         title: String,
         folderID: String?,
+        paper: PaperTemplate,
         in library: any NoteLibrary
     ) async -> WorkspaceNote? {
         guard !isCreatingNote else { return nil }
@@ -1424,7 +1415,14 @@ public final class WorkspaceViewModel {
             enqueue {
                 var created: WorkspaceNote?
                 do {
-                    let note = try await library.createNote(title: title, folderID: folderID)
+                    let note: WorkspaceNote
+                    if let creator = library as? any TemplatedNoteCreating {
+                        note = try await creator.createNote(
+                            title: title, folderID: folderID, template: paper, inVault: false
+                        )
+                    } else {
+                        note = try await library.createNote(title: title, folderID: folderID)
+                    }
                     self.stored.notes.insert(note, at: 0)
                     self.showStored()
                     if isFavorite {
@@ -1547,15 +1545,23 @@ public final class WorkspaceViewModel {
 
     /// Brings back a trashed folder with everything inside it.
     public func restoreFolder(id folderID: String) {
-        guard folders.contains(where: { $0.id == folderID }) else { return }
+        guard folders.contains(where: { $0.id == folderID && $0.trashedAtMs != nil }) else { return }
+        let now = Self.nowUnixMs()
         commit("Could not restore the folder.") { contents in
             let subtree = contents.folderSubtree(folderID)
             for idx in contents.folders.indices where subtree.contains(contents.folders[idx].id) {
                 contents.folders[idx].trashedAtMs = nil
             }
+            // Another window can have deleted the parent since. Below it the folder would be out of reach.
+            if let idx = contents.folders.firstIndex(where: { $0.id == folderID }),
+               let parentID = contents.folders[idx].parentID,
+               contents.folders.contains(where: { $0.id == parentID && $0.trashedAtMs != nil }) {
+                contents.folders[idx].parentID = nil
+            }
             for idx in contents.notes.indices {
                 if let fid = contents.notes[idx].folderID, subtree.contains(fid) {
                     contents.notes[idx].trashedAtMs = nil
+                    contents.notes[idx].updatedAtMs = now
                 }
             }
         } write: { library in

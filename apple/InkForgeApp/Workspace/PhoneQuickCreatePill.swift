@@ -68,7 +68,7 @@ public struct QuickCreateNoteSheet: View {
 
     @State private var noteTitle: String = ""
     @State private var selectedFolderID: String?
-    @State private var selectedTemplate: WorkspacePaperTemplateOption
+    @State private var selectedTemplate: PaperTemplate.Style
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -168,7 +168,7 @@ public struct QuickCreateNoteSheet: View {
                     Image(systemName: templateSymbol(selectedTemplate))
                         .font(.largeTitle)
                         .foregroundStyle(viewModel.activeAccentTheme.override.primaryColor)
-                    Text(selectedTemplate.rawValue)
+                    Text(selectedTemplate.name)
                         .font(.headline)
                         .foregroundStyle(
                             viewModel.appearanceConfig.smart_dark_paper_enabled
@@ -200,7 +200,7 @@ public struct QuickCreateNoteSheet: View {
             Section("Destination Folder") {
                 Picker("Folder", selection: $selectedFolderID) {
                     Text("All Notes").tag(String?.none)
-                    ForEach(viewModel.activeFolders) { folder in
+                    preparedToolItems(viewModel.activeFolders, id: \.id) { folder in
                         Text(folder.name).tag(String?.some(folder.id))
                     }
                 }
@@ -210,8 +210,8 @@ public struct QuickCreateNoteSheet: View {
             if viewModel.canChooseTemplate {
                 Section("Paper Template") {
                     Picker("Template", selection: $selectedTemplate) {
-                        ForEach(WorkspacePaperTemplateOption.allCases) { option in
-                            Text(option.rawValue).tag(option)
+                        preparedToolItems(PaperTemplate.Style.allCases, id: \.self) { option in
+                            Text(option.name).tag(option)
                         }
                     }
                     .pickerStyle(.inline)
@@ -220,13 +220,14 @@ public struct QuickCreateNoteSheet: View {
         }
     }
 
-    private func templateSymbol(_ option: WorkspacePaperTemplateOption) -> String {
+    private func templateSymbol(_ option: PaperTemplate.Style) -> String {
         switch option {
         case .blank: "doc"
-        case .ruled: "text.alignleft"
+        case .ruled, .collegeRule: "text.alignleft"
         case .grid: "grid"
-        case .dotted: "circle.grid.3x3"
-        case .cornell: "rectangle.split.2x1"
+        case .dotGrid: "circle.grid.3x3"
+        case .cornellRuled, .cornellGrid: "rectangle.split.2x1"
+        default: "doc.text"
         }
     }
 }
