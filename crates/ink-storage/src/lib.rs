@@ -61,6 +61,7 @@ pub struct StorageEngine {
 /// A separate rollback-journal database gives imports a shared OS lock and recovery
 /// an exclusive one, without holding the workspace WAL writer during file I/O.
 /// Closing the connection (including process death) releases the transaction.
+#[derive(Debug)]
 pub struct PackageImportLease {
     _connection: Connection,
 }

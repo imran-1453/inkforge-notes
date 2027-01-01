@@ -219,7 +219,19 @@ pub fn put_pdf_from_file_dedup(
         let mut header_prefix = Vec::with_capacity(1024);
         let mut total: u64 = 0;
 
+        let mut next_check = 0;
         loop {
+            // An open descriptor survives unlink on Unix. The importer revokes its
+            // private temporary source on cancellation, so poll by name every MiB.
+            if total >= next_check {
+                if path_guard::metadata_without_links(source_path)?.is_none() {
+                    return Err(DocError::Io(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "PDF import cancelled",
+                    )));
+                }
+                next_check = total + 1024 * 1024;
+            }
             let n = src.read(&mut buf)?;
             if n == 0 {
                 break;
@@ -243,7 +255,7 @@ pub fn put_pdf_from_file_dedup(
             total = next_total;
         }
 
-        if total == 0 || !header_prefix.windows(5).any(|w| w == b"%PDF-") {
+        if total != declared_len || !header_prefix.windows(5).any(|w| w == b"%PDF-") {
             return Err(DocError::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source file does not contain a valid %PDF- header",

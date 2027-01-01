@@ -18,7 +18,7 @@ final class AppDocumentRouter: WorkspaceDocumentRouter {
     private let environment: AppEnvironment
     private let library: any NoteLibrary
     private let vault: VaultController
-    @ObservationIgnored private var isOpening = false
+    private(set) var isOpening = false
 
     init(environment: AppEnvironment, services: AppServices) {
         self.environment = environment

@@ -98,8 +98,8 @@ public enum PdfImportPipeline {
     }
 
     /// Runs the entire import off the main thread, calling `requestPassword` if the PDF is locked.
-    /// Guarantees the temporary directory is removed before returning and deletes any note created
-    /// if cancellation landed while Rust was finishing.
+    /// Cancellation can revoke the temporary input until Rust publishes the note.
+    /// Once published, the note belongs to the user and completion always wins.
     public static func importPdf(
         from sourceURL: URL,
         folderID: String?,
@@ -124,27 +124,26 @@ public enum PdfImportPipeline {
         try Task.checkCancellation()
         onStage(.saving)
 
-        let note: WorkspaceNote
         do {
-            note = try await library.createPdfNote(
-                title: prepared.title,
-                folderID: folderID,
-                pdfFileURL: prepared.tempFileURL,
-                pages: prepared.pages
-            )
-        } catch is CancellationError {
-            throw PdfImportError.cancelled
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await library.createPdfNote(
+                    title: prepared.title,
+                    folderID: folderID,
+                    pdfFileURL: prepared.tempFileURL,
+                    pages: prepared.pages
+                )
+            } onCancel: {
+                // Rust polls the lifetime of this unique app-owned copy while streaming.
+                // Never perform file I/O on the cancelling UI thread.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    try? FileManager.default.removeItem(at: prepared.tempFileURL)
+                }
+            }
         } catch {
+            if Task.isCancelled || error is CancellationError { throw PdfImportError.cancelled }
             throw mapLibraryError(error)
         }
-
-        if Task.isCancelled {
-            // A late Cancel must still leave nothing behind in storage.
-            try? await library.trashNote(id: note.id)
-            try? await library.deletePermanently(ids: [note.id])
-            throw PdfImportError.cancelled
-        }
-        return note
     }
 
     /// Prepares a readable, image-shrunk local PDF copy inside `tempDir` and extracts page sizes.
@@ -162,22 +161,17 @@ public enum PdfImportPipeline {
 
         onStage(.copying)
         let stagedCopy = tempDir.appending(path: "source.pdf")
-        try await Task.detached(priority: .userInitiated) {
-            try copySecurityScopedFile(from: sourceURL, to: stagedCopy)
-        }.value
+        // This nonisolated async operation runs on the generic executor. Keep its
+        // cancellation context through every synchronous streaming and parsing loop.
+        try Task.checkCancellation()
+        try copySecurityScopedFile(from: sourceURL, to: stagedCopy)
         try Task.checkCancellation()
 
         onStage(.reading(currentPage: 0, totalPages: 0))
-        var workingURL = stagedCopy
-        let isLocked: Bool = try await Task.detached(priority: .userInitiated) {
-            do {
-                let adapter = try ApplePdfKitAdapter(url: stagedCopy, budget: budget)
-                return adapter.isLocked
-            } catch {
-                throw PdfImportError.unreadableFile
-            }
-        }.value
-
+        guard let isLocked = try? ApplePdfKitAdapter(url: stagedCopy, budget: budget).isLocked else {
+            throw PdfImportError.unreadableFile
+        }
+        let workingURL: URL
         if isLocked {
             workingURL = try await unlockOneTimeCopy(
                 lockedURL: stagedCopy,
@@ -187,35 +181,32 @@ public enum PdfImportPipeline {
                 requestPassword: requestPassword
             )
             try? FileManager.default.removeItem(at: stagedCopy)
+        } else {
+            workingURL = stagedCopy
         }
         try Task.checkCancellation()
-
-        let pages = try await Task.detached(priority: .userInitiated) {
-            try readPageSpecs(at: workingURL, budget: budget, onStage: onStage)
-        }.value
+        let pages = try readPageSpecs(at: workingURL, budget: budget, onStage: onStage)
         try Task.checkCancellation()
 
         onStage(.optimizing)
         let shrunkURL = tempDir.appending(path: "shrunk.pdf")
-        let (finalURL, shrunkCount) = try await Task.detached(priority: .userInitiated) { () -> (URL, Int) in
-            try Task.checkCancellation()
-            let report = PdfImageShrinker(config: shrinkConfig, budget: budget)
-                .shrink(inputURL: workingURL, outputURL: shrunkURL)
-            if report.didPatch {
-                try? FileManager.default.removeItem(at: workingURL)
-                return (shrunkURL, report.shrunkImageCount)
-            }
-            try? FileManager.default.removeItem(at: shrunkURL)
-            return (workingURL, 0)
-        }.value
+        let report = PdfImageShrinker(config: shrinkConfig, budget: budget)
+            .shrink(inputURL: workingURL, outputURL: shrunkURL)
         try Task.checkCancellation()
-
+        let usePatch = shouldUsePatch(report)
+        try? FileManager.default.removeItem(at: usePatch ? workingURL : shrunkURL)
         return PreparedPdfImport(
             title: title,
-            tempFileURL: finalURL,
+            tempFileURL: usePatch ? shrunkURL : workingURL,
             pages: pages,
-            shrunkImageCount: shrunkCount
+            shrunkImageCount: usePatch ? report.shrunkImageCount : 0
         )
+    }
+
+    // Incremental updates append bytes but reduce raster decode cost.
+    static func shouldUsePatch(_ report: PdfShrinkReport) -> Bool {
+        report.didPatch && report.shrunkImageCount > 0 && report.refusalReason == nil
+            && (1...Int(maxImportBytes)).contains(report.outputBytes)
     }
 
     private static func copySecurityScopedFile(from sourceURL: URL, to destinationURL: URL) throws {
@@ -281,9 +272,8 @@ public enum PdfImportPipeline {
                 throw PdfImportError.cancelled
             }
             try Task.checkCancellation()
-            let outcome = await Task.detached(priority: .userInitiated) {
-                writeUnlockedCopy(from: lockedURL, to: unlockedURL, password: password, budget: budget)
-            }.value
+            let outcome = writeUnlockedCopy(from: lockedURL, to: unlockedURL, password: password, budget: budget)
+            try Task.checkCancellation()
             switch outcome {
             case .unlocked:
                 return unlockedURL

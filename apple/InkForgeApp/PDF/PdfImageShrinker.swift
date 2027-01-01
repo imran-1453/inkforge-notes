@@ -88,6 +88,7 @@ public struct PdfImageShrinker: Sendable {
             var remainingBytes = 32 * 1024 * 1024
             let (images, masks) = try parser.imageObjects()
             for number in images {
+                try Task.checkCancellation()
                 if patches.count >= config.maxIncrementalPatches { break }
                 if budget.isLowMemory { return refuse(.lowMemory) }
                 guard case let .uncompressed(offset, gen) = parser.xref[number] else { continue }
@@ -142,6 +143,7 @@ public struct PdfImageShrinker: Sendable {
             }
 
             guard !patches.isEmpty else { return refuse(reason) }
+            try Task.checkCancellation()
             let outBytes = try PdfIncrementalPatcher.apply(originalURL: inputURL, outputURL: outputURL,
                 original: data, patches: patches, trailer: parser.trailer)
             return PdfShrinkReport(
@@ -301,6 +303,7 @@ public struct PdfImageShrinker: Sendable {
         }
 
         func consumeRow() -> Bool {
+            if Task.isCancelled { return false }
             guard srcY < srcHeight else { return false }
             let dstY = (srcY * dstHeight) / srcHeight
             if dstY != currentDstY {
@@ -595,6 +598,7 @@ private final class PdfStructureReader {
     func imageObjects() throws -> ([Int], Set<Int>) {
         var images: [Int] = [], masks: Set<Int> = []
         for (number, entry) in xref {
+            try Task.checkCancellation()
             guard case let .uncompressed(offset, gen) = entry,
                   let dict = try object(number, gen, offset).value.dictValue else { continue }
             for key in ["SMask", "Mask"] {
@@ -688,6 +692,7 @@ private final class PdfStructureReader {
         var pageCount = 0, expectedPages = 0
 
         while let current = stack.popLast() {
+            if Task.isCancelled { return .corruptOrUnsupportedStructure }
             if current.depth > 64 { return .pageTreeLoop }
             if !visited.insert(current.ref.0).inserted { return .pageTreeLoop }
             guard let node = try? resolveObject(current.ref)?.dictValue else {

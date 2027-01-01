@@ -1,5 +1,5 @@
 //! Cold-path `UniFFI` bridge for importing a local PDF copy as a normal `.lnote` document
-//! and resolving verified `pdfs/<sha256>.pdf` paths (`CONTRACTS.md` Â§4.5, `T-029`).
+//! and resolving verified `pdfs/<sha256>.pdf` paths (`CONTRACTS.md` §4.5, `T-029`).
 
 use super::{
     corrupt_pkg, generate_ulid, invalid_arg, lock_or_err, make_doc_meta, page_to_storage_row,
@@ -15,7 +15,7 @@ use ink_storage::template::TemplateValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 // Each open state owns its own cache. Only callers for the same blob wait for its hash.
@@ -44,7 +44,7 @@ const MAX_PDF_PAGE_PT: f32 = 14_400.0;
 const MAX_IMPORT_PDF_PAGES: usize = 10_000;
 
 /// Page geometry (display points from `CropBox` + rotation) supplied when importing a PDF
-/// (`CONTRACTS.md` Â§4.5).
+/// (`CONTRACTS.md` §4.5).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PdfPageSpecRecord {
     pub width_pt: f32,
@@ -171,7 +171,7 @@ fn publish(
 #[allow(clippy::needless_pass_by_value)]
 impl DocumentSession {
     /// Creates a normal (non-vault) note from an app-owned temporary local PDF copy and its page
-    /// sizes (`CONTRACTS.md` Â§4.5).
+    /// sizes (`CONTRACTS.md` §4.5).
     pub fn create_document_from_pdf(
         &self,
         title: String,
@@ -190,7 +190,7 @@ impl DocumentSession {
     }
 
     /// Resolves and verifies the local path of `pdfs/<pdf_hash>.pdf` for an open document
-    /// (`CONTRACTS.md` Â§4.5).
+    /// (`CONTRACTS.md` §4.5).
     pub fn document_pdf_path(
         &self,
         doc_id: String,
@@ -396,6 +396,9 @@ impl DocumentSession {
             }
 
             ink_doc::atomic_io::sync_dir(&self.workspace_dir)?;
+            if path_guard::metadata_without_links(Path::new(pdf_path))?.is_none() {
+                return Err(invalid_arg("PDF import cancelled"));
+            }
             let ordered = page_records.iter().collect::<Vec<_>>();
             let doc_row = publish(
                 &mut *lock_or_err(&self.storage)?,
@@ -534,6 +537,7 @@ mod tests {
     use ink_brushes::{BrushDescriptor, BrushKind};
     use ink_contracts::encode_brush_blob;
     use ink_doc::chunk_store;
+    use std::path::PathBuf;
 
     struct TestDir(PathBuf);
 

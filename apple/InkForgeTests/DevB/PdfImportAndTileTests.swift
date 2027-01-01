@@ -147,7 +147,19 @@ final class PdfImportAndTileTests: PdfTestCase {
         XCTAssertNil(recorded)
     }
 
-    func testImportPipelineLateCancellationDeletesCreatedNote() async throws {
+    func testIncrementalOutputMustFitAndImproveAnImage() {
+        func useful(_ size: Int, count: Int) -> Bool {
+            PdfImportPipeline.shouldUsePatch(PdfShrinkReport(
+                didPatch: true, shrunkImageCount: count, originalBytes: 100,
+                outputBytes: size, refusalReason: nil
+            ))
+        }
+        XCTAssertFalse(useful(Int(PdfImportPipeline.maxImportBytes) + 1, count: 1))
+        XCTAssertFalse(useful(200, count: 0))
+        XCTAssertTrue(useful(200, count: 1))
+    }
+
+    func testImportPipelineLateCancellationPreservesPublishedNote() async throws {
         let pdfURL = try writeSamplePdf(named: "cancel.pdf", pageCount: 1)
         let mockLibrary = MockPdfLibrary(pauseDuringCreate: true)
 
@@ -164,16 +176,9 @@ final class PdfImportAndTileTests: PdfTestCase {
         task.cancel()
         await mockLibrary.resumeCreate()
 
-        do {
-            _ = try await task.value
-            XCTFail("Cancelled import must throw")
-        } catch PdfImportError.cancelled {
-            // Expected.
-        } catch is CancellationError {
-            // Also acceptable.
-        }
+        let published = try await task.value
         let remaining = try await mockLibrary.contents().notes
-        XCTAssertTrue(remaining.isEmpty, "Cancelled import must leave no note behind")
+        XCTAssertEqual(remaining.map(\.id), [published.id])
     }
 
     func testRustLibraryPdfRoundtripAndFirstPageCardPicture() async throws {
