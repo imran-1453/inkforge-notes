@@ -1,248 +1,130 @@
 import Compression
 import CoreGraphics
 import Foundation
-import PDFKit
+import Darwin
 
-public struct PdfImagePatch: Sendable {
-    public let objectNumber: Int
-    public let width: Int
-    public let height: Int
-    public let isGrayscale: Bool
-    public let streamData: Data
-
-    public init(objectNumber: Int, width: Int, height: Int, isGrayscale: Bool, streamData: Data) {
-        self.objectNumber = objectNumber
-        self.width = width
-        self.height = height
-        self.isGrayscale = isGrayscale
-        self.streamData = streamData
-    }
+struct PdfImagePatch {
+    let objectNumber: Int
+    let width: Int
+    let height: Int
+    let isGrayscale: Bool
+    let streamData: Data
 }
 
-public struct PdfTrailerPatchMetadata: Sendable {
-    public let previousStartXref: Int
-    public let size: Int
-    public let rootReference: String
-    public let infoReference: String?
-    public let useXrefStream: Bool
-
-    public init(
-        previousStartXref: Int,
-        size: Int,
-        rootReference: String,
-        infoReference: String? = nil,
-        useXrefStream: Bool = false
-    ) {
-        self.previousStartXref = previousStartXref
-        self.size = size
-        self.rootReference = rootReference
-        self.infoReference = infoReference
-        self.useXrefStream = useXrefStream
-    }
+struct PdfTrailerPatchMetadata {
+    var previousStartXref = 0
+    var size = 0
+    var rootReference = ""
+    var infoReference: String?
+    var fileID: String?
+    var useXrefStream = false
 }
 
-public enum PdfPatchError: Error, Sendable, Equatable {
-    case invalidArguments
-    case writeFailed
-    case verificationFailed
+enum PdfPatchError: Error {
+    case invalidArguments, writeFailed, verificationFailed
 }
 
-/// Appends patched image XObjects as a PDF incremental update onto a new file, leaving the
-/// original file untouched, and smoke-verifies the result with `PDFDocument` and `CGPDFDocument`.
-public enum PdfIncrementalPatcher {
-    private static let copyChunkBytes = 1024 * 1024
-
-    public static func apply(
-        originalURL: URL,
-        outputURL: URL,
-        patches: [PdfImagePatch],
-        trailer: PdfTrailerPatchMetadata
-    ) throws -> Int {
-        guard originalURL.standardizedFileURL != outputURL.standardizedFileURL,
-              !patches.isEmpty,
-              trailer.previousStartXref >= 0,
-              trailer.size > 0
+/// Only the validated reader supplies object numbers, references and stream bytes.
+enum PdfIncrementalPatcher {
+    static func apply(originalURL: URL, outputURL: URL, original: Data, patches: [PdfImagePatch],
+                      trailer: PdfTrailerPatchMetadata) throws -> Int {
+        let fm = FileManager.default
+        let src = originalURL.resolvingSymlinksInPath().path
+        let dst = outputURL.resolvingSymlinksInPath().path
+        let source = try fm.attributesOfItem(atPath: src)
+        if fm.fileExists(atPath: dst) {
+            let destination = try fm.attributesOfItem(atPath: dst)
+            guard source[.systemNumber] as? NSNumber != destination[.systemNumber] as? NSNumber ||
+                  source[.systemFileNumber] as? NSNumber != destination[.systemFileNumber] as? NSNumber
+            else { throw PdfPatchError.invalidArguments }
+        }
+        guard !patches.isEmpty, patches.count <= 512, (1...200_001).contains(trailer.size),
+              original.count <= 512 * 1024 * 1024, original.indices.contains(trailer.previousStartXref)
         else { throw PdfPatchError.invalidArguments }
 
-        let fm = FileManager.default
-        let parentDir = outputURL.deletingLastPathComponent()
-        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        let tempURL = parentDir.appendingPathComponent(".inkforge-pdf-patch-\(UUID().uuidString).tmp")
-        defer { try? fm.removeItem(at: tempURL) }
+        let dir = outputURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let temp = dir.appendingPathComponent(".inkforge-pdf-\(UUID().uuidString).tmp")
+        try Data().write(to: temp, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: temp) }
+        let writer = try FileHandle(forWritingTo: temp)
+        defer { try? writer.close() }
+        var cursor = 0
+        func write(_ bytes: Data) throws {
+            guard bytes.count <= Int(UInt32.max) - cursor else { throw PdfPatchError.invalidArguments }
+            try writer.write(contentsOf: bytes)
+            cursor += bytes.count
+        }
+        func ascii(_ text: String) throws { try write(Data(text.utf8)) }
 
-        guard fm.createFile(atPath: tempURL.path(percentEncoded: false), contents: nil) else {
-            throw PdfPatchError.writeFailed
+        try write(original)
+        try ascii("\n")
+        var offsets: [(Int, Int)] = []
+        for patch in patches {
+            guard patch.objectNumber > (offsets.last?.0 ?? 0), patch.objectNumber < trailer.size,
+                  (1...16_384).contains(patch.width), (1...16_384).contains(patch.height),
+                  !patch.streamData.isEmpty else { throw PdfPatchError.invalidArguments }
+            offsets.append((patch.objectNumber, cursor))
+            let space = patch.isGrayscale ? "/DeviceGray" : "/DeviceRGB"
+            let filter = patch.isGrayscale ? "/FlateDecode" : "/DCTDecode"
+            try ascii("\(patch.objectNumber) 0 obj\n<< /Type /XObject /Subtype /Image /Width \(patch.width) /Height \(patch.height)")
+            try ascii(" /ColorSpace \(space) /BitsPerComponent 8 /Filter \(filter) /Length \(patch.streamData.count) >>\nstream\n")
+            try write(patch.streamData)
+            try ascii("\nendstream\nendobj\n")
         }
 
-        let finalBytes: Int
-        do {
-            let reader = try FileHandle(forReadingFrom: originalURL)
-            defer { try? reader.close() }
-            let writer = try FileHandle(forWritingTo: tempURL)
-            defer { try? writer.close() }
-
-            var cursor = 0
-            while true {
-                guard let chunk = try reader.read(upToCount: copyChunkBytes), !chunk.isEmpty else { break }
-                try writer.write(contentsOf: chunk)
-                cursor += chunk.count
-            }
-
-            func writeData(_ data: Data) throws {
-                try writer.write(contentsOf: data)
-                cursor += data.count
-            }
-            func writeASCII(_ string: String) throws {
-                try writeData(Data(string.utf8))
-            }
-
-            try writeASCII("\n")
-
-            let sortedPatches = patches.sorted { $0.objectNumber < $1.objectNumber }
-            var patchedOffsets: [(objNum: Int, offset: Int)] = []
-            patchedOffsets.reserveCapacity(sortedPatches.count)
-
-            for patch in sortedPatches {
-                let offset = cursor
-                patchedOffsets.append((patch.objectNumber, offset))
-                let colorSpace = patch.isGrayscale ? "/DeviceGray" : "/DeviceRGB"
-                let filter = patch.isGrayscale ? "/FlateDecode" : "/DCTDecode"
-                let header = """
-                \(patch.objectNumber) 0 obj
-                << /Type /XObject /Subtype /Image /Width \(patch.width) /Height \(patch.height) /ColorSpace \(colorSpace) /BitsPerComponent 8 /Filter \(filter) /Length \(patch.streamData.count) >>
-                stream\n
-                """
-                try writeASCII(header)
-                try writeData(patch.streamData)
-                try writeASCII("\nendstream\nendobj\n")
-            }
-
-            let newXrefOffset = cursor
-            let maxPatchedObj = sortedPatches.last?.objectNumber ?? 0
-            let infoEntry = trailer.infoReference.map { " /Info \($0)" } ?? ""
-
-            if trailer.useXrefStream {
-                let xrefObjNum = max(trailer.size, maxPatchedObj + 1)
-                let newSize = xrefObjNum + 1
-                var entries = patchedOffsets
-                entries.append((xrefObjNum, newXrefOffset))
-                entries.sort { $0.objNum < $1.objNum }
-
-                let runs = contiguousRuns(entries)
-                let use64BitOffset = entries.contains { $0.offset > Int(UInt32.max) }
-                let offsetWidth = use64BitOffset ? 8 : 4
-                var indexTokens: [String] = []
-                var streamBytes = Data()
-                streamBytes.reserveCapacity(entries.count * (1 + offsetWidth))
-                for run in runs {
-                    indexTokens.append("\(run.firstObj) \(run.offsets.count)")
-                    for offset in run.offsets {
-                        streamBytes.append(1) // type 1: uncompressed object
-                        if use64BitOffset {
-                            var big = UInt64(offset).bigEndian
-                            withUnsafeBytes(of: &big) { streamBytes.append(contentsOf: $0) }
-                        } else {
-                            var big = UInt32(offset).bigEndian
-                            withUnsafeBytes(of: &big) { streamBytes.append(contentsOf: $0) }
-                        }
-                    }
-                }
-                let indexStr = indexTokens.joined(separator: " ")
-                let xrefHeader = """
-                \(xrefObjNum) 0 obj
-                << /Type /XRef /Size \(newSize) /Root \(trailer.rootReference)\(infoEntry) /Prev \(trailer.previousStartXref) /W [1 \(offsetWidth) 0] /Index [\(indexStr)] /Length \(streamBytes.count) >>
-                stream\n
-                """
-                try writeASCII(xrefHeader)
-                try writeData(streamBytes)
-                try writeASCII("\nendstream\nendobj\nstartxref\n\(newXrefOffset)\n%%EOF\n")
-            } else {
-                let newSize = max(trailer.size, maxPatchedObj + 1)
-                try writeASCII("xref\n")
-                for run in contiguousRuns(patchedOffsets) {
-                    try writeASCII("\(run.firstObj) \(run.offsets.count)\n")
-                    for offset in run.offsets {
-                        let line = String(format: "%010lld 00000 n \n", Int64(offset))
-                        try writeASCII(line)
-                    }
-                }
-                let trailerText = """
-                trailer
-                << /Size \(newSize) /Root \(trailer.rootReference)\(infoEntry) /Prev \(trailer.previousStartXref) >>
-                startxref
-                \(newXrefOffset)
-                %%EOF\n
-                """
-                try writeASCII(trailerText)
-            }
-            try writer.synchronize()
-            finalBytes = cursor
-        } catch {
-            throw PdfPatchError.writeFailed
+        let start = cursor
+        var fields = "/Root \(trailer.rootReference) /Prev \(trailer.previousStartXref)"
+        if let info = trailer.infoReference { fields += " /Info \(info)" }
+        if let id = trailer.fileID {
+            let revision = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            fields += " /ID [<\(id)> <\(revision)>]"
         }
-
-        guard verifyPatchedPdf(originalURL: originalURL, candidateURL: tempURL) else {
-            throw PdfPatchError.verificationFailed
-        }
-
-        if fm.fileExists(atPath: outputURL.path(percentEncoded: false)) {
-            _ = try fm.replaceItemAt(outputURL, withItemAt: tempURL)
+        if trailer.useXrefStream {
+            offsets.append((trailer.size, start))
+            let index = offsets.map { "\($0.0) 1" }.joined(separator: " ")
+            var bytes = Data()
+            for (_, offset) in offsets {
+                bytes.append(1)
+                var big = UInt32(offset).bigEndian
+                withUnsafeBytes(of: &big) { bytes.append(contentsOf: $0) }
+            }
+            try ascii("\(trailer.size) 0 obj\n<< /Type /XRef /Size \(trailer.size + 1) \(fields)")
+            try ascii(" /W [1 4 0] /Index [\(index)] /Length \(bytes.count) >>\nstream\n")
+            try write(bytes)
+            try ascii("\nendstream\nendobj\n")
         } else {
-            try fm.moveItem(at: tempURL, to: outputURL)
+            try ascii("xref\n")
+            for (number, offset) in offsets {
+                try ascii("\(number) 1\n" + String(format: "%010lld 00000 n \n", Int64(offset)))
+            }
+            try ascii("trailer\n<< /Size \(trailer.size) \(fields) >>\n")
         }
-        return finalBytes
+        try ascii("startxref\n\(start)\n%%EOF\n")
+        try writer.synchronize()
+        try writer.close()
+
+        guard let result = try? Data(contentsOf: temp, options: .alwaysMapped), result.count == cursor,
+              result.prefix(original.count) == original,
+              PdfImageShrinker.verify(result, start: start, previous: trailer, patches: patches),
+              samePages(originalURL, temp) else { throw PdfPatchError.verificationFailed }
+        // Both paths are in the destination directory. Existing readers keep the old inode.
+        guard Darwin.rename(temp.path, outputURL.path) == 0 else { throw PdfPatchError.writeFailed }
+        return cursor
     }
 
-    private static func contiguousRuns(_ entries: [(objNum: Int, offset: Int)]) -> [(firstObj: Int, offsets: [Int])] {
-        var runs: [(firstObj: Int, offsets: [Int])] = []
-        for entry in entries {
-            if let last = runs.last, last.firstObj + last.offsets.count == entry.objNum {
-                runs[runs.count - 1].offsets.append(entry.offset)
-            } else {
-                runs.append((entry.objNum, [entry.offset]))
-            }
-        }
-        return runs
-    }
-
-    private static func verifyPatchedPdf(originalURL: URL, candidateURL: URL) -> Bool {
-        guard let origPdf = PDFDocument(url: originalURL),
-              let patchedPdf = PDFDocument(url: candidateURL),
-              let cgDoc = CGPDFDocument(candidateURL as CFURL),
-              !origPdf.isLocked, !patchedPdf.isLocked
-        else { return false }
-
-        let pageCount = origPdf.pageCount
-        guard pageCount > 0,
-              patchedPdf.pageCount == pageCount,
-              cgDoc.numberOfPages == pageCount,
-              cgDoc.page(at: 1) != nil
-        else { return false }
-
-        let sampleIndices: [Int]
-        if pageCount <= 20 {
-            sampleIndices = Array(0..<pageCount)
-        } else {
-            let mid = pageCount / 2
-            var indices = Set(0..<10)
-            indices.formUnion((mid - 2)...(mid + 2))
-            indices.formUnion((pageCount - 5)..<pageCount)
-            sampleIndices = indices.sorted()
-        }
-
-        for idx in sampleIndices {
-            guard let origPage = origPdf.page(at: idx),
-                  let patchedPage = patchedPdf.page(at: idx)
-            else { return false }
-            let origTokens = normalizedTextTokens(origPage.string)
-            let patchedTokens = normalizedTextTokens(patchedPage.string)
-            if origTokens != patchedTokens { return false }
+    private static func samePages(_ original: URL, _ result: URL) -> Bool {
+        guard let before = CGPDFDocument(original as CFURL), let after = CGPDFDocument(result as CFURL),
+              !before.isEncrypted, !after.isEncrypted, (1...50_000).contains(before.numberOfPages),
+              before.numberOfPages == after.numberOfPages else { return false }
+        let count = before.numberOfPages
+        // Avoid extracting unbounded strings from arbitrary page content streams.
+        for index in Set([1, (count + 1) / 2, count]) {
+            guard let a = before.page(at: index), let b = after.page(at: index),
+                  a.rotationAngle == b.rotationAngle, a.getBoxRect(.mediaBox) == b.getBoxRect(.mediaBox),
+                  a.getBoxRect(.cropBox) == b.getBoxRect(.cropBox) else { return false }
         }
         return true
-    }
-
-    private static func normalizedTextTokens(_ text: String?) -> [String] {
-        (text ?? "").components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
     }
 }
 
@@ -257,7 +139,7 @@ enum PdfFlateCodec {
         maxOutputBytes: Int,
         onChunk: (UnsafeBufferPointer<UInt8>) -> Bool
     ) -> Bool {
-        guard input.count >= 6, maxOutputBytes >= 0 else { return false }
+        guard input.count > 6, maxOutputBytes >= 0 else { return false }
         let cmf = input[input.startIndex]
         let flg = input[input.index(after: input.startIndex)]
         // RFC 1950: CM == 8 (deflate), CINFO <= 7, header checksum mod 31 == 0, no preset dict.
@@ -280,26 +162,30 @@ enum PdfFlateCodec {
         return input.withUnsafeBytes { rawSrc -> Bool in
             guard let srcBase = rawSrc.bindMemory(to: UInt8.self).baseAddress else { return false }
             streamPtr.pointee.src_ptr = srcBase.advanced(by: 2)
-            streamPtr.pointee.src_size = input.count - 2
+            streamPtr.pointee.src_size = input.count - 6
+            let checksum = input.suffix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            var adler: UInt32 = 1
 
             return dst.withUnsafeMutableBufferPointer { dstBuf -> Bool in
                 guard let dstBase = dstBuf.baseAddress else { return false }
                 while true {
                     streamPtr.pointee.dst_ptr = dstBase
                     streamPtr.pointee.dst_size = scratchBytes
-                    let status = compression_stream_process(streamPtr, 0)
+                    let before = streamPtr.pointee.src_size
+                    let status = compression_stream_process(streamPtr, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                     let produced = scratchBytes - streamPtr.pointee.dst_size
                     if produced > 0 {
+                        guard produced <= maxOutputBytes - totalOut else { return false }
                         totalOut += produced
-                        if totalOut > maxOutputBytes { return false }
                         let chunk = UnsafeBufferPointer(start: dstBase, count: produced)
+                        adler = adler32(chunk, initial: adler)
                         if !onChunk(chunk) { return false }
                     }
                     switch status {
                     case COMPRESSION_STATUS_OK:
-                        if produced == 0 && streamPtr.pointee.src_size == 0 { return false }
+                        if produced == 0 && streamPtr.pointee.src_size == before { return false }
                     case COMPRESSION_STATUS_END:
-                        return true
+                        return streamPtr.pointee.src_size == 0 && adler == checksum
                     default:
                         return false
                     }
@@ -310,9 +196,9 @@ enum PdfFlateCodec {
 
     static func decodeZlib(_ input: Data, maxOutputBytes: Int) -> Data? {
         var result = Data()
-        result.reserveCapacity(min(input.count * 2, min(maxOutputBytes, 1024 * 1024)))
+        guard maxOutputBytes >= 0 else { return nil }
         let ok = decodeZlibStreaming(input, maxOutputBytes: maxOutputBytes) { chunk in
-            result.append(chunk)
+            result.append(contentsOf: chunk)
             return true
         }
         return ok ? result : nil
@@ -340,12 +226,14 @@ enum PdfFlateCodec {
                 while true {
                     streamPtr.pointee.dst_ptr = dstBase
                     streamPtr.pointee.dst_size = scratchBytes
+                    let before = streamPtr.pointee.src_size
                     let status = compression_stream_process(streamPtr, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                     let produced = scratchBytes - streamPtr.pointee.dst_size
                     if produced > 0 { output.append(dstBase, count: produced) }
                     switch status {
-                    case COMPRESSION_STATUS_OK: continue
-                    case COMPRESSION_STATUS_END: return true
+                    case COMPRESSION_STATUS_OK:
+                        if produced == 0 && before == streamPtr.pointee.src_size { return false }
+                    case COMPRESSION_STATUS_END: return streamPtr.pointee.src_size == 0
                     default: return false
                     }
                 }
@@ -358,9 +246,9 @@ enum PdfFlateCodec {
         return output
     }
 
-    static func adler32(_ data: Data) -> UInt32 {
-        var s1: UInt32 = 1
-        var s2: UInt32 = 0
+    static func adler32<S: Sequence>(_ data: S, initial: UInt32 = 1) -> UInt32 where S.Element == UInt8 {
+        var s1 = initial & 0xffff
+        var s2 = initial >> 16
         for byte in data {
             s1 += UInt32(byte)
             if s1 >= 65521 { s1 -= 65521 }
@@ -413,7 +301,7 @@ enum PdfFlateCodec {
     }
 
     static func decodePngPredictorData(_ filtered: Data, rowBytes: Int, bytesPerPixel: Int) -> Data? {
-        guard rowBytes > 0, bytesPerPixel >= 1 else { return nil }
+        guard rowBytes > 0, rowBytes < filtered.count, bytesPerPixel >= 1 else { return nil }
         let stride = rowBytes + 1
         guard filtered.count % stride == 0 else { return nil }
         let rowCount = filtered.count / stride
