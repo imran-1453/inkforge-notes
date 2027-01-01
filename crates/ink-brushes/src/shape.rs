@@ -274,7 +274,7 @@ impl Default for HoldDetectorConfig {
             hold_duration_s: 0.450,
             max_drift_screen_pt: 4.0,
             max_speed_screen_pts: 18.0,
-            min_stroke_length_pt: 16.0,
+            min_stroke_length_pt: MIN_STROKE_LENGTH_PT,
         }
     }
 }

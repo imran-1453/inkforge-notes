@@ -29,13 +29,13 @@ public struct ToolSettingsPopoverView: View {
     public var body: some View {
         let slot = slotID.flatMap { id in model.slots.first { $0.slot_id == id } } ?? model.activeSlot
         let kind = PenSlotKind(rawValue: slot.tool_kind) ?? .fountain
-        let hasSettings = kind.isWritingPen || kind == .eraser
+        let hasSettings = kind.isWritingPen || kind == .laser || kind == .eraser
 
         ToolPopoverShell(
             title: model.displayTitle(for: slot), showsAdvanced: kind.isWritingPen, page: $page,
             accentTheme: accentTheme, onReset: hasSettings ? { _ = model.resetSlot(id: slot.slot_id) } : nil
         ) {
-            if kind.isWritingPen {
+            if kind.isWritingPen || kind == .laser {
                 PenToolSettingsContent(
                     model: model, slot: slot, kind: kind, accentTheme: accentTheme,
                     previewEngine: previewEngine, onRequestColorPicker: onRequestColorPicker, onSlotRemoved: onSlotRemoved
@@ -52,9 +52,9 @@ public struct ToolSettingsPopoverView: View {
     }
 }
 
-/// Eraser popover page: Stroke/Precision modes, size (4...120 pt), and canvas-wired toggles.
+/// Eraser popover page: Stroke/Precision/Lasso modes, size (4...120 pt), and canvas-wired toggles.
 struct EraserToolSettingsContent: View {
-    private static let supportedModes: [EraserMode] = [.stroke, .precision]
+    private static let supportedModes: [EraserMode] = EraserMode.allCases
     let model: PenCaseModel
     let slot: PenSlotPayload
     let accentTheme: InkAccentTheme
@@ -68,14 +68,16 @@ struct EraserToolSettingsContent: View {
         VStack(alignment: .leading, spacing: 14) {
             modeSelector
             Divider().overlay(InkTheme.dividerSubtle)
-            ToolPrecisionSlider(
-                title: "Eraser Size",
-                value: Binding(get: { Double(model.eraserPreferences.radius_pt) }, set: { _ = model.setEraserRadius(Float($0)) }),
-                in: Double(PenCaseModel.eraserRadiusRange.lowerBound)...Double(PenCaseModel.eraserRadiusRange.upperBound),
-                step: 1.0, formattedValue: "\(radiusText) pt",
-                accessibilityIdentifierPrefix: "toolPopup.eraserSize", accentTheme: accentTheme
-            )
-            Divider().overlay(InkTheme.dividerSubtle)
+            if model.activeEraserMode != .lasso {
+                ToolPrecisionSlider(
+                    title: "Eraser Size",
+                    value: Binding(get: { Double(model.eraserPreferences.radius_pt) }, set: { _ = model.setEraserRadius(Float($0)) }),
+                    in: Double(PenCaseModel.eraserRadiusRange.lowerBound)...Double(PenCaseModel.eraserRadiusRange.upperBound),
+                    step: 1.0, formattedValue: "\(radiusText) pt",
+                    accessibilityIdentifierPrefix: "toolPopup.eraserSize", accentTheme: accentTheme
+                )
+                Divider().overlay(InkTheme.dividerSubtle)
+            }
             VStack(spacing: 4) {
                 ToolToggleRow(title: "Auto-deselect", subtitle: "Return to last pen after one stroke", isOn: Binding(get: { model.eraserPreferences.auto_deselect_after_use }, set: { _ = model.setAutoDeselectAfterUse($0) }), accentTheme: accentTheme, identifier: "toolPopup.eraser.autoDeselect")
                 ToolToggleRow(title: "Erase Highlighter Only", isOn: Binding(get: { model.eraserPreferences.erase_highlighter_only }, set: { _ = model.setEraseHighlighterOnly($0) }), accentTheme: accentTheme, identifier: "toolPopup.eraser.highlighterOnly")
@@ -150,7 +152,7 @@ struct EraserToolSettingsContent: View {
     }
 }
 
-/// Short placeholder shown for tools without a settings page yet (`laser`, `maskingTape`, `lasso`, `ruler`).
+/// Short placeholder shown for tools without a settings page yet (`maskingTape`, `lasso`, `ruler`).
 struct ToolNoSettingsContent: View {
     let model: PenCaseModel
     let slot: PenSlotPayload

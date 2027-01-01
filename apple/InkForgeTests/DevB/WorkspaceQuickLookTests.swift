@@ -1,4 +1,6 @@
+import Foundation
 import InkColdBridge
+import UIKit
 import XCTest
 @testable import InkForgeApp
 
@@ -6,9 +8,11 @@ import XCTest
 private final class MockAlternateIconApplicator: AlternateIconApplying {
     var supportsAlternateIcons: Bool = true
     var currentAlternateIconName: String?
+    var rejectsChanges = false
     private(set) var appliedIconNames: [String?] = []
 
     func setAlternateIconName(_ name: String?) async throws {
+        if rejectsChanges { throw CocoaError(.featureUnsupported) }
         appliedIconNames.append(name)
         currentAlternateIconName = name
     }
@@ -85,6 +89,31 @@ final class WorkspaceQuickLookTests: XCTestCase {
         XCTAssertEqual(mockIcons.appliedIconNames.count, 2)
         XCTAssertNil(mockIcons.currentAlternateIconName)
         XCTAssertNil(viewModel.appearanceConfig.alternate_app_icon_name)
+    }
+
+    func testEveryIconIsInTheApp() throws {
+        let icons = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleIcons~ipad"] as? [String: Any]
+            ?? Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any])
+        XCTAssertNotNil(icons["CFBundlePrimaryIcon"])
+        let alternates = try XCTUnwrap(icons["CFBundleAlternateIcons"] as? [String: Any])
+        for option in AlternateAppIconOption.allOptions {
+            XCTAssertNotNil(UIImage(named: "\(option.alternateIconName ?? "AppIcon")Preview"), option.displayName)
+            if let name = option.alternateIconName { XCTAssertNotNil(alternates[name], name) }
+        }
+    }
+
+    func testFailedIconChangeKeepsTheAppliedIconAndShowsAnError() async {
+        let applicator = MockAlternateIconApplicator()
+        let old = AlternateAppIconOption.curatedAlternates[0]
+        let new = AlternateAppIconOption.curatedAlternates[1]
+        let model = WorkspaceViewModel(iconApplicator: applicator)
+
+        await model.selectAlternateAppIcon(old)
+        applicator.rejectsChanges = true
+        await model.selectAlternateAppIcon(new)
+
+        XCTAssertEqual(model.appearanceConfig.alternate_app_icon_name, old.alternateIconName)
+        XCTAssertTrue(model.iconStatusMessage?.contains("Could not change the app icon") == true)
     }
 
     func testThemeTokensAccentOverrideIsolationAndHIGConstants() {
@@ -277,13 +306,16 @@ final class WorkspaceQuickLookTests: XCTestCase {
         XCTAssertTrue(reloaded.appearanceConfig.export_with_original_light_paper)
 
         // 3. Minimum-1-writing-pen guard rejects saving a pen case with zero writing pens
-        reloaded.penCase.slots = [
-            PenSlotPayload(slot_id: "only-eraser", tool_kind: "eraser", display_name: "Eraser")
-        ]
-        reloaded.penCase.active_slot_id = "only-eraser"
-        reloaded.penCase.previous_writing_slot_id = nil
-
-        XCTAssertThrowsError(try reloaded.persistPenCase()) { error in
+        let invalidPenCase = CustomPenCasePayload(
+            active_slot_id: "only-eraser",
+            slots: [PenSlotPayload(slot_id: "only-eraser", tool_kind: "eraser", display_name: "Eraser")]
+        )
+        let invalidJSON = String(decoding: try JSONEncoder().encode(invalidPenCase), as: UTF8.self)
+        XCTAssertThrowsError(try client.setUiPreferenceJson(
+            key: InkPreferenceKey.penCase,
+            schemaVersion: invalidPenCase.schema_version,
+            payloadJson: invalidJSON
+        )) { error in
             guard case ColdCoreError.InvalidArgument = error else {
                 XCTFail("Expected ColdCoreError.InvalidArgument when saving 0 writing pens, got \(error)")
                 return

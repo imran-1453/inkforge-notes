@@ -29,14 +29,14 @@ public struct BatchActionBar: View {
 
             if horizontalSizeClass == .regular {
                 HStack(spacing: 6) {
-                    ForEach(viewModel.availableBatchActions) { action in
+                    preparedToolItems(viewModel.availableBatchActions, id: \.id) { action in
                         actionButton(for: action)
                             .frame(maxWidth: .infinity)
                     }
                 }
             } else {
                 LazyVGrid(columns: Self.compactColumns, spacing: 6) {
-                    ForEach(viewModel.availableBatchActions) { action in
+                    preparedToolItems(viewModel.availableBatchActions, id: \.id) { action in
                         actionButton(for: action)
                     }
                 }

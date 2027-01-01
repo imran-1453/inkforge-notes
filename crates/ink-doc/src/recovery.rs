@@ -76,7 +76,7 @@ pub fn write_recovery_snapshot_with_min_reader(
     )
 }
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct MissingItems {
     #[serde(rename = "missingPages")]
     pages: BTreeSet<String>,
@@ -91,10 +91,11 @@ struct MissingItems {
 
 impl MissingItems {
     fn is_empty(&self) -> bool {
-        self.pages.is_empty()
-            && self.chunks.is_empty()
-            && self.pdfs.is_empty()
-            && self.audio.is_empty()
+        self.content_complete() && self.audio.is_empty()
+    }
+
+    fn content_complete(&self) -> bool {
+        self.pages.is_empty() && self.chunks.is_empty() && self.pdfs.is_empty()
     }
 }
 
@@ -122,6 +123,7 @@ fn write_snapshot(
 ) -> Result<PathBuf, DocError> {
     crate::packager::require_plain_base(base)?;
     base.validate()?;
+    path_guard::metadata_without_links(recovery_dir)?;
     let mut plan = plan_snapshot(source, base, dirty_pages, new_chunks, min_reader_floor)?;
     let key = plan.key(new_chunks)?;
     let prefix = format!("{}_", sanitize_dir_component(&base.document_id));
@@ -137,7 +139,7 @@ fn write_snapshot(
     }
 
     fs::create_dir_all(recovery_dir)?;
-    let snapshot_dir = recovery_dir.join(format!("{prefix}{}.lnote", ulid::Ulid::new()));
+    let snapshot_dir = next_snapshot_path(recovery_dir, &prefix)?;
     fs::create_dir(&snapshot_dir)?;
     let mut guard = RecoveryCleanupGuard::new(snapshot_dir.clone());
 
@@ -182,8 +184,8 @@ fn write_snapshot(
     }
     write_atomic(&snapshot_dir.join(KEY_FILE), key.as_bytes())?;
 
-    let snapshot_base = plan.base;
-    let base_bytes = serde_json::to_vec_pretty(&snapshot_base)
+    let snapshot_base = &plan.base;
+    let base_bytes = serde_json::to_vec_pretty(snapshot_base)
         .map_err(|e| DocError::MalformedBaseNote(e.to_string()))?;
     let base_path = snapshot_dir.join(basenote_filename(Some(SNAPSHOT_GENERATION)));
     write_atomic(&base_path, &base_bytes)?;
@@ -215,7 +217,123 @@ fn write_snapshot(
     sync_dir(recovery_dir)?;
 
     guard.defuse();
+    if plan.is_stored_at(&snapshot_dir, &key) {
+        prune_snapshots(
+            recovery_dir,
+            &snapshot_dir,
+            &base.document_id,
+            &prefix,
+            !plan.missing.content_complete(),
+            |path| owns_plain_snapshot(path, &base.document_id),
+        );
+    } else {
+        // Keep salvageable data available, but exclude this copy from retention.
+        let _ = fs::remove_file(snapshot_dir.join(KEY_FILE));
+    }
     Ok(snapshot_dir)
+}
+
+fn snapshot_id(path: &Path, prefix: &str) -> Option<ulid::Ulid> {
+    let suffix = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix(prefix)?
+        .strip_suffix(".lnote")?;
+    let stamp = suffix.parse::<ulid::Ulid>().ok()?;
+    (stamp.to_string() == suffix).then_some(stamp)
+}
+
+pub(crate) fn next_snapshot_path(dir: &Path, prefix: &str) -> Result<PathBuf, DocError> {
+    let mut next = ulid::Ulid::new();
+    if let Some(last) = list_recovery_snapshots(dir)?
+        .iter()
+        .filter_map(|p| snapshot_id(p, prefix))
+        .max()
+    {
+        if last >= next {
+            next = ulid::Ulid(
+                last.0
+                    .checked_add(1)
+                    .ok_or_else(|| std::io::Error::other("snapshot sequence exhausted"))?,
+            );
+        }
+    }
+    Ok(dir.join(format!("{prefix}{next}.lnote")))
+}
+
+fn missing_items(path: &Path) -> Option<MissingItems> {
+    match path_guard::read_file(&path.join("recovery-missing.json")).ok()? {
+        Some(bytes) => serde_json::from_slice(&bytes).ok(),
+        None => Some(MissingItems::default()),
+    }
+}
+
+fn owns_plain_snapshot(path: &Path, id: &str) -> bool {
+    let Ok(Some((mut file, 64))) = path_guard::open_file(&path.join(KEY_FILE)) else {
+        return false;
+    };
+    let mut key = [0; 64];
+    file.read_exact(&mut key).is_ok()
+        && std::str::from_utf8(&key).is_ok_and(crate::manifest::is_valid_sha256_hex)
+        && LnotePackager::open_basenote(path).is_ok_and(|base| base.document_id == id)
+        && missing_items(path).is_some_and(|items| items.matches_health(path))
+}
+
+/// Only consider completed snapshots for the same document. Cleanup is best effort.
+pub(crate) fn prune_snapshots(
+    dir: &Path,
+    current: &Path,
+    id: &str,
+    prefix: &str,
+    partial: bool,
+    mut owns: impl FnMut(&Path) -> bool,
+) {
+    const LIMIT: usize = 5;
+    let Ok(Some(_)) = path_guard::metadata_without_links(dir) else {
+        return;
+    };
+    let Ok(paths) = list_recovery_snapshots(dir) else {
+        return;
+    };
+    let mut older = Vec::new();
+    for path in paths {
+        // Another writer may already have published a later snapshot.
+        if path.as_path() >= current || snapshot_id(&path, prefix).is_none() {
+            continue;
+        }
+        let Ok(manifest) = LnotePackager::open_manifest(&path) else {
+            continue;
+        };
+        if manifest.document_id == id
+            && manifest.active_generation == Some(SNAPSHOT_GENERATION)
+            && owns(&path)
+        {
+            older.push(path);
+        }
+    }
+    if older.len() < LIMIT {
+        return;
+    }
+    older.reverse();
+    // Audio stays in the source package even when every page and blob was recovered.
+    let protected = if partial {
+        older
+            .iter()
+            .position(|path| missing_items(path).is_some_and(|items| items.content_complete()))
+    } else {
+        None
+    };
+    let mut slots = LIMIT - 1 - usize::from(protected.is_some());
+    for (index, path) in older.into_iter().enumerate() {
+        if Some(index) == protected {
+            continue;
+        }
+        if slots > 0 {
+            slots -= 1;
+        } else {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 impl SnapshotPlan {
@@ -250,15 +368,20 @@ impl SnapshotPlan {
     /// `true` if `dir` is a snapshot with this key that is still intact.
     fn is_stored_at(&self, dir: &Path, key: &str) -> bool {
         let same_key = matches!(path_guard::read_file(&dir.join(KEY_FILE)), Ok(Some(k)) if k == key.as_bytes());
-        same_key
-            && LnotePackager::verify_health(dir, true).is_ok_and(|health| {
-                // Pages come in document order, the other two lists are sorted.
-                let pages: BTreeSet<String> = health.missing_pages.into_iter().collect();
-                health.stroke_count_mismatches.is_empty()
-                    && pages == self.missing.pages
-                    && health.missing_chunks.iter().eq(self.missing.chunks.iter())
-                    && health.missing_pdfs.iter().eq(self.missing.pdfs.iter())
-            })
+        same_key && self.missing.matches_health(dir)
+    }
+}
+
+impl MissingItems {
+    fn matches_health(&self, dir: &Path) -> bool {
+        LnotePackager::verify_health(dir, true).is_ok_and(|health| {
+            // Pages come in document order, the other two lists are sorted.
+            let pages: BTreeSet<String> = health.missing_pages.into_iter().collect();
+            health.stroke_count_mismatches.is_empty()
+                && pages == self.pages
+                && health.missing_chunks.iter().eq(self.chunks.iter())
+                && health.missing_pdfs.iter().eq(self.pdfs.iter())
+        })
     }
 }
 
@@ -705,6 +828,69 @@ mod tests {
                 .unwrap();
         assert_eq!(missing["missingPages"], serde_json::json!(["lost"]));
         assert_eq!(missing["missingChunks"], serde_json::json!([hash]));
+    }
+
+    #[test]
+    fn keeps_five_newest_snapshots_per_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        let save =
+            |base: &BaseNoteMeta| write_recovery_snapshot(dir.path(), base, &[], &[]).unwrap();
+        let mut other = base.clone();
+        other.document_id.push_str("_other");
+        let keep = save(&other);
+        let lookalike = dir
+            .path()
+            .join(format!("{}_manual.lnote", base.document_id));
+        fs::create_dir(&lookalike).unwrap();
+        let mut paths = Vec::new();
+        for n in 0..7 {
+            base.title = format!("Copy {n}");
+            paths.push(save(&base));
+        }
+        assert!(keep.exists() && lookalike.exists());
+        assert!(paths[..2].iter().all(|p| !p.exists()));
+        assert!(paths[2..].iter().all(|p| p.exists()));
+    }
+
+    #[test]
+    fn snapshots_stay_ordered_after_clock_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        let first = write_recovery_snapshot(dir.path(), &base, &[], &[]).unwrap();
+        let future = dir.path().join(format!(
+            "{}_70000000000000000000000000.lnote",
+            base.document_id
+        ));
+        fs::rename(first, &future).unwrap();
+        base.title.push('2');
+        let next = write_recovery_snapshot(dir.path(), &base, &[], &[]).unwrap();
+        assert!(next > future);
+    }
+
+    #[test]
+    fn partial_snapshots_preserve_the_last_complete_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = sample_base();
+        let mut clean = page(&base.page_order[0], String::new());
+        clean.layers[0].stroke_chunk = None;
+        let complete = write_recovery_snapshot(dir.path(), &base, &[clean], &[]).unwrap();
+        assert!(
+            LnotePackager::verify_health(&complete, true)
+                .unwrap()
+                .healthy
+        );
+        fs::write(
+            complete.join("recovery-missing.json"),
+            br#"{"missingPages":[],"missingChunks":[],"missingPdfs":[],"missingAudio":["voice"]}"#,
+        )
+        .unwrap();
+        for n in 0..6 {
+            base.title = format!("Partial {n}");
+            write_recovery_snapshot(dir.path(), &base, &[], &[]).unwrap();
+        }
+        assert!(complete.exists());
+        assert_eq!(list_recovery_snapshots(dir.path()).unwrap().len(), 5);
     }
 
     #[test]

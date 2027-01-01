@@ -106,6 +106,9 @@ public protocol PaperNoteDocument: NoteDocument {
     func setPaper(
         _ paper: PaperTemplate, scope: PaperTemplateScope, onPage pageID: String
     ) async throws -> [NotePage]
+
+    /// Steps through this editor's saved template transactions, leaving ink unchanged.
+    func stepPaper(redo: Bool) async throws -> [NotePage]
 }
 
 public enum NoteLibraryError: Error, Sendable, Equatable {

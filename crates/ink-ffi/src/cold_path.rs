@@ -644,8 +644,8 @@ impl DocumentSession {
     }
 
     /// Forgets the page strokes and paper templates that were changed but not saved. The next read
-    /// comes from the disk, which stays untouched. The template undo steps go too: they lead to and
-    /// from values that no longer exist.
+    /// comes from the disk, which stays untouched. Template undo steps are cleared only when
+    /// unsaved template edits are discarded.
     pub fn discard_pending_changes(&self, doc_id: String) -> Result<(), ColdCoreError> {
         self.vault
             .document(&doc_id, |_| self.discard_pending_changes_inner(&doc_id))
@@ -927,9 +927,11 @@ impl DocumentSession {
         let doc_lock = self.get_open_doc_lock(doc_id)?;
         let mut state = lock_or_err(&doc_lock)?;
         state.pending_strokes = HashMap::new();
-        state.pending_templates = HashMap::new();
-        state.pending_default = None;
-        state.template_history = HashMap::new();
+        if !state.pending_templates.is_empty() || state.pending_default.is_some() {
+            state.pending_templates = HashMap::new();
+            state.pending_default = None;
+            state.template_history = HashMap::new();
+        }
         Ok(())
     }
 
@@ -2574,6 +2576,60 @@ mod tests {
     }
 
     #[test]
+    fn trash_clears_stale_job_before_deleting_same_id() {
+        let dir = TestDir::new("trash_same_id");
+        let (session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        store.soft_delete_document(id.clone()).unwrap();
+        store.purge_expired_trash().unwrap();
+        sql(
+            &session,
+            &format!("INSERT INTO pending_package_deletes(id) VALUES ('{id}')"),
+        );
+        store.delete_trashed_documents(vec![id.clone()]).unwrap();
+        assert!(!dir.0.join(format!("{id}.lnote")).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trash_refuses_transient_manifest_io_errors() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TestDir::new("trash_io");
+        let (_session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        store.soft_delete_document(id.clone()).unwrap();
+        let path = dir.0.join(format!("{id}.lnote/manifest.lnm"));
+        let _busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(store.delete_trashed_documents(vec![id]).is_err());
+        assert_eq!(store.list_documents(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trash_deletes_damaged_and_healthy_notes_together() {
+        let dir = TestDir::new("trash_damaged");
+        let (session, id, _, _) = pending_note(&dir);
+        let store = WorkspaceStore::open(dir.path_str()).unwrap();
+        let second = session
+            .create_document("Second".into(), None)
+            .unwrap()
+            .doc_id;
+        let ids = vec![id.clone(), second];
+        for note in &ids {
+            store.soft_delete_document(note.clone()).unwrap();
+        }
+        fs::write(dir.0.join(format!("{id}.lnote/manifest.lnm")), b"broken").unwrap();
+        store.delete_trashed_documents(ids.clone()).unwrap();
+        assert_eq!(store.list_documents(true).unwrap(), Vec::new());
+        for note in ids {
+            assert!(!dir.0.join(format!("{note}.lnote")).exists());
+        }
+    }
+
+    #[test]
     fn trash_rejects_unsafe_ids_paths_and_links() {
         let dir = TestDir::new("trash_path");
         let ws = dir.0.join("store");
@@ -3050,6 +3106,24 @@ mod tests {
         assert_eq!(again.undo_depth, 1);
         s.undo_scoped(id.clone(), "writer".into()).unwrap();
         assert_eq!(styles(&s, &id), saved);
+    }
+
+    #[test]
+    fn discarding_pending_strokes_preserves_saved_template_history() {
+        let dir = TestDir::new("paper_keep_on_ink_discard");
+        let (s, id, pid, stroke) = pending_note(&dir);
+        s.save_document_atomic(id.clone()).unwrap();
+        change(&s, &id, &pid, TemplateApplyScope::CurrentPage, "grid").unwrap();
+        s.save_document_atomic(id.clone()).unwrap();
+        assert_eq!(styles(&s, &id), ["grid"]);
+
+        s.write_page_strokes(id.clone(), pid.clone(), vec![stroke])
+            .unwrap();
+        s.discard_pending_changes(id.clone()).unwrap();
+
+        let undone = s.undo_scoped(id.clone(), "writer".into()).unwrap();
+        assert!(undone.last_action_tag.is_some());
+        assert_eq!(styles(&s, &id), ["empty"]);
     }
 
     #[test]

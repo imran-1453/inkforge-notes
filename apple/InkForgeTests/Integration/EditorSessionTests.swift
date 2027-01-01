@@ -154,37 +154,220 @@ final class EditorSessionTests: XCTestCase {
         let bench = try await Bench()
         let note = TestNote(pageCount: 2)
         let pages = bench.makePages(of: note)
-        let first = pages.show(note.pages[0]).session
-        let second = pages.show(note.pages[1]).session
-        let isReady = await eventually { first.isReady && second.isReady }
+        weak var first = pages.show(note.pages[0]).session
+        weak var second = pages.show(note.pages[1]).session
+        let isReady = await eventually { first?.isReady == true && second?.isReady == true }
         XCTAssertTrue(isReady)
         XCTAssertFalse(pages.canUndo)
 
-        XCTAssertTrue(first.draw(wave(y: 60)))
-        XCTAssertTrue(second.draw(wave(y: 60)))
+        XCTAssertEqual(first?.draw(wave(y: 60)), true)
+        XCTAssertEqual(second?.draw(wave(y: 60)), true)
         pages.undo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 0])
-        XCTAssertFalse(pages.canUndo)
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 0])
+        XCTAssertTrue(pages.canUndo, "The first page is next in the note history")
         XCTAssertTrue(pages.canRedo)
         pages.redo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 1])
 
-        XCTAssertTrue(first.draw(wave(y: 160)))
+        XCTAssertEqual(first?.draw(wave(y: 160)), true)
         pages.undo()
-        XCTAssertEqual([first.ids.count, second.ids.count], [1, 1])
+        XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 1])
 
-        // Both leave the screen. The page that changed last can still be undone.
+        // Both leave the screen. Page 2 is evicted while page 1 stays as lastEditedID.
         pages.release(note.pages[0].id)
         pages.release(note.pages[1].id)
-        try await Task.sleep(for: .milliseconds(200))
+        let secondEvicted = await eventually { second == nil }
+        XCTAssertTrue(secondEvicted)
         XCTAssertTrue(pages.canUndo)
         pages.undo()
-        XCTAssertEqual(first.ids, [])
         let isSaved = await pages.flush()
         XCTAssertTrue(isSaved)
         let stored = [await note.strokes["page 1"]?.count, await note.strokes["page 2"]?.count]
-        XCTAssertEqual(stored, [0, 1])
+        XCTAssertEqual(stored, [1, 0])
+        pages.undo()
+        await pages.flush()
+        let count = await note.strokes["page 1"]?.count
+        XCTAssertEqual(count, 0)
         pages.close()
+    }
+
+    func testReleaseDoesNotInterruptLoadingUndoAndFailedOffscreenLoadClears() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        weak var first = pages.show(note.pages[0]).session
+        let second = pages.show(note.pages[1]).session
+        let ready = await eventually { first?.isReady == true && second.isReady }
+        XCTAssertTrue(ready)
+
+        XCTAssertEqual(first?.draw(wave(y: 60)), true)
+        XCTAssertTrue(second.draw(wave(y: 80)))
+        pages.release(note.pages[0].id)
+        let evicted = await eventually { first == nil }
+        XCTAssertTrue(evicted)
+
+        // Undo page 2, then pause page 1's reload while release runs for it.
+        pages.undo()
+        await note.hold()
+        pages.undo()
+        _ = pages.show(note.pages[0])
+        pages.release(note.pages[0].id)
+        await note.release()
+        let saved = await pages.flush()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(pages.historyError)
+        let page1Count = await note.strokes["page 1"]?.count
+        XCTAssertEqual(page1Count, 0)
+
+        // Re-apply via redo, switch back to page 2, evict page 1, and fail its reload.
+        weak var reloadedFirst = pages.show(note.pages[0]).session
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        pages.release(note.pages[0].id)
+        let evictedAgain = await eventually { reloadedFirst == nil }
+        XCTAssertTrue(evictedAgain)
+        pages.undo()
+        await note.fail(with: .storage("offline"))
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(pages.historyError)
+        XCTAssertNil(pages.loadError, "Failed offscreen undo reload must not cover visible pages")
+    }
+
+    func testRealLibraryInkUndoSurvivesVaultLockAndPaperLoss() async throws {
+        let folder = URL.temporaryDirectory.appending(
+            path: "EditorPagesVault-\(UUID().uuidString)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let library = try RustNoteLibrary(folder: folder)
+        let vault = RustNoteVault(workspaceFolder: folder)
+        let recovery = try await vault.create(passphrase: Data("Sample1234".utf8), deviceKey: nil)
+        let created = try await library.createNote(
+            title: "Vault", folderID: nil, template: .blank, inVault: true
+        )
+        let note = try await library.openNote(id: created.id)
+        let bench = try await Bench()
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+
+        let session = pages.show(note.pages[0]).session
+        let ready = await eventually { session.isReady }
+        XCTAssertTrue(ready)
+
+        XCTAssertTrue(session.draw(wave(y: 60)))
+        let initialSaved = await pages.flush()
+        XCTAssertTrue(initialSaved)
+
+        var grid = PaperTemplate.blank
+        grid.style = .grid
+        try await pages.applyTemplate(grid, scope: .currentPage)
+
+        // Lock and unlock the vault with no unsaved ink: Rust drops template history and closes the doc.
+        try await vault.lock()
+        try await vault.unlock(method: .recovery, secret: recovery)
+
+        // Paper undo reports the lost history and drops dead paper steps so ink undo works next.
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(pages.historyError)
+        XCTAssertTrue(pages.canUndo)
+
+        pages.undo()
+        XCTAssertTrue(session.ids.isEmpty)
+        let undoneSaved = await pages.flush()
+        XCTAssertTrue(undoneSaved)
+        let stored = try await note.strokes(onPage: note.pages[0].id)
+        XCTAssertTrue(stored.isEmpty)
+    }
+
+    func testUndoAndRedoRevealOnlyOffscreenChanges() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 3)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let scroll = PageStackScrollView(pages: pages)
+        scroll.frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+        scroll.layoutIfNeeded()
+        let first = pages.show(note.pages[0]).session
+        let ready = await eventually { first.isReady }
+        XCTAssertTrue(ready)
+        XCTAssertTrue(first.draw(wave(y: 100)))
+        let zoom = scroll.zoomScale
+        func scrollTo(_ y: CGFloat) {
+            scroll.contentOffset = CGPoint(x: 0, y: y)
+            scroll.layoutIfNeeded()
+        }
+        scrollTo(640)
+        pages.undo()
+        XCTAssertTrue(first.ids.isEmpty)
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        scrollTo(640)
+        pages.redo()
+        XCTAssertEqual(first.ids.count, 1)
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        scrollTo(40)
+        pages.undo()
+        XCTAssertEqual(scroll.contentOffset.y, 40, accuracy: 1)
+        var paper = PaperTemplate.blank
+        paper.style = .grid
+        try await pages.applyTemplate(paper, scope: .currentPage)
+        scrollTo(640)
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        XCTAssertEqual(scroll.zoomScale, zoom)
+    }
+
+    func testPaperAndInkShareOneHistoryAcrossPages() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let first = pages.show(note.pages[0]).session
+        let second = pages.show(note.pages[1]).session
+        let ready = await eventually { first.isReady && second.isReady }
+        XCTAssertTrue(ready)
+        var grid = PaperTemplate.blank
+        grid.style = .grid
+        var ruled = PaperTemplate.blank
+        ruled.style = .ruled
+        XCTAssertTrue(first.draw(wave(y: 60)))
+        try await pages.applyTemplate(grid, scope: .currentPage)
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        XCTAssertTrue(second.draw(wave(y: 80)))
+        try await pages.applyTemplate(ruled, scope: .allPages)
+        XCTAssertEqual(pages.notePages.map(\.paper), [ruled, ruled])
+
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        XCTAssertEqual(second.ids.count, 1)
+        pages.undo()
+        XCTAssertTrue(second.ids.isEmpty)
+        pages.undo()
+        await pages.flush()
+        XCTAssertEqual(pages.notePages.map(\.paper), [nil, nil])
+        pages.undo()
+        XCTAssertTrue(first.ids.isEmpty)
+        XCTAssertFalse(pages.canUndo)
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        XCTAssertEqual(first.ids.count, 1)
+        XCTAssertEqual(pages.notePages.map(\.paper), [grid, nil])
+        pages.redo()
+        pages.redo()
+        await pages.flush()
+        XCTAssertEqual(second.ids.count, 1)
+        XCTAssertEqual(pages.notePages.map(\.paper), [ruled, ruled])
+        pages.undo()
+        await pages.flush()
+        XCTAssertTrue(first.draw(wave(y: 170)))
+        XCTAssertFalse(pages.canRedo)
     }
 
     func testMemoryWarningReleasesThePageThatIsAliveOnlyForUndo() async throws {
@@ -287,6 +470,14 @@ final class EditorSessionTests: XCTestCase {
             )
         }
         XCTAssertTrue(session.draw(circle))
+        XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [0], "handwriting must stay as it is")
+        session.undo()
+
+        // The pen rests for half a second before it lifts.
+        var lift = circle[40]
+        lift.timestamp_sec += 0.5
+        lift.phase = SamplePhase.ended.rawValue
+        XCTAssertTrue(session.draw(circle + [lift]))
         XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [1])
 
         var scribble: [RawTouchSample] = []
@@ -300,6 +491,11 @@ final class EditorSessionTests: XCTestCase {
             }
         }
         let ids = session.ids
+        session.scribblesErase = false
+        XCTAssertTrue(session.draw(scribble))
+        XCTAssertEqual(session.ids.count, 2, "the user can turn scribble-to-erase off")
+        session.undo()
+        session.scribblesErase = true
         XCTAssertTrue(session.draw(scribble))
         XCTAssertEqual(session.ids, [], "the circle and the scribble must both be gone")
         session.undo()
@@ -324,6 +520,87 @@ final class EditorSessionTests: XCTestCase {
     }
 
     // MARK: - 3. Eraser
+
+    func testLaserDotHasNoTailAndBothFadeInTheVertexBuffer() throws {
+        let ring = try TripleBufferRing<InkRibbonVertex>.makeLiveRibbonRing(device: metalDevice())
+        let laser = LaserTrail()
+        let samples = line(from: [10, 10], to: [180, 10])
+        var dotCount = 0
+        for tail in [false, true] {
+            var slot = PenSlotKind.laser.makeDefaultSlot(id: "laser")
+            slot.laser_tail_enabled = tail
+            let config = try XCTUnwrap(SlotBrush.brushConfig(for: slot))
+            laser.begin(brush: config, fade: 2)
+            samples.withUnsafeBufferPointer { laser.append($0) }
+            laser.lift()
+            let now = CACurrentMediaTime()
+            let frame = try XCTUnwrap(laser.draw(at: now, into: ring))
+            guard case .ribbon(let count) = frame.content else { return XCTFail("Missing ribbon") }
+            XCTAssertTrue(frame.isLaser)
+            if tail {
+                XCTAssertGreaterThan(count, dotCount)
+            } else {
+                dotCount = count
+                XCTAssertEqual(ring.activeRawPointer()[0].pos.0, 180, accuracy: 0.01)
+            }
+            let initial = ring.activeRawPointer()[0].rgba_packed >> 24
+            _ = laser.draw(at: now + 1, into: ring)
+            let faded = ring.activeRawPointer()[0].rgba_packed >> 24
+            XCTAssertGreaterThan(faded, 0)
+            XCTAssertLessThan(faded, initial)
+        }
+    }
+
+    func testLaserFadesWithoutChangingUndoOrSaving() async throws {
+        let bench = try await Bench()
+        let note = TestNote()
+        let session = await bench.open(note)
+        session.laserFadeDuration = 0.5
+        for tail in [false, true] {
+            var slot = PenSlotKind.laser.makeDefaultSlot(id: "laser")
+            slot.laser_tail_enabled = tail
+            session.brush = try XCTUnwrap(SlotBrush.brushConfig(for: slot))
+            XCTAssertTrue(session.draw(wave(y: 120)))
+            XCTAssertTrue(session.hasLaser)
+            XCTAssertFalse(session.canUndo)
+            XCTAssertFalse(session.canRedo)
+            XCTAssertTrue(session.ids.isEmpty)
+            guard case .saved = session.saveState else { return XCTFail("Laser dirtied the page") }
+            let later = CACurrentMediaTime() + 1
+            session.frameDriverDidTick(modelTime: later, targetPresentationTime: later, frameInterval: 1 / 120)
+            XCTAssertFalse(session.hasLaser)
+        }
+        await session.flush()
+        let saves = await note.saveAttempts
+        XCTAssertEqual(saves, 0)
+    }
+
+    func testLassoCommitsOnLiftAndUndoesBothCutsTogether() async throws {
+        let bench = try await Bench()
+        let session = await bench.open(TestNote())
+        XCTAssertTrue(session.draw(wave(y: 100)))
+        XCTAssertTrue(session.draw(wave(y: 200)))
+        let original = session.ids
+        let box = [
+            sample(x: 150, y: 50, time: 0), sample(x: 250, y: 50, time: 0.1),
+            sample(x: 250, y: 250, time: 0.2), sample(x: 150, y: 250, time: 0.3)
+        ]
+        session.eraser = InkEraser(mode: .lasso)
+        XCTAssertTrue(session.begin(box, erasing: true))
+        session.tick()
+        XCTAssertEqual(session.ids, original)
+        session.inkCancelled()
+        XCTAssertEqual(session.ids, original)
+        XCTAssertTrue(session.draw(box, erasing: true))
+        let saved = await session.flush()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(session.ids.count, 4)
+        let split = session.ids
+        session.undo()
+        XCTAssertEqual(session.ids, original)
+        session.redo()
+        XCTAssertEqual(session.ids, split)
+    }
 
     func testErasingThroughAStrokeSplitsIt() async throws {
         let bench = try await Bench()
@@ -960,7 +1237,30 @@ private func metalDevice() throws -> any MTLDevice {
 }
 
 /// Pages in memory. Failures and waiting apply to loading and saving alike.
-private actor TestNote: NoteDocument {
+private actor TestNote: PaperNoteDocument {
+    private var templates: [[NotePage]] = []
+    private var future: [[NotePage]] = []
+
+    func setPaper(_ paper: PaperTemplate, scope: PaperTemplateScope, onPage id: String) throws -> [NotePage] {
+        let next = (templates.last ?? pages).map { page in
+            page.id == id || scope == .allPages ? NotePage(id: page.id, size: page.size, paper: paper) : page
+        }
+        templates.append(next)
+        future.removeAll()
+        return next
+    }
+
+    func stepPaper(redo: Bool) throws -> [NotePage] {
+        if redo {
+            guard let next = future.popLast() else { throw NoteLibraryError.notFound }
+            templates.append(next)
+        } else {
+            guard let previous = templates.popLast() else { throw NoteLibraryError.notFound }
+            future.append(previous)
+        }
+        return templates.last ?? pages
+    }
+
     static let pageSize = CGSize(width: 400, height: 300)
 
     nonisolated let id = "note"
@@ -1048,7 +1348,7 @@ private final class Bench {
     }
 
     func makePages(
-        of note: TestNote, contactFilter: PalmRejectionEngine = PalmRejectionEngine(),
+        of note: any NoteDocument, contactFilter: PalmRejectionEngine = PalmRejectionEngine(),
         memory: MemoryBudgetGuard = MemoryBudgetGuard()
     ) -> EditorPages {
         EditorPages(

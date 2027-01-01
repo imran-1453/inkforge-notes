@@ -26,7 +26,7 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(tools.penCase.activeSlot.slot_id, "slot-fountain-black")
         XCTAssertTrue(tools.penCase.slots.contains { $0.tool_kind == PenSlotKind.lasso.rawValue })
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.lasso))
-        XCTAssertFalse(EditorTools.supportedToolKinds.contains(.laser))
+        XCTAssertTrue(EditorTools.supportedToolKinds.contains(.laser))
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.maskingTape))
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.ruler))
 
@@ -67,6 +67,42 @@ final class EditorToolsTests: XCTestCase {
             reopenedTools.penCase.slots.contains { $0.tool_kind == PenSlotKind.lasso.rawValue },
             "Hidden tools must stay in the stored pen case"
         )
+    }
+
+    func testWorkspaceToolSettingsApplyImmediatelyAndKeepLaterEditorChanges() async {
+        let store = MockPreferencesStore()
+        let tools = EditorTools(storage: store)
+        tools.saveDebounce = .seconds(60)
+        let workspace = WorkspaceViewModel(library: InMemoryNoteLibrary(), tools: tools)
+        let settings = PenCaseSettingsForm(tools: workspace.tools)
+
+        settings.toolbarStyle.wrappedValue = .topSticky
+        settings.eraserMode.wrappedValue = .lasso
+        XCTAssertEqual(tools.toolbar.style, .topSticky)
+        XCTAssertEqual(tools.activeTool.eraser.mode, .lasso)
+        XCTAssertTrue(tools.activeTool.touchOptions.usesLassoEraser)
+
+        await tools.flush()
+        let firstWrites = await store.writes.map(\.key)
+        XCTAssertEqual(firstWrites, [InkPreferenceKey.toolbarLayout, InkPreferenceKey.eraserPrefs])
+
+        await store.clearWrites()
+        tools.toolbar.setStyle(.floating)
+        tools.penCase.setEraserMode(.precision)
+
+        XCTAssertEqual(settings.toolbarStyle.wrappedValue, .floating)
+        XCTAssertEqual(settings.eraserMode.wrappedValue, .precision)
+        settings.showFloatingQuickStrip.wrappedValue = false
+        settings.holdToErase.wrappedValue = false
+
+        await tools.flush()
+        let laterWrites = await store.writes.map(\.key)
+        XCTAssertEqual(laterWrites, [InkPreferenceKey.toolbarLayout, InkPreferenceKey.eraserPrefs])
+        let saved = await EditorTools.load(from: store)
+        XCTAssertEqual(saved.toolbar?.style, ToolbarStyle.floating.rawValue)
+        XCTAssertEqual(saved.toolbar?.floating_quick_extension_expanded, false)
+        XCTAssertEqual(saved.eraser?.mode, EraserMode.precision.rawValue)
+        XCTAssertEqual(saved.eraser?.hold_to_erase_enabled, false)
     }
 
     // MARK: - Damaged Values
@@ -211,7 +247,10 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(page2.touchView.options.holdToEraseSensitivity, 75)
         XCTAssertNotNil(page2.touchView.onOneShotEraserUsed)
         XCTAssertTrue(tools.penCase.setHoldToEraseEnabled(true))
+        XCTAssertTrue(page1.session.scribblesErase)
+        tools.penCase.setScribbleToEraseEnabled(false)
         for page in [page1, page2] {
+            XCTAssertFalse(page.session.scribblesErase)
             XCTAssertTrue(page.touchView.options.isHoldToEraseEnabled)
             XCTAssertFalse(page.touchView.options.allowsFingerHoldToErase)
         }
@@ -377,6 +416,10 @@ final class EditorToolsTests: XCTestCase {
             contactFilter: PalmRejectionEngine(), telemetry: health.telemetry,
             vault: vault, openEditors: OpenEditors()
         )
+
+        let router = AppDocumentRouter(environment: AppEnvironment(), services: services)
+        XCTAssertTrue(router.workspace.availableSettingsCategories.contains(.penCaseAndPencil))
+        XCTAssertTrue(router.workspace.tools === services.tools)
 
         let created = try await library.createNote(title: "Live Tools", folderID: nil)
         let document = try await library.openNote(id: created.id)

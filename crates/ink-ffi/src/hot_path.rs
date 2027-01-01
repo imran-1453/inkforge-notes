@@ -28,7 +28,8 @@ use ink_brushes::ribbon_brushes::{
 };
 use ink_brushes::{
     recognize_shape, BrushDescriptor, BrushEngine, BrushKind, BrushRenderError, BrushRenderOutput,
-    InkHitQuery, PredictedStrokeContinuation, ScribbleDetector, ShapeRecognizerOptions,
+    HoldDetectorConfig, InkHitQuery, PredictedStrokeContinuation, ScribbleDetector,
+    ShapeRecognizerOptions,
 };
 use ink_contracts::{
     BrushConfigC, EraserSplitDescriptorC, InkFfiStatus, InkRibbonVertex, InkVertex, RawTouchSample,
@@ -38,7 +39,8 @@ use ink_contracts::{
 use ink_eraser::{
     build_eraser_capsule, index_stroke_chunks, slice_stroke_points_by_capsule,
     slice_stroke_polygon, stroke_points_to_ribbon_polygon, EntityKind, EraserConfig,
-    EraserContentFilter, EraserEngine, EraserMode, PageSpatialIndex, SplitStrokeResult,
+    EraserContentFilter, EraserEngine, EraserMode, PageSpatialIndex, SplitStrokePiece,
+    SplitStrokeResult,
 };
 use ink_math::width::pack_tilt;
 use ink_math::{
@@ -194,6 +196,43 @@ impl InkHitQuery for EngineInkHitQuery<'_> {
     }
 }
 
+fn transient(sample: &RawTouchSample) -> bool {
+    sample.phase == TouchPhase::Predicted as u8 || sample.flags & touch_flags::HOVER != 0
+}
+
+/// Return the drawing prefix, excluding the stationary samples and the lift itself.
+fn held_prefix(samples: &[RawTouchSample]) -> Option<(usize, f32)> {
+    let (lift, movement) = samples.split_last()?;
+    if lift.phase != TouchPhase::Ended as u8 {
+        return None;
+    }
+    let cfg = HoldDetectorConfig::default();
+    let zoom = f64::from(lift.zoom_scale);
+    let mut nearest = f64::INFINITY;
+    let mut end = None;
+    for (i, sample) in movement.iter().enumerate().rev() {
+        let drift = f64::from(sample.x - lift.x).hypot(f64::from(sample.y - lift.y)) * zoom;
+        if drift > cfg.max_drift_screen_pt {
+            break;
+        }
+        // A stationary Pencil may send nothing between the last move and the lift.
+        if sample.timestamp_sec + cfg.hold_duration_s <= lift.timestamp_sec && drift <= nearest {
+            nearest = drift;
+            end = Some(i + 1);
+        }
+    }
+    let count = end?;
+    let mut length = 0.0;
+    for pair in movement.get(..count)?.windows(2) {
+        let [a, b] = pair else { continue };
+        length += f64::from(a.x - b.x).hypot(f64::from(a.y - b.y)) * zoom;
+        if length >= cfg.min_stroke_length_pt {
+            return Some((count, lift.zoom_scale));
+        }
+    }
+    None
+}
+
 /// Opaque engine handle owned by the native host shell (`Swift` / `Kotlin`).
 #[derive(Debug)]
 pub struct InkEngine {
@@ -224,6 +263,7 @@ pub struct InkEngine {
     next_internal_id: u64,
     next_replacement_lo: u64,
     max_pending_capacity: usize,
+    scribble_to_erase: bool,
     last_error: Cell<InkFfiStatus>,
 }
 
@@ -776,6 +816,7 @@ impl InkEngine {
             next_internal_id: 1,
             next_replacement_lo: 1,
             max_pending_capacity,
+            scribble_to_erase: true,
             last_error: Cell::new(InkFfiStatus::Ok),
         })
     }
@@ -1134,6 +1175,32 @@ impl InkEngine {
         Ok(baked)
     }
 
+    /// The hold has already affected smoothing and pressure. Replay only if recognition failed.
+    fn finish_without_hold(
+        &mut self,
+        active: &StrokeRenderState,
+        count: usize,
+    ) -> Result<(), InkFfiStatus> {
+        self.pipeline
+            .begin_stroke(active.id_lo, active.id_hi, active.brush)
+            .map_err(|_| InkFfiStatus::InvalidArgument)?;
+        self.committed_rdp_points.clear();
+        self.live_raw_points.truncate(count);
+        for i in 0..count {
+            let sample = self.pending.get(i).ok_or(InkFfiStatus::InvalidArgument)?;
+            self.pipeline
+                .push_sample(*sample)
+                .map_err(|_| InkFfiStatus::InvalidArgument)?;
+            self.drain_rdp_window();
+        }
+        self.collect_live_points();
+        self.pipeline
+            .end_stroke()
+            .map_err(|_| InkFfiStatus::InvalidArgument)?;
+        self.drain_rdp_window();
+        Ok(())
+    }
+
     fn prepare_stroke_end(&mut self, active: &StrokeRenderState) -> Result<(), InkFfiStatus> {
         if self.pending_end.is_some() {
             return Ok(());
@@ -1159,40 +1226,68 @@ impl InkEngine {
             &hit_query,
         );
 
-        let (gesture_kind, final_points, scribble_targets) =
-            if scribble.is_scribble && !scribble.target_stroke_ids.is_empty() {
-                (
-                    GESTURE_SCRIBBLE_ERASED,
-                    Vec::new(),
-                    scribble.target_stroke_ids,
-                )
-            } else {
-                // 2. 0-ms pure geometric DrawnShape check on dense pre-RDP stroke geometry.
-                let recognized =
-                    if active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape {
-                        // The shape takes the median width of its input, so hand it the pen's widths.
-                        let mut outline = self.live_raw_points.clone();
-                        let mut baked = Vec::with_capacity(outline.len());
-                        bake_points(&self.brush_engine, &active.desc, &outline, &mut baked)?;
-                        for (pt, pen) in outline.iter_mut().zip(&baked) {
-                            pt.width = pen.width;
-                        }
-                        recognize_shape(&outline, ShapeRecognizerOptions::default())
-                    } else {
-                        None
-                    };
-
-                if let Some(shape) = recognized {
-                    // Bare corners would make the brush's curve bulge between them, here and in
-                    // every reopened document.
-                    let mut points = shape.render_points();
-                    distribute_duration_across_snapped(&mut points, total_dt_us);
-                    (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
-                } else {
-                    let points = self.finished_points(active)?;
-                    (GESTURE_NORMAL_STROKE, points, Vec::new())
+        let (gesture_kind, final_points, scribble_targets) = if self.scribble_to_erase
+            && scribble.is_scribble
+            && !scribble.target_stroke_ids.is_empty()
+        {
+            (
+                GESTURE_SCRIBBLE_ERASED,
+                Vec::new(),
+                scribble.target_stroke_ids,
+            )
+        } else {
+            let hold = held_prefix(&self.pending).filter(|_| {
+                active.desc.is_persistent() && active.desc.kind != BrushKind::MaskingTape
+            });
+            let recognized = if let Some((count, zoom)) = hold {
+                let outline = self
+                    .live_raw_points
+                    .get(..count)
+                    .ok_or(InkFfiStatus::InvalidArgument)?;
+                bake_points(
+                    &self.brush_engine,
+                    &active.desc,
+                    outline,
+                    &mut self.baked_live_points,
+                )?;
+                // Recognition thresholds are screen distances. Keep pen widths in page points.
+                for (point, raw) in self.baked_live_points.iter_mut().zip(outline) {
+                    point.x = raw.x * zoom;
+                    point.y = raw.y * zoom;
                 }
+                let mut options = ShapeRecognizerOptions::default();
+                if self
+                    .pending
+                    .last()
+                    .is_some_and(|s| s.flags & touch_flags::RULER_GUIDED != 0)
+                {
+                    options.snap_angles_deg = 0.0;
+                }
+                recognize_shape(&self.baked_live_points, options).map(|mut shape| {
+                    for pt in &mut shape.snapped_points {
+                        pt.x /= zoom;
+                        pt.y /= zoom;
+                    }
+                    shape
+                })
+            } else {
+                None
             };
+
+            if let Some(shape) = recognized {
+                // Bare corners would make the brush's curve bulge between them, here and in
+                // every reopened document.
+                let mut points = shape.render_points();
+                distribute_duration_across_snapped(&mut points, total_dt_us);
+                (GESTURE_AUTO_SHAPE_SNAPPED, points, Vec::new())
+            } else {
+                if let Some((count, _)) = hold {
+                    self.finish_without_hold(active, count)?;
+                }
+                let points = self.finished_points(active)?;
+                (GESTURE_NORMAL_STROKE, points, Vec::new())
+            }
+        };
 
         self.pending_end = Some(PendingStrokeEnd {
             gesture_kind,
@@ -1330,21 +1425,79 @@ impl InkEngine {
         out: EraserOutputBuffers,
     ) -> InkFfiStatus {
         let splits = self.collect_precision_splits(center, radius);
-        let affected_count = splits
-            .iter()
-            .filter(|s| self.stored_strokes.contains_key(&s.removed_stroke_id))
-            .count();
+        self.apply_splits(splits, out)
+    }
 
-        if affected_count > out.cap {
+    fn reserve_splits(
+        &mut self,
+        splits: &[SplitStrokeResult],
+        out: EraserOutputBuffers,
+    ) -> Result<(Vec<u64>, Vec<u64>), InkFfiStatus> {
+        let (mut affected, mut rep_uuids, mut internal_ids, mut split_descs, mut pts) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        for split in splits {
+            if !self.stored_strokes.contains_key(&split.removed_stroke_id) {
+                continue;
+            }
+            affected = affected.saturating_add(1);
+            if split.whole_removed
+                || (split.replacement_strokes.is_empty() && split.remaining_polygons.is_empty())
+            {
+                split_descs = split_descs.saturating_add(1);
+            } else if !split.replacement_strokes.is_empty() {
+                let count = split.replacement_strokes.len();
+                rep_uuids = rep_uuids.saturating_add(count);
+                internal_ids = internal_ids.saturating_add(count);
+                split_descs = split_descs.saturating_add(count);
+                for piece in &split.replacement_strokes {
+                    pts = pts.saturating_add(piece.points.len());
+                }
+            } else {
+                internal_ids = internal_ids.saturating_add(1);
+            }
+        }
+        if affected > out.cap {
             // SAFETY: Caller verified `out.written` is non-null, aligned, and writable.
             unsafe {
-                write_scalar_uninit(out.written, affected_count);
+                write_scalar_uninit(out.written, affected);
             }
-            return InkFfiStatus::BufferTooSmall;
+            return Err(InkFfiStatus::BufferTooSmall);
         }
+        let ids_ok = u64::try_from(rep_uuids)
+            .ok()
+            .and_then(|n| self.next_replacement_lo.checked_add(n))
+            .is_some()
+            && u64::try_from(internal_ids)
+                .ok()
+                .and_then(|n| self.next_internal_id.checked_add(n))
+                .is_some()
+            && self
+                .pending_eraser_points
+                .len()
+                .checked_add(pts)
+                .and_then(|n| u32::try_from(n).ok())
+                .is_some();
+        let (mut lo_out, mut hi_out) = (Vec::new(), Vec::new());
+        if !ids_ok
+            || lo_out.try_reserve_exact(affected).is_err()
+            || hi_out.try_reserve_exact(affected).is_err()
+            || self.pending_eraser_splits.try_reserve(split_descs).is_err()
+            || self.pending_eraser_points.try_reserve(pts).is_err()
+        {
+            return Err(InkFfiStatus::OutOfMemory);
+        }
+        Ok((lo_out, hi_out))
+    }
 
-        let mut lo_out = Vec::with_capacity(affected_count);
-        let mut hi_out = Vec::with_capacity(affected_count);
+    fn apply_splits(
+        &mut self,
+        splits: Vec<SplitStrokeResult>,
+        out: EraserOutputBuffers,
+    ) -> InkFfiStatus {
+        let (mut lo_out, mut hi_out) = match self.reserve_splits(&splits, out) {
+            Ok(vecs) => vecs,
+            Err(status) => return status,
+        };
 
         for split in splits {
             let Some(orig) = self.remove_page_stroke_by_internal_id(split.removed_stroke_id) else {
@@ -1611,6 +1764,9 @@ pub unsafe extern "C" fn ink_push_samples(
                 if !is_valid_touch_sample(sample) {
                     return InkFfiStatus::InvalidArgument;
                 }
+                if transient(sample) {
+                    continue;
+                }
                 let timestamp = sample.timestamp_sec;
                 let invalid_delta = prev.is_some_and(|last| {
                     let dt_us = (timestamp - last) * 1_000_000.0;
@@ -1624,6 +1780,9 @@ pub unsafe extern "C" fn ink_push_samples(
 
             let fallback_w = effective_stroke_width(&active_brush);
             for sample in batch {
+                if transient(sample) {
+                    continue;
+                }
                 let dt_us = engine.last_sample_timestamp.map_or(0.0, |last| {
                     ((sample.timestamp_sec - last) * 1_000_000.0).max(0.0)
                 });
@@ -1634,10 +1793,7 @@ pub unsafe extern "C" fn ink_push_samples(
                 let _ = engine.pipeline.push_sample(*sample);
                 engine.drain_rdp_window();
 
-                let is_transient = sample.phase == TouchPhase::Predicted as u8
-                    || (sample.flags & touch_flags::HOVER) != 0;
-                if !is_transient && engine.live_raw_points.len() < engine.live_raw_points.capacity()
-                {
+                if engine.live_raw_points.len() < engine.live_raw_points.capacity() {
                     let width = engine.pipeline.width_stage().stroke_points().last().map_or(
                         fallback_w,
                         |pt| {
@@ -1694,7 +1850,22 @@ pub unsafe extern "C" fn ink_update_force(
                 | force_update_flags::AZIMUTH_FINAL,
         };
         match engine.pipeline.apply_force_update(update) {
-            Ok(_) => {
+            Ok(updated) => {
+                if updated {
+                    // Keep a held freehand stroke's replay in sync with late Pencil estimates.
+                    if let Some(raw) = engine
+                        .pending
+                        .iter_mut()
+                        .rev()
+                        .find(|raw| raw.estimation_update_index == estimation_update_index)
+                    {
+                        raw.force = real_force;
+                        raw.altitude = real_altitude;
+                        raw.azimuth = real_azimuth;
+                        raw.flags &=
+                            !(touch_flags::ESTIMATED_FORCE | touch_flags::ESTIMATED_ALTITUDE);
+                    }
+                }
                 engine.drain_rdp_window();
                 InkFfiStatus::Ok
             }
@@ -1791,6 +1962,27 @@ pub unsafe extern "C" fn ink_clear_predicted(eng: *mut InkEngine) -> InkFfiStatu
         with_engine_status(eng, |engine| {
             engine.predicted_samples.clear();
             engine.predicted_points.clear();
+            InkFfiStatus::Ok
+        })
+    }
+}
+
+/// Turns scribble-to-erase on (`1`, the default) or off (`0`) from the next stroke end on.
+///
+/// # Safety
+/// `eng` must be a valid non-null pointer from [`ink_engine_create`].
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_set_scribble_to_erase(
+    eng: *mut InkEngine,
+    enabled: u8,
+) -> InkFfiStatus {
+    // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
+    unsafe {
+        with_engine_status(eng, |engine| {
+            if enabled > 1 {
+                return InkFfiStatus::InvalidArgument;
+            }
+            engine.scribble_to_erase = enabled == 1;
             InkFfiStatus::Ok
         })
     }
@@ -2079,6 +2271,462 @@ pub unsafe extern "C" fn ink_eraser_move_slice(
     };
     // SAFETY: Caller guarantees `eng` is valid and exclusively owned for this serialized call.
     unsafe { with_engine_status(eng, op) }
+}
+
+/// Cuts a closed, implicitly joined lasso on lift. Like precision erase, this stages all
+/// replacements before making any change, so a short output buffer can be retried.
+///
+/// # Safety
+/// The engine must be exclusively held. All buffers must be aligned and disjoint.
+/// Provide two readable floats per point, two writable ID arrays of length
+/// `out_cap` and a writable `out_written` count.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_lasso_slice(
+    eng: *mut InkEngine,
+    points_xy: *const f32,
+    point_count: usize,
+    highlighter_only: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus {
+    let op = |engine: &mut InkEngine| {
+        if !(3..=4096).contains(&point_count)
+            || highlighter_only > 1
+            || engine.active_stroke.is_some()
+        {
+            return InkFfiStatus::InvalidArgument;
+        }
+        if let Err(status) = validate_slice_input(points_xy, point_count * 2)
+            .and_then(|()| validate_output_ptr(out_written))
+            .and_then(|()| validate_slice_output(out_affected_ids_lo, out_cap))
+            .and_then(|()| validate_slice_output(out_affected_ids_hi, out_cap))
+        {
+            return status;
+        }
+        // SAFETY: The count is bounded, and pairs have the same alignment as f32.
+        let path = unsafe { slice::from_raw_parts(points_xy.cast::<[f32; 2]>(), point_count) };
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for &[x, y] in path {
+            if !x.is_finite() || !y.is_finite() {
+                return InkFfiStatus::InvalidArgument;
+            }
+            min = [min[0].min(x), min[1].min(y)];
+            max = [max[0].max(x), max[1].max(y)];
+        }
+        let Some(lasso) = LassoIndex::new(path, min, max) else {
+            // SAFETY: `out_written` validated non-null, aligned, and writable.
+            unsafe {
+                write_scalar_uninit(out_written, 0);
+            }
+            return InkFfiStatus::Ok;
+        };
+        let filter = EraserContentFilter {
+            erase_highlighter_only: highlighter_only != 0,
+            erase_masking_tapes: false,
+        };
+        let mut ids: Vec<_> = engine
+            .spatial_index
+            .query_aabb(min, max)
+            .into_iter()
+            .filter(|entity| filter.allows(entity.kind))
+            .map(|entity| entity.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut scratch = LassoScratch::new(lasso.edges.len());
+        let splits = ids
+            .into_iter()
+            .filter_map(|id| {
+                let stroke = engine.stored_strokes.get(&id)?;
+                lasso_split(&lasso, &mut scratch, id, stroke)
+            })
+            .collect();
+        engine.apply_splits(
+            splits,
+            EraserOutputBuffers {
+                ids_lo: out_affected_ids_lo,
+                ids_hi: out_affected_ids_hi,
+                cap: out_cap,
+                written: out_written,
+            },
+        )
+    };
+    // SAFETY: Caller owns the handle for this call.
+    unsafe { with_engine_status(eng, op) }
+}
+
+const LASSO_Y_BINS: usize = 128;
+const LASSO_CUT_EPS: f64 = 1e-9;
+
+#[derive(Copy, Clone)]
+struct LassoEdge {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+struct LassoIndex {
+    edges: Vec<LassoEdge>,
+    bins: Vec<Vec<u16>>,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    inv_bin_h: f64,
+}
+
+struct LassoScratch {
+    cuts: Vec<f64>,
+    visited: Vec<u32>,
+    stamp: u32,
+}
+
+impl LassoScratch {
+    fn new(edge_count: usize) -> Self {
+        Self {
+            cuts: Vec::with_capacity(16),
+            visited: vec![0; edge_count],
+            stamp: 0,
+        }
+    }
+
+    fn next_stamp(&mut self) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.visited.fill(0);
+            self.stamp = 1;
+        }
+        self.stamp
+    }
+}
+
+fn lasso_is_collinear(path: &[[f32; 2]]) -> bool {
+    let Some(&[x0, y0]) = path.first() else {
+        return true;
+    };
+    let (ax, ay) = (f64::from(x0), f64::from(y0));
+    let (mut ux, mut uy, mut best_len_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for &[x, y] in path {
+        let (dx, dy) = (f64::from(x) - ax, f64::from(y) - ay);
+        let len_sq = dx * dx + dy * dy;
+        if len_sq > best_len_sq {
+            best_len_sq = len_sq;
+            ux = dx;
+            uy = dy;
+        }
+    }
+    if best_len_sq == 0.0 {
+        return true;
+    }
+    let tol = 1e-12 * best_len_sq;
+    path.iter().all(|&[x, y]| {
+        let cross = ux * (f64::from(y) - ay) - uy * (f64::from(x) - ax);
+        cross.abs() <= tol
+    })
+}
+
+impl LassoIndex {
+    fn new(path: &[[f32; 2]], min: [f32; 2], max: [f32; 2]) -> Option<Self> {
+        if lasso_is_collinear(path) {
+            return None;
+        }
+        let (min_x, max_x) = (f64::from(min[0]), f64::from(max[0]));
+        let (min_y, max_y) = (f64::from(min[1]), f64::from(max[1]));
+        let height = max_y - min_y;
+        if height <= 0.0 || max_x <= min_x {
+            return None;
+        }
+        let mut index = Self {
+            edges: Vec::with_capacity(path.len()),
+            bins: vec![Vec::new(); LASSO_Y_BINS],
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            inv_bin_h: (LASSO_Y_BINS as f64) / height,
+        };
+        let mut prev = *path.last()?;
+        for &next in path {
+            let (x0, y0) = (f64::from(prev[0]), f64::from(prev[1]));
+            let (x1, y1) = (f64::from(next[0]), f64::from(next[1]));
+            prev = next;
+            if (x1 - x0) == 0.0 && (y1 - y0) == 0.0 {
+                continue;
+            }
+            let Ok(edge_idx) = u16::try_from(index.edges.len()) else {
+                break;
+            };
+            let edge = LassoEdge {
+                x0,
+                y0,
+                x1,
+                y1,
+                min_x: x0.min(x1),
+                max_x: x0.max(x1),
+                min_y: y0.min(y1),
+                max_y: y0.max(y1),
+            };
+            index.edges.push(edge);
+            let b0 = index.bin_of(edge.min_y);
+            let b1 = index.bin_of(edge.max_y);
+            for b in b0..=b1 {
+                if let Some(bin) = index.bins.get_mut(b) {
+                    bin.push(edge_idx);
+                }
+            }
+        }
+        (!index.edges.is_empty()).then_some(index)
+    }
+
+    #[inline]
+    fn bin_of(&self, y: f64) -> usize {
+        let raw = ((y - self.min_y) * self.inv_bin_h).floor();
+        if raw <= 0.0 {
+            0
+        } else {
+            (raw as usize).min(LASSO_Y_BINS - 1)
+        }
+    }
+
+    #[inline]
+    fn overlaps_aabb(&self, smin_x: f64, smax_x: f64, smin_y: f64, smax_y: f64) -> bool {
+        !(smax_x < self.min_x || smin_x > self.max_x || smax_y < self.min_y || smin_y > self.max_y)
+    }
+
+    fn winding_at(&self, px: f64, py: f64) -> i32 {
+        if !self.overlaps_aabb(px, px, py, py) {
+            return 0;
+        }
+        let Some(bin) = self.bins.get(self.bin_of(py)) else {
+            return 0;
+        };
+        let mut winding = 0i32;
+        for &idx in bin {
+            let Some(e) = self.edges.get(usize::from(idx)) else {
+                continue;
+            };
+            if e.max_x <= px {
+                continue;
+            }
+            if e.y0 <= py {
+                if e.y1 > py && (e.x1 - e.x0) * (py - e.y0) - (e.y1 - e.y0) * (px - e.x0) > 0.0 {
+                    winding += 1;
+                }
+            } else if e.y1 <= py && (e.x1 - e.x0) * (py - e.y0) - (e.y1 - e.y0) * (px - e.x0) < 0.0
+            {
+                winding -= 1;
+            }
+        }
+        winding
+    }
+
+    fn collect_cuts(&self, ax: f64, ay: f64, bx: f64, by: f64, scratch: &mut LassoScratch) {
+        scratch.cuts.clear();
+        scratch.cuts.push(0.0);
+        scratch.cuts.push(1.0);
+        let (smin_x, smax_x) = (ax.min(bx), ax.max(bx));
+        let (smin_y, smax_y) = (ay.min(by), ay.max(by));
+        let b0 = self.bin_of(smin_y.max(self.min_y));
+        let b1 = self.bin_of(smax_y.min(self.max_y));
+        let stamp = if b0 == b1 { 0 } else { scratch.next_stamp() };
+        let (dx, dy) = (bx - ax, by - ay);
+        let d_len_sq = dx * dx + dy * dy;
+        let col_tol = LASSO_CUT_EPS * d_len_sq.sqrt();
+        for b in b0..=b1 {
+            let Some(bin) = self.bins.get(b) else {
+                continue;
+            };
+            for &edge_idx in bin {
+                let ei = usize::from(edge_idx);
+                if b0 != b1 {
+                    let Some(slot) = scratch.visited.get_mut(ei) else {
+                        continue;
+                    };
+                    if *slot == stamp {
+                        continue;
+                    }
+                    *slot = stamp;
+                }
+                let Some(e) = self.edges.get(ei) else {
+                    continue;
+                };
+                if e.max_x < smin_x || e.min_x > smax_x || e.max_y < smin_y || e.min_y > smax_y {
+                    continue;
+                }
+                let (ex, ey) = (e.x1 - e.x0, e.y1 - e.y0);
+                let (rx, ry) = (e.x0 - ax, e.y0 - ay);
+                let denom = dx * ey - dy * ex;
+                if denom != 0.0 {
+                    let t = (rx * ey - ry * ex) / denom;
+                    let u = (rx * dy - ry * dx) / denom;
+                    if (-LASSO_CUT_EPS..=1.0 + LASSO_CUT_EPS).contains(&t)
+                        && (-LASSO_CUT_EPS..=1.0 + LASSO_CUT_EPS).contains(&u)
+                    {
+                        scratch.cuts.push(t.clamp(0.0, 1.0));
+                    }
+                } else if d_len_sq > 0.0 && (rx * dy - ry * dx).abs() <= col_tol {
+                    let t0 = (rx * dx + ry * dy) / d_len_sq;
+                    let t1 = ((e.x1 - ax) * dx + (e.y1 - ay) * dy) / d_len_sq;
+                    if t0.max(t1) >= 0.0 && t0.min(t1) <= 1.0 {
+                        scratch.cuts.push(t0.clamp(0.0, 1.0));
+                        scratch.cuts.push(t1.clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+        scratch.cuts.sort_unstable_by(f64::total_cmp);
+    }
+}
+
+fn push_outside_segment(
+    current: &mut Vec<StrokePoint>,
+    a: StrokePoint,
+    b: StrokePoint,
+    start: f64,
+    end: f64,
+    dot: bool,
+) {
+    if current.is_empty() {
+        current.push(lasso_point(a, b, start, 0.));
+    }
+    if !dot {
+        current.push(lasso_point(a, b, end, start));
+    }
+}
+
+fn join_closed_seam(pieces: &mut Vec<Vec<StrokePoint>>) {
+    if pieces.len() < 2 {
+        return;
+    }
+    if let Some(mut tail) = pieces.pop() {
+        if let Some(head) = pieces.first_mut() {
+            if let Some(rest) = head.get(1..) {
+                tail.extend_from_slice(rest);
+            }
+            *head = tail;
+        }
+    }
+}
+
+// Split stroke segments at lasso edge crossings and test each sub-interval midpoint with
+// nonzero winding so grazing vertices, retraced loops, and both lobes of a bowtie behave cleanly.
+fn lasso_split(
+    lasso: &LassoIndex,
+    scratch: &mut LassoScratch,
+    id: u64,
+    stroke: &StoredPageStroke,
+) -> Option<SplitStrokeResult> {
+    let first_pt = *stroke.points.first()?;
+    let last_pt = *stroke.points.last()?;
+    let is_closed = stroke.points.len() >= 3
+        && (first_pt.x - last_pt.x) == 0.0
+        && (first_pt.y - last_pt.y) == 0.0;
+    let seg_count = stroke.points.len().saturating_sub(1).max(1);
+    let mut pieces = Vec::new();
+    let mut current = Vec::new();
+    let (mut hit, mut kept_start, mut kept_end) = (false, false, false);
+    let mut a = first_pt;
+    for (seg_idx, &b) in stroke
+        .points
+        .iter()
+        .skip(usize::from(stroke.points.len() > 1))
+        .enumerate()
+    {
+        let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+        let (bx, by) = (f64::from(b.x), f64::from(b.y));
+        let dot = (bx - ax) == 0.0 && (by - ay) == 0.0;
+        let is_first = seg_idx == 0;
+        let is_last = seg_idx + 1 == seg_count;
+        if !lasso.overlaps_aabb(ax.min(bx), ax.max(bx), ay.min(by), ay.max(by)) {
+            kept_start |= is_first;
+            kept_end |= is_last;
+            push_outside_segment(&mut current, a, b, 0.0, 1.0, dot);
+            a = b;
+            continue;
+        }
+        if dot {
+            if lasso.winding_at(ax, ay) == 0 {
+                kept_start |= is_first;
+                kept_end |= is_last;
+                push_outside_segment(&mut current, a, b, 0.0, 1.0, true);
+            } else {
+                hit = true;
+                if !current.is_empty() {
+                    pieces.push(std::mem::take(&mut current));
+                }
+            }
+            a = b;
+            continue;
+        }
+        lasso.collect_cuts(ax, ay, bx, by, scratch);
+        let mut start = 0.0_f64;
+        for &raw_end in &scratch.cuts {
+            if raw_end - start <= LASSO_CUT_EPS {
+                continue;
+            }
+            let mid = f64::midpoint(start, raw_end);
+            let (mx, my) = (ax + (bx - ax) * mid, ay + (by - ay) * mid);
+            if lasso.winding_at(mx, my) == 0 {
+                kept_start |= is_first && start <= LASSO_CUT_EPS;
+                kept_end |= is_last && raw_end >= 1.0 - LASSO_CUT_EPS;
+                push_outside_segment(&mut current, a, b, start, raw_end, false);
+            } else {
+                hit = true;
+                if !current.is_empty() {
+                    pieces.push(std::mem::take(&mut current));
+                }
+            }
+            start = raw_end;
+        }
+        a = b;
+    }
+    if !hit {
+        return None;
+    }
+    if !current.is_empty() {
+        pieces.push(current);
+    }
+    if is_closed && kept_start && kept_end {
+        join_closed_seam(&mut pieces);
+    }
+    Some(SplitStrokeResult {
+        removed_stroke_id: id,
+        layer_id: stroke.layer_id,
+        whole_removed: pieces.is_empty(),
+        remaining_polygons: Vec::new(),
+        replacement_strokes: pieces
+            .into_iter()
+            .map(|points| SplitStrokePiece {
+                stroke_id: 0,
+                points,
+                polygon: None,
+            })
+            .collect(),
+    })
+}
+
+fn lasso_point(a: StrokePoint, b: StrokePoint, t: f64, start: f64) -> StrokePoint {
+    let mix = |x: f32, y: f32| (f64::from(x) * (1. - t) + f64::from(y) * t) as f32;
+    StrokePoint {
+        x: mix(a.x, b.x),
+        y: mix(a.y, b.y),
+        width: mix(a.width, b.width),
+        force: mix(a.force, b.force),
+        tilt_packed: if t < 0.5 {
+            a.tilt_packed
+        } else {
+            b.tilt_packed
+        },
+        dt_micros: (f64::from(b.dt_micros) * (t - start)).round() as u32,
+    }
 }
 
 /// Queries the page R*-Tree spatial index for all strokes whose bounding box intersects the
@@ -2811,6 +3459,388 @@ mod tests {
         }
     }
 
+    const BOX: [f32; 8] = [25., 0., 75., 0., 75., 100., 25., 100.];
+
+    #[test]
+    fn lasso_interpolates_surviving_width_and_force() {
+        let engine = ink_engine_create(1024, 256);
+        let mut pts = [stroke_pt(0., 50., 2., 0), stroke_pt(100., 50., 6., 4000)];
+        pts[0].force = 0.;
+        pts[1].force = 1.;
+        let (mut lo, mut hi, mut written) = (0, 0, 0);
+        // SAFETY: Live engine and disjoint buffers of the indicated sizes.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 11, 22, 0, &fountain_brush(), pts.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    BOX.as_ptr(),
+                    4,
+                    0,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+            assert_eq!((lo, hi, written), (11, 22, 1));
+            assert_eq!((*engine).pending_eraser_splits.len(), 2);
+            let points = &(*engine).pending_eraser_points;
+            assert_eq!(points.len(), 4);
+            assert_eq!(
+                (points[1].x, points[1].width, points[1].force),
+                (25., 3., 0.25)
+            );
+            assert_eq!(
+                (points[2].x, points[2].width, points[2].force),
+                (75., 5., 0.75)
+            );
+            assert_eq!((points[0].x, points[3].x), (0., 100.));
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_both_loops_filter_and_atomic_retry() {
+        let engine = ink_engine_create(1024, 256);
+        let bow = [0., 0., 100., 100., 0., 100., 100., 0.];
+        let (mut lo, mut hi, mut written) = ([0; 128], [0; 128], 0);
+        let pen = fountain_brush();
+        let marker = highlighter_brush();
+        // SAFETY: Live engine and disjoint buffers of the indicated sizes.
+        unsafe {
+            for id in 1..=128 {
+                let pt = stroke_pt(50., if id % 2 == 0 { 20. } else { 80. }, 3., 0);
+                let brush = if id == 1 { &marker } else { &pen };
+                assert_eq!(
+                    ink_page_upsert_stroke(engine, id, 1, 0, brush, &raw const pt, 1),
+                    InkFfiStatus::Ok
+                );
+            }
+            let mut cut = |filter, cap, w: &mut usize| {
+                ink_eraser_lasso_slice(
+                    engine,
+                    bow.as_ptr(),
+                    4,
+                    filter,
+                    lo.as_mut_ptr(),
+                    hi.as_mut_ptr(),
+                    cap,
+                    w,
+                )
+            };
+            assert_eq!(cut(1, 1, &mut written), InkFfiStatus::Ok);
+            assert_eq!(written, 1);
+            assert_eq!(cut(0, 64, &mut written), InkFfiStatus::BufferTooSmall);
+            assert_eq!(written, 127);
+            assert_eq!((*engine).stored_strokes.len(), 127);
+            assert_eq!((*engine).pending_eraser_splits.len(), 1);
+            assert_eq!(
+                (*engine)
+                    .pending_eraser_splits
+                    .first()
+                    .unwrap()
+                    .removed_id_lo,
+                1
+            );
+            assert_eq!(cut(0, 127, &mut written), InkFfiStatus::Ok);
+            assert_eq!(written, 127);
+            assert!((*engine).stored_strokes.is_empty());
+            assert_eq!((*engine).pending_eraser_splits.len(), 128);
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_rejects_invalid_input_and_ignores_zero_area() {
+        let engine = ink_engine_create(1024, 256);
+        let (mut lo, mut hi, mut written) = (0, 0, 99);
+        let pen = fountain_brush();
+        let pt = stroke_pt(50., 50., 3., 0);
+        // SAFETY: Invalid counts are checked before dereferencing; all other buffers are valid.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 1, 2, 0, &raw const pen, &raw const pt, 1),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    core::ptr::null(),
+                    3,
+                    0,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    &raw mut written
+                ),
+                InkFfiStatus::NullPointer
+            );
+            let mut cut = |xy: &[f32], count, filter, w: &mut usize| {
+                ink_eraser_lasso_slice(
+                    engine,
+                    xy.as_ptr(),
+                    count,
+                    filter,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    w,
+                )
+            };
+            for (xy, count, filter) in [
+                (&BOX, 2, 0),
+                (&BOX, 4097, 0),
+                (&BOX, 4, 2),
+                (&[f32::NAN; 8], 4, 0),
+            ] {
+                assert_eq!(
+                    cut(xy, count, filter, &mut written),
+                    InkFfiStatus::InvalidArgument
+                );
+            }
+            assert_eq!(
+                cut(&[0., 0., 50., 50., 100., 100.], 3, 0, &mut written),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(written, 0);
+            assert_eq!(
+                ink_stroke_begin(engine, 4, 5, 1, &raw const pen),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(cut(&BOX, 4, 0, &mut written), InkFfiStatus::InvalidArgument);
+            assert_eq!((*engine).stored_strokes.len(), 1);
+            assert_eq!((*engine).pending_eraser_splits.len(), 0);
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_ignores_tape_collinear_and_grazed_vertex() {
+        let engine = ink_engine_create(1024, 256);
+        let (mut lo, mut hi, mut written) = ([0; 4], [0; 4], 99);
+        let pen = fountain_brush();
+        let mut tape = fountain_brush();
+        tape.brush_kind = 9;
+        let crossed = [stroke_pt(0.3, 0.7, 3., 0), stroke_pt(10.3, 0.1, 3., 4000)];
+        let grazed = [stroke_pt(-50., 50., 3., 0), stroke_pt(50., -50., 3., 4000)];
+        let tape_pts = [stroke_pt(40., 40., 18., 0), stroke_pt(60., 60., 18., 4000)];
+        let collinear = [0.0f32, 0.0, 3.0, 1.0, 9.0, 3.0];
+        let retraced = [0.0f32, 0.0, 10.0, 0.0, 10.0, 10.0, 10.0, 0.0];
+        let square = [0.0f32, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0];
+        // SAFETY: Valid engine and stack buffers.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 1, 1, 0, &raw const pen, crossed.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 2, 1, 0, &raw const pen, grazed.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 3, 1, 0, &raw const tape, tape_pts.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            for (poly, count) in [(&collinear[..], 3), (&retraced[..], 4)] {
+                assert_eq!(
+                    ink_eraser_lasso_slice(
+                        engine,
+                        poly.as_ptr(),
+                        count,
+                        0,
+                        lo.as_mut_ptr(),
+                        hi.as_mut_ptr(),
+                        4,
+                        &raw mut written
+                    ),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(written, 0);
+            }
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    square.as_ptr(),
+                    4,
+                    0,
+                    lo.as_mut_ptr(),
+                    hi.as_mut_ptr(),
+                    4,
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+            // Stroke 1 lies wholly inside `square` and is removed; grazed stroke 2 and tape 3 stay.
+            assert_eq!(written, 1);
+            assert_eq!(lo[0], 1);
+            assert_eq!((*engine).stored_strokes.len(), 2);
+            assert!((*engine).id_to_internal.contains_key(&(2, 1)));
+            assert!((*engine).id_to_internal.contains_key(&(3, 1)));
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn lasso_joins_closed_stroke_seam() {
+        let engine = ink_engine_create(1024, 256);
+        let pen = fountain_brush();
+        let closed = [
+            stroke_pt(0., 50., 3., 0),
+            stroke_pt(50., 100., 3., 1000),
+            stroke_pt(100., 50., 3., 1000),
+            stroke_pt(50., 0., 3., 1000),
+            stroke_pt(0., 50., 3., 1000),
+        ];
+        let right_box = [75.0f32, 0.0, 125.0, 0.0, 125.0, 100.0, 75.0, 100.0];
+        let (mut lo, mut hi, mut written) = (0, 0, 0);
+        let (mut splits, mut pts) = (
+            [EraserSplitDescriptorC::default(); 4],
+            [StrokePoint::default(); 16],
+        );
+        let (mut sc, mut pc) = (0, 0);
+        // SAFETY: Valid engine and stack buffers.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 7, 1, 0, &raw const pen, closed.as_ptr(), 5),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    right_box.as_ptr(),
+                    4,
+                    0,
+                    &raw mut lo,
+                    &raw mut hi,
+                    1,
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(written, 1);
+            assert_eq!(
+                ink_eraser_drain_splits(
+                    engine,
+                    splits.as_mut_ptr(),
+                    4,
+                    &raw mut sc,
+                    pts.as_mut_ptr(),
+                    16,
+                    &raw mut pc
+                ),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(sc, 1, "closed loop cut away from seam must stay one arc");
+            assert_eq!(pc, 5);
+            assert_eq!((pts[0].x, pts[0].y), (75., 25.));
+            assert_eq!((pts[2].x, pts[2].y), (0., 50.));
+            assert_eq!((pts[4].x, pts[4].y), (75., 75.));
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    fn apply_splits_oom_leaves_page_untouched() {
+        let engine = ink_engine_create(1024, 256);
+        let pen = fountain_brush();
+        let line_a = [stroke_pt(0., 20., 3., 0), stroke_pt(100., 20., 3., 4000)];
+        let line_b = [stroke_pt(0., 80., 3., 0), stroke_pt(100., 80., 3., 4000)];
+        let (mut lo, mut hi, mut written) = ([0; 4], [0; 4], 99);
+        // SAFETY: Valid engine and stack buffers.
+        unsafe {
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 1, 1, 0, &raw const pen, line_a.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            assert_eq!(
+                ink_page_upsert_stroke(engine, 2, 1, 0, &raw const pen, line_b.as_ptr(), 2),
+                InkFfiStatus::Ok
+            );
+            // Only 2 replacement UUIDs remain, while slicing both strokes needs 4.
+            (*engine).next_replacement_lo = u64::MAX - 2;
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    BOX.as_ptr(),
+                    4,
+                    0,
+                    lo.as_mut_ptr(),
+                    hi.as_mut_ptr(),
+                    4,
+                    &raw mut written
+                ),
+                InkFfiStatus::OutOfMemory
+            );
+            assert_eq!((*engine).stored_strokes.len(), 2);
+            assert_eq!((*engine).spatial_index.len(), 2);
+            assert_eq!((*engine).pending_eraser_splits.len(), 0);
+            assert_eq!((*engine).pending_eraser_points.len(), 0);
+            ink_engine_destroy(engine);
+        }
+    }
+
+    #[test]
+    #[ignore = "timing probe, run in release"]
+    fn lasso_2000_strokes_4096_points_speed() {
+        let engine = ink_engine_create(1024, 256);
+        let pen = fountain_brush();
+        let mut pts = Vec::with_capacity(100);
+        // SAFETY: Valid engine and owned buffers.
+        unsafe {
+            for s in 0..2_000u64 {
+                pts.clear();
+                let y = (s as f32) * 0.5;
+                for i in 0..100u32 {
+                    pts.push(stroke_pt(
+                        (i as f32) * 10.0,
+                        y + ((i % 5) as f32) * 0.4,
+                        2.5,
+                        4000,
+                    ));
+                }
+                assert_eq!(
+                    ink_page_upsert_stroke(engine, s + 1, 1, 0, &raw const pen, pts.as_ptr(), 100),
+                    InkFfiStatus::Ok
+                );
+            }
+            let mut lasso = Vec::with_capacity(4096 * 2);
+            for i in 0..4096u32 {
+                let angle = core::f32::consts::TAU * (i as f32) / 4096.0;
+                lasso.push(500.0 + 350.0 * angle.cos());
+                lasso.push(500.0 + 350.0 * angle.sin());
+            }
+            let (mut lo, mut hi, mut written) = (vec![0u64; 2000], vec![0u64; 2000], 0usize);
+            let start = std::time::Instant::now();
+            assert_eq!(
+                ink_eraser_lasso_slice(
+                    engine,
+                    lasso.as_ptr(),
+                    4096,
+                    0,
+                    lo.as_mut_ptr(),
+                    hi.as_mut_ptr(),
+                    2000,
+                    &raw mut written
+                ),
+                InkFfiStatus::Ok
+            );
+            let elapsed = start.elapsed();
+            eprintln!(
+                "lasso 2000x100x4096: {} strokes affected in {:.2} ms",
+                written,
+                elapsed.as_secs_f64() * 1000.0
+            );
+            assert!(written > 1000);
+            assert!(elapsed < std::time::Duration::from_millis(150));
+            ink_engine_destroy(engine);
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn eraser_modes_hit_test_and_drain_splits_work_end_to_end() {
@@ -2945,13 +3975,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn stroke_end_detects_auto_shape_and_scribble_to_erase() {
-        let engine = ink_engine_create(1024, 128);
+        let engine = ink_engine_create(16_384, 128);
         let brush = BrushConfigC {
             rgba_packed: pack_premul_rgba8(0, 0, 0, 255),
             ..fountain_brush()
         };
-        let mut verts = vec![InkVertex::default(); 4096];
+        let mut verts = vec![InkVertex::default(); 16_384];
         let mut patch = StrokePatchHeader::default();
         let mut gesture = 99u8;
 
@@ -2963,6 +3994,11 @@ mod tests {
             let y = 100.0 + 40.0 * theta.sin();
             circle.push(sample(x as f32, y as f32, f64::from(i) * 0.004));
         }
+
+        let mut lift = *circle.last().unwrap();
+        lift.phase = TouchPhase::Ended as u8;
+        lift.timestamp_sec += 0.5;
+        circle.push(lift);
 
         // SAFETY: Valid engine and buffers.
         unsafe {
@@ -3002,24 +4038,37 @@ mod tests {
             }
 
             assert_eq!(
-                ink_stroke_begin(engine, 2000, 2, 0, &raw const brush),
-                InkFfiStatus::Ok
+                ink_engine_set_scribble_to_erase(engine, 2),
+                InkFfiStatus::InvalidArgument
             );
-            assert_eq!(
-                ink_push_samples(engine, scribble.as_ptr(), scribble.len()),
-                InkFfiStatus::Ok
-            );
-            assert_eq!(
-                ink_stroke_end(
-                    engine,
-                    verts.as_mut_ptr(),
-                    verts.len(),
-                    &raw mut patch,
-                    &raw mut gesture
-                ),
-                InkFfiStatus::Ok
-            );
-            assert_eq!(gesture, GESTURE_SCRIBBLE_ERASED);
+            for (id, enabled, expected) in [
+                (1999, 0, GESTURE_NORMAL_STROKE),
+                (2000, 1, GESTURE_SCRIBBLE_ERASED),
+            ] {
+                assert_eq!(
+                    ink_engine_set_scribble_to_erase(engine, enabled),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_stroke_begin(engine, id, 2, 0, &raw const brush),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_push_samples(engine, scribble.as_ptr(), scribble.len()),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(
+                    ink_stroke_end(
+                        engine,
+                        verts.as_mut_ptr(),
+                        verts.len(),
+                        &raw mut patch,
+                        &raw mut gesture
+                    ),
+                    InkFfiStatus::Ok
+                );
+                assert_eq!(gesture, expected);
+            }
 
             // Original circle stroke was erased from the spatial index.
             let mut lo = [0u64; 4];

@@ -55,7 +55,7 @@ public struct FolderSidebarView: View {
             }
 
             Section {
-                ForEach(viewModel.rootFolders) { folder in
+                preparedToolItems(viewModel.rootFolders, id: \.id) { folder in
                     FolderTreeRow(
                         folder: folder,
                         depth: 0,
@@ -81,7 +81,7 @@ public struct FolderSidebarView: View {
 
             if !viewModel.allTags.isEmpty {
                 Section("Tags") {
-                    ForEach(viewModel.allTags, id: \.self) { tag in
+                    preparedToolItems(viewModel.allTags, id: \.self) { tag in
                         sidebarRow(
                             title: "#\(tag)",
                             systemImage: "number",
@@ -252,7 +252,7 @@ private struct FolderTreeRow: View {
             }
 
             if isExpanded {
-                ForEach(children) { child in
+                preparedToolItems(children, id: \.id) { child in
                     FolderTreeRow(
                         folder: child,
                         depth: depth + 1,

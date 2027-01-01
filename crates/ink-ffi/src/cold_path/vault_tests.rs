@@ -84,6 +84,14 @@ fn vault_bridge_lifecycle() {
     assert!(!format!("{doc:?}").contains(SECRET));
     let id = doc.doc_id;
     let page = s.list_pages(id.clone()).unwrap()[0].page_id.clone();
+    let deadline = || s.vault.state.lock().unwrap().deadline.unwrap();
+    let before = deadline();
+    store.list_documents(true).unwrap();
+    s.vault_status().unwrap();
+    assert!(s.read_page_strokes(id.clone(), "missing".into()).is_err());
+    assert_eq!(deadline(), before);
+    s.read_page_strokes(id.clone(), page.clone()).unwrap();
+    assert!(deadline() > before);
     let (lo, hi) = stroke_id_to_u64_pair(*INK);
     let stroke = mk_stroke((lo, hi), 1, fountain_blob(), 5000, 0, sample_pts(0.));
     let draw = || s.write_page_strokes(id.clone(), page.clone(), vec![stroke.clone()]);

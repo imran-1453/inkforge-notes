@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ink_doc::{path_guard::metadata_without_links, LnotePackager};
+use ink_doc::{path_guard::metadata_without_links, DocError, LnotePackager};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -175,6 +175,12 @@ pub fn restore_folder(
          WHERE id IN (SELECT id FROM folder_tree)",
         params![folder_id, now_ms],
     )?;
+    // Below a parent that is still in the Trash, no list would reach the folder.
+    tx.execute(
+        "UPDATE folders SET parent_id = NULL
+         WHERE id = ?1 AND parent_id IN (SELECT id FROM folders WHERE trashed_at_ms IS NOT NULL)",
+        params![folder_id],
+    )?;
 
     tx.execute(
         "WITH RECURSIVE folder_tree(id) AS (
@@ -239,7 +245,8 @@ fn remove(
     // A WAL commit must reach disk before a package can disappear, even on power loss.
     let previous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
-    let result = commit_removals(conn, documents, folders, cutoff);
+    let result =
+        finish_cleanup(conn).and_then(|()| commit_removals(conn, documents, folders, cutoff));
     if conn.pragma_update(None, "synchronous", previous).is_err() {
         eprintln!("Could not restore the database sync setting.");
     }
@@ -258,11 +265,6 @@ fn commit_removals(
     cutoff: Option<i64>,
 ) -> Result<TrashPurgeReport, StorageError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Private cleanup journal, also created for existing workspaces on the first purge.
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pending_package_deletes (
-        id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT (hex(randomblob(16))))",
-    )?;
     let candidates = if let Some(ms) = cutoff {
         let mut stmt = tx.prepare(
             "SELECT id FROM documents WHERE trashed_at_ms < ?1
@@ -275,7 +277,7 @@ fn commit_removals(
     };
     let mut deleted_ids = Vec::with_capacity(candidates.len());
     for doc_id in &candidates {
-        let exists = match eligible_package(&tx, doc_id) {
+        let exists = match eligible_package(&tx, doc_id, cutoff.is_none()) {
             Ok(exists) => exists,
             Err(StorageError::InvalidArgument(_)) if cutoff.is_some() => {
                 eprintln!("Skipped an expired note with an unsafe or mismatched package.");
@@ -344,7 +346,7 @@ fn commit_removals(
     })
 }
 
-fn eligible_package(conn: &Connection, id: &str) -> Result<bool, StorageError> {
+fn eligible_package(conn: &Connection, id: &str, explicit: bool) -> Result<bool, StorageError> {
     let eligible: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1 AND trashed_at_ms IS NOT NULL
          AND is_locked = 0 AND vault_key_id IS NULL AND package_rel_path = ?2)",
@@ -356,7 +358,13 @@ fn eligible_package(conn: &Connection, id: &str) -> Result<bool, StorageError> {
             "Not a deletable trashed note".into(),
         ));
     }
-    Ok(package(conn, id)?.is_some())
+    let shared: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE id != ?1 AND package_rel_path = ?2 COLLATE NOCASE)",
+        params![id, format!("{id}.lnote")], |row| row.get(0))?;
+    if shared {
+        return Err(unsafe_package());
+    }
+    Ok(package(conn, id, explicit)?.is_some())
 }
 
 fn unsafe_package() -> StorageError {
@@ -364,7 +372,11 @@ fn unsafe_package() -> StorageError {
 }
 
 // Neither a caller nor a stored relative path gets to choose a filesystem location.
-fn package(conn: &Connection, id: &str) -> Result<Option<PathBuf>, StorageError> {
+fn package(
+    conn: &Connection,
+    id: &str,
+    allow_damaged: bool,
+) -> Result<Option<PathBuf>, StorageError> {
     if id.is_empty()
         || !id
             .bytes()
@@ -377,15 +389,21 @@ fn package(conn: &Connection, id: &str) -> Result<Option<PathBuf>, StorageError>
     };
     metadata_without_links(root).map_err(|_| unsafe_package())?;
     let path = root.join(format!("{id}.lnote"));
-    if metadata_without_links(&path)
-        .map_err(|_| unsafe_package())?
-        .is_none()
-    {
+    let Some(meta) = metadata_without_links(&path).map_err(|_| unsafe_package())? else {
         return Ok(None);
-    }
-    let manifest = LnotePackager::open_manifest(&path).map_err(|_| unsafe_package())?;
-    if manifest.document_id != id || manifest.encrypted_vault {
+    };
+    if !meta.is_dir()
+        || metadata_without_links(&path.join("note.inkd"))
+            .map_err(|_| unsafe_package())?
+            .is_some()
+    {
         return Err(unsafe_package());
+    }
+    match LnotePackager::open_manifest(&path) {
+        Ok(manifest) if manifest.document_id == id && !manifest.encrypted_vault => {}
+        // Only explicit deletion or its journaled retry may rely on the unique database path.
+        Err(DocError::MissingManifest | DocError::MalformedManifest(_)) if allow_damaged => {}
+        _ => return Err(unsafe_package()),
     }
     Ok(Some(path))
 }
@@ -393,6 +411,11 @@ fn package(conn: &Connection, id: &str) -> Result<Option<PathBuf>, StorageError>
 fn finish_cleanup(conn: &mut Connection) -> Result<(), StorageError> {
     // Keep other writers out between the ownership check and the rename.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Private cleanup journal, also created for existing workspaces on the first purge.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_package_deletes (
+        id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT (hex(randomblob(16))))",
+    )?;
     let jobs = {
         let mut stmt = tx.prepare("SELECT id, token FROM pending_package_deletes")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -435,7 +458,7 @@ fn remove_package(conn: &Connection, id: &str, token: &str) -> Result<(), Storag
         if claimed {
             return Ok(());
         }
-        let Some(path) = package(conn, id)? else {
+        let Some(path) = package(conn, id, true)? else {
             return Ok(());
         };
         fs::rename(path, &staged)?;

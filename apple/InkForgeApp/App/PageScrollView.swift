@@ -98,6 +98,7 @@ final class PageStackScrollView: UIScrollView {
         delaysContentTouches = false
         panGestureRecognizer.minimumNumberOfTouches = 2
         panGestureRecognizer.allowedTouchTypes = Self.directTouches
+        pages.revealHistoryPage = { [weak self] id in self?.revealPage(id) }
     }
 
     required init?(coder: NSCoder) {
@@ -142,6 +143,24 @@ final class PageStackScrollView: UIScrollView {
         if vertical > 0, contentOffset.y != -vertical {
             contentOffset.y = -vertical
         }
+    }
+
+    private func revealPage(_ id: String) {
+        layoutIfNeeded()
+        guard let index = pages.notePages.firstIndex(where: { $0.id == id }),
+              pageFrames.indices.contains(index) else { return }
+        let frame = content.convert(pageFrames[index], to: self)
+        guard !bounds.intersects(frame) else { return }
+        let left = -contentInset.left
+        let top = -contentInset.top
+        let right = max(left, contentSize.width - bounds.width + contentInset.right)
+        let bottom = max(top, contentSize.height - bounds.height + contentInset.bottom)
+        let target = CGPoint(
+            x: min(max(frame.midX - bounds.width / 2, left), right),
+            y: min(max(frame.minY, top), bottom)
+        )
+        setContentOffset(target, animated: false)
+        layoutIfNeeded()
     }
 
     private func updatePages() {

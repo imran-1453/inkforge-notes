@@ -5,9 +5,12 @@ import SwiftUI
 public struct AlternateIconPickerView: View {
     @Bindable private var viewModel: WorkspaceViewModel
 
-    private static let iconColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 84, maximum: 120), spacing: 12)
-    ]
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var iconColumns: [GridItem] {
+        let isLarge = textSize.isAccessibilitySize
+        return [GridItem(.adaptive(minimum: isLarge ? 150 : 84, maximum: isLarge ? 220 : 120), spacing: 12)]
+    }
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -15,8 +18,8 @@ public struct AlternateIconPickerView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: Self.iconColumns, spacing: 12) {
-                ForEach(AlternateAppIconOption.allOptions) { option in
+            LazyVGrid(columns: iconColumns, spacing: 12) {
+                preparedToolItems(AlternateAppIconOption.allOptions, id: \.id) { option in
                     let isSelected = viewModel.appearanceConfig.alternate_app_icon_name == option.alternateIconName
 
                     Button {
@@ -26,14 +29,12 @@ public struct AlternateIconPickerView: View {
                     } label: {
                         VStack(spacing: 8) {
                             ZStack(alignment: .bottomTrailing) {
-                                RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard, style: .continuous)
-                                    .fill(InkTheme.color(fromHex: option.backgroundHex))
+                                Image("\(option.alternateIconName ?? "AppIcon")Preview")
+                                    .resizable()
                                     .frame(width: 58, height: 58)
-                                    .overlay {
-                                        Image(systemName: option.symbolName)
-                                            .font(.title2.weight(.semibold))
-                                            .foregroundStyle(InkTheme.color(fromHex: option.nibAccentHex))
-                                    }
+                                    .clipShape(RoundedRectangle(
+                                        cornerRadius: InkTheme.Radius.noteCard, style: .continuous
+                                    ))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: InkTheme.Radius.noteCard, style: .continuous)
                                             .strokeBorder(
@@ -56,23 +57,34 @@ public struct AlternateIconPickerView: View {
                             Text(option.displayName)
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? InkTheme.textPrimary : InkTheme.textSecondary)
-                                .lineLimit(1)
+                                .multilineTextAlignment(.center)
                         }
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity)
                         .inkMinimumTapTarget()
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(option.displayName) app icon\(isSelected ? ", selected" : "")")
+                    .accessibilityLabel("\(option.displayName) app icon")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("app-icon-\(option.id)")
                 }
             }
+            .disabled(!viewModel.canChangeAppIcon || viewModel.isChangingAppIcon)
 
-            if let statusMessage = viewModel.iconStatusMessage {
-                Text(statusMessage)
+            if !viewModel.canChangeAppIcon {
+                Text("App icon changes are unavailable on this device.")
                     .font(.footnote)
                     .foregroundStyle(InkTheme.textSecondary)
             }
         }
         .padding(.vertical, 6)
+        .alert("App Icon", isPresented: Binding(
+            get: { viewModel.iconStatusMessage != nil },
+            set: { if !$0 { viewModel.iconStatusMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { viewModel.iconStatusMessage = nil }
+        } message: {
+            Text(viewModel.iconStatusMessage ?? "")
+        }
     }
 }

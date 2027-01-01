@@ -26,7 +26,7 @@ final class AppFlowUITests: XCTestCase {
         drag(on: page, from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.45))
         drag(on: page, from: CGVector(dx: 0.8, dy: 0.2), to: CGVector(dx: 0.2, dy: 0.45))
         settle()
-        let drawn = try pixels(of: page)
+        let drawn = try changedPixels(of: page, from: blank)
         attach(XCUIScreen.main.screenshot(), named: "02-drawing")
         let inkPixels = try XCTUnwrap(drawn.differingPixels(from: blank))
         XCTAssertGreaterThan(inkPixels, 300, "Drawing changed nothing on the page")
@@ -135,6 +135,140 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "12-blank-paper")
         let lines = try XCTUnwrap(pixels(of: page).differingPixels(from: grid, by: 12))
         XCTAssertGreaterThan(lines, 2_000, "The lines of the paper were not drawn")
+        let blank = try pixels(of: page)
+        app.buttons["editor.undo"].tap()
+        try assertPage(page, looksLike: grid, within: 150, "Undo did not restore grid paper")
+        app.buttons["editor.redo"].tap()
+        try assertPage(page, looksLike: blank, within: 150, "Redo did not restore blank paper")
+    }
+
+    func testNewNoteStartsWithThePaperChosenInSettings() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let paper = app.staticTexts["Paper & Defaults"].firstMatch
+        XCTAssertTrue(paper.waitForExistence(timeout: 10))
+        paper.tap()
+        choose("A5", for: "Default Paper Size", in: app)
+        choose("Grid", for: "Default Paper Template", in: app)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Default Paper Size"].firstMatch.waitForNonExistence(timeout: 10))
+
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        let template = app.buttons["Template"].firstMatch
+        let pageSize = app.buttons["Page size"].firstMatch
+        XCTAssertTrue(template.waitForExistence(timeout: 10))
+        XCTAssertEqual(template.value as? String, "Grid")
+        XCTAssertEqual(pageSize.value as? String, "A5")
+    }
+
+    func testPenSettingsReachTheNoteToolbar() {
+        let app = launchApp()
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+
+        let penSettings = app.staticTexts["Pen Case & Apple Pencil Pro"].firstMatch
+        XCTAssertTrue(penSettings.waitForExistence(timeout: 10))
+        penSettings.tap()
+        choose("Top Sticky", for: "Toolbar Style", in: app)
+        let mode = app.buttons["Default Eraser Mode"].firstMatch
+        if !mode.isHittable { app.swipeUp() }
+        choose("Lasso", for: "Default Eraser Mode", in: app)
+        settle()
+        attach(XCUIScreen.main.screenshot(), named: "26-pen-case-and-pencil-settings")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(mode.waitForNonExistence(timeout: 10))
+
+        if !newNote.isHittable { closeSidebar(in: app) }
+        _ = createNote(in: app)
+        let stickyToolbar = app.descendants(matching: .any)["toolbar.sticky.container"]
+        XCTAssertTrue(stickyToolbar.waitForExistence(timeout: 10))
+
+        let eraser = app.buttons["penCase.slot.slot-eraser"]
+        XCTAssertTrue(eraser.waitForExistence(timeout: 5))
+        eraser.tap()
+        let lasso = stickyToolbar.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Lasso eraser mode'")
+        ).firstMatch
+        XCTAssertTrue(lasso.waitForExistence(timeout: 5))
+        XCTAssertTrue(lasso.isSelected)
+    }
+
+    func testAppIconPickerShowsCuratedIcons() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let settings = app.buttons["Open workspace settings"].firstMatch
+        showSidebar(in: app, with: settings)
+        settings.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        if !dark.waitForExistence(timeout: 5) {
+            app.staticTexts["Appearance & Icons"].firstMatch.tap()
+            XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        }
+
+        let amber = app.buttons["app-icon-amber-ink"].firstMatch
+        for _ in 0..<3 where !amber.isHittable { app.swipeUp() }
+        XCTAssertTrue(amber.isHittable)
+        attach(XCUIScreen.main.screenshot(), named: "24-app-icon-picker")
+    }
+
+    func testTrashRestoresAFolderAndItsNote() {
+        let app = launchApp(with: ["-InkUITestNoAnimations"])
+        let newNote = app.buttons["Create new note"].firstMatch
+        XCTAssertTrue(newNote.waitForExistence(timeout: 30))
+
+        let newFolder = app.buttons["New Folder"].firstMatch
+        showSidebar(in: app, with: newFolder)
+        newFolder.tap()
+        let folderField = app.textFields["Folder name"].firstMatch
+        XCTAssertTrue(folderField.waitForExistence(timeout: 10))
+        folderField.tap()
+        folderField.typeText("Fieldwork")
+        app.alerts.buttons["Create"].tap()
+
+        let folder = app.buttons["Fieldwork"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        if !newNote.isHittable { closeSidebar(in: app) }
+        newNote.tap()
+        choose("Fieldwork", for: "Folder", in: app)
+        app.buttons["Create"].firstMatch.tap()
+        let editorBack = app.buttons["editor.back"]
+        XCTAssertTrue(editorBack.waitForExistence(timeout: 20))
+        editorBack.tap()
+        XCTAssertTrue(newNote.waitForExistence(timeout: 20))
+
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.press(forDuration: 1.1)
+        let delete = app.buttons["Delete Folder"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        for _ in 0..<3 where delete.exists {
+            delete.tap()
+            _ = delete.waitForNonExistence(timeout: 5)
+        }
+
+        let trash = app.buttons["Trash"].firstMatch
+        showSidebar(in: app, with: trash)
+        trash.tap()
+        let restore = app.buttons["Restore Fieldwork"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 10))
+        if !restore.isHittable { closeSidebar(in: app) }
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        attach(XCUIScreen.main.screenshot(), named: "25-trash-deleted-folder")
+
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(note.waitForNonExistence(timeout: 10))
+        showSidebar(in: app, with: folder)
+        folder.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
     }
 
     func testVaultHidesItsNoteWhenItIsLocked() throws {
@@ -171,6 +305,70 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(unlock.waitForExistence(timeout: 20), "The vault is still open after a trip home")
         XCTAssertFalse(page.exists, "The note is still on screen")
         attach(XCUIScreen.main.screenshot(), named: "14-vault-locked")
+    }
+
+    func testLaserLeavesTheReopenedPageBlank() throws {
+        // Use a 5 s fade so slow CI simulators still capture the live trail before expiry.
+        let app = launchApp(with: ["-InkUITestLongLaserFade"])
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        settle()
+        app.buttons["penCase.add"].tap()
+        let laser = app.buttons["addToolSheet.item.laser"]
+        XCTAssertTrue(laser.waitForExistence(timeout: 10))
+        if !laser.isHittable { app.scrollViews.containing(.button, identifier: "addToolSheet.item.laser").firstMatch.swipeUp() }
+        laser.tap()
+        XCTAssertTrue(laser.waitForNonExistence(timeout: 5))
+        settle()
+        let blank = try pixels(of: page)
+        drag(on: page, from: CGVector(dx: 0.2, dy: 0.23), to: CGVector(dx: 0.78, dy: 0.4))
+        let live = try pixels(of: page)
+        XCTAssertGreaterThan(try XCTUnwrap(live.differingPixels(from: blank)), 100)
+        attach(XCUIScreen.main.screenshot(), named: "laser-trail")
+        XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+        try assertPage(page, looksLike: blank, within: 100, "Laser did not fade")
+        app.buttons["editor.back"].tap()
+        let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Untitled Note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20))
+        note.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        try assertPage(page, looksLike: blank, within: 100, "Laser persisted on the page")
+    }
+
+    func testLassoErasesOnLiftAndUndoRestoresInk() throws {
+        // XCUICoordinate sends straight drags. Supply the third corner of the triangle.
+        let app = launchApp(with: ["-InkUITestLassoCorner"])
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        let page = createNote(in: app)
+        let strip = app.buttons["toolbar.floating.quickExtensionToggle"]
+        strip.tap()
+        settle()
+        let blank = try pixels(of: page)
+        drag(on: page, from: CGVector(dx: 0.32, dy: 0.33), to: CGVector(dx: 0.64, dy: 0.33))
+        settle()
+        app.buttons["penCase.slot.slot-eraser"].tap()
+        strip.tap()
+        let lasso = app.buttons["quickStrip.eraserMode.lasso"]
+        XCTAssertTrue(lasso.waitForExistence(timeout: 5))
+        lasso.tap()
+        XCTAssertTrue(lasso.isSelected)
+        strip.tap()
+        settle()
+        let drawn = try changedPixels(of: page, from: blank)
+        let drawnInk = try XCTUnwrap(drawn.differingPixels(from: blank))
+        XCTAssertGreaterThan(drawnInk, 250)
+        drag(on: page, from: CGVector(dx: 0.15, dy: 0.22), to: CGVector(dx: 0.85, dy: 0.22))
+        settle()
+        let erased = try changedPixels(of: page, from: drawn)
+        XCTAssertGreaterThan(try XCTUnwrap(erased.differingPixels(from: drawn)), 250)
+        XCTAssertLessThan(
+            try XCTUnwrap(erased.differingPixels(from: blank)), drawnInk / 2,
+            "Lasso must remove the stroke rather than add ink"
+        )
+        attach(XCUIScreen.main.screenshot(), named: "lasso-erased")
+        app.buttons["editor.undo"].tap()
+        try assertPage(page, looksLike: drawn, within: 100, "One undo must restore the stroke")
+        attach(XCUIScreen.main.screenshot(), named: "lasso-restored")
     }
 
     func testEditorToolsDrawEraseAndPersistAcrossRestart() throws {
@@ -217,7 +415,7 @@ final class AppFlowUITests: XCTestCase {
         XCTAssertTrue(eraser.isSelected)
         strip.tap()
         XCTAssertTrue(app.buttons["quickStrip.eraserMode.stroke"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["quickStrip.eraserMode.lasso"].exists)
+        XCTAssertTrue(app.buttons["quickStrip.eraserMode.lasso"].exists)
         strip.tap()
         drag(on: page, from: CGVector(dx: 0.45, dy: 0.28), to: CGVector(dx: 0.45, dy: 0.44))
         try assertPage(
@@ -327,7 +525,7 @@ final class AppFlowUITests: XCTestCase {
         // Add-tool sheet hides unsupported tools.
         app.buttons["penCase.add"].tap()
         XCTAssertTrue(app.buttons["addToolSheet.item.pencil"].waitForExistence(timeout: 10))
-        for hidden in ["laser", "maskingTape", "lasso", "ruler"] {
+        for hidden in ["maskingTape", "lasso", "ruler"] {
             XCTAssertFalse(app.buttons["addToolSheet.item.\(hidden)"].exists, "\(hidden) must be hidden")
         }
         app.buttons["addToolSheet.close"].tap()
@@ -506,6 +704,16 @@ final class AppFlowUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// Tiles arrive late, and a picture of the simulator can miss them although they are on screen.
+    private func changedPixels(of element: XCUIElement, from old: Pixels) throws -> Pixels {
+        var new = try pixels(of: element)
+        for _ in 0..<10 where (new.differingPixels(from: old) ?? 0) <= 300 {
+            Thread.sleep(forTimeInterval: 1)
+            new = try pixels(of: element)
+        }
+        return new
     }
 
     private func pixels(of element: XCUIElement) throws -> Pixels {

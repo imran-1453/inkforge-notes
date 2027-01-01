@@ -366,6 +366,7 @@ pub unsafe extern "C" fn ink_tessellate_stamps_into(
 
 /// Vuruşu sonlandırır, 3B RDP + 45° şerit + 0-ms ScribbleToErase/DrawnShape denetimi yapar.
 /// out_gesture_kind: 0=NormalStroke, 1=AutoShapeSnapped, 2=ScribbleErased.
+/// 1 yalnız kalem kalkmadan önce sabit tutulduysa, 2 yalnız karalayarak silme açıksa döner (§3.4).
 #[no_mangle]
 pub unsafe extern "C" fn ink_stroke_end(
     eng: *mut InkEngine,
@@ -378,6 +379,13 @@ pub unsafe extern "C" fn ink_stroke_end(
 #[no_mangle]
 pub unsafe extern "C" fn ink_stroke_cancel(eng: *mut InkEngine) -> InkFfiStatus;
 
+/// Karalayarak silmeyi açar (1, varsayılan) veya kapatır (0). Bkz. §3.4.
+#[no_mangle]
+pub unsafe extern "C" fn ink_engine_set_scribble_to_erase(
+    eng: *mut InkEngine,
+    enabled: u8,
+) -> InkFfiStatus;
+
 /// Poligon silgi (i_overlay) & rstar R*-Tree sıcak yolu.
 /// mode: 0=WholeStroke, 1=PrecisionVectorSlice, 2=HighlighterOnly.
 #[no_mangle]
@@ -387,6 +395,21 @@ pub unsafe extern "C" fn ink_eraser_move_slice(
     y: f32,
     radius: f32,
     mode: u8,
+    out_affected_ids_lo: *mut u64,
+    out_affected_ids_hi: *mut u64,
+    out_cap: usize,
+    out_written: *mut usize,
+) -> InkFfiStatus;
+
+/// Kement silgisi: kapalı alanın içinde kalan mürekkebi tek seferde siler (T-020, bkz. §3.3).
+/// points_xy: [x0, y0, x1, y1, ...] sayfa puntosu, point_count nokta sayısı.
+/// highlighter_only: 0=bütün kalemler, 1=yalnız fosforlu.
+#[no_mangle]
+pub unsafe extern "C" fn ink_eraser_lasso_slice(
+    eng: *mut InkEngine,
+    points_xy: *const f32,
+    point_count: usize,
+    highlighter_only: u8,
     out_affected_ids_lo: *mut u64,
     out_affected_ids_hi: *mut u64,
     out_cap: usize,
@@ -500,6 +523,20 @@ let stroke_seed = stroke_id_lo ^ stroke_id_hi.rotate_left(17);
 - Her iki giriş de yazmadan önce motor kapasitesini, `u32` sayaçlarını ve çağıranın `out_cap` değerini denetler. Kapasite hatasında çıktı tamponuna ve yamaya hiçbir şey yazılmaz. Hata dönüşü `u64::MAX` olur ve geçerli motorda `last_error` kesin nedeni bildirir. Her iki giriş `catch_unwind` ile paniği `InternalPanic` olarak yakalar.
   - Motorun önceden ayırdığı alan yetmezse (`BrushRenderError::BufferTooSmall`; alan `max_vertex_capacity` ve `max_stamp_capacity` değerlerinden türetilir, ama bu değerler tek başına vuruş sınırı değildir) sonuç `OutOfMemory (-5)` olur. Bu hata önceliklidir. Çağıran tamponunu büyütüp yeniden denemez.
   - **Yalnızca** motor çıktıyı üretebildiği halde `out_cap` gereken eleman sayısından küçükse `BufferTooSmall (-2)` döner. Çağıran yalnız bu durumda aynı kimlikle ve daha büyük bir tamponla yeniden deneyebilir.
+
+### 3.3. Kement silgisi (T-020)
+
+`ink_eraser_lasso_slice` kalem kalkınca bir kez çağrılır, 240 Hz akışında çağrılmaz. Alan son noktadan ilk noktaya kendiliğinden kapanır. Kendini kesen çizgide herhangi bir halkanın içi silinir.
+
+- Alanın içindeki parçalar silinir, dışındaki parçalar yerinde, aynı kalınlık ve basınçla kalır. Sonuç `ink_eraser_move_slice` mod 1 ile aynı kurala uyar: etkilenen kimlikler çıktıya, kalan alt vuruşlar `ink_eraser_drain_splits` çağrısına yazılır. Bir kement tek geri alma adımıdır.
+- `point_count` 3 ile 4.096 arasındadır. Sonlu olmayan nokta, sınır dışı sayı, 0 ve 1 dışında `highlighter_only` veya açık bir vuruş `InvalidArgument` verir ve sayfa değişmez. Alanı sıfır olan kement `Ok` ve 0 kimlik döndürür.
+- `out_cap` yetmezse `BufferTooSmall` döner, `*out_written` gereken sayıyı taşır, sayfa ve bekleyen parçalar değişmez. Çağıran büyük tamponla yineler.
+- §2.7 işaretçi kuralları ve `catch_unwind` geçerlidir. `ABI_VERSION` değişmez, çünkü mevcut hiçbir giriş değişmedi.
+
+### 3.4. Vuruş sonu hareketleri (T-009, T-010, T-020)
+
+- **Şekle çevirme:** `ink_stroke_end`, şekil tanımayı yalnız kalem kalkmadan hemen önce sabit tutulduysa çalıştırır. Sabit tutma: vuruş en az 16 ekran puntosu uzunluğundadır ve son 450 ms boyunca kalem, kalktığı noktadan 4 ekran puntosundan fazla uzaklaşmamıştır. Süre örneklerin `timestamp_sec` değerinden, ekran puntosu `zoom_scale` değerinden bulunur. Sabit duran kalem yeni örnek göndermeyebilir, bu yüzden son hareket ile kalkış arasındaki boşluk da sayılır. Sabit tutulmayan vuruş olduğu gibi kalır.
+- **Karalayarak silme:** `ink_engine_set_scribble_to_erase(eng, 0)` sonrasında karalama normal vuruş olarak kalır. Ayar motorda durur, sonraki vuruş sonundan itibaren geçerlidir, vuruşa ve belgeye yazılmaz. 0 ve 1 dışındaki değer `InvalidArgument` verir ve ayarı değiştirmez.
 
 ---
 
@@ -738,7 +775,7 @@ fn template_shapes(template_spec_json: String) -> Result<Vec<TemplateShape>, Ink
 - `create_vault` yalnız `NotCreated` durumunda çalışır. Rust, Spec 05 T-028 §3.2 ve §4 uyarınca `INKV` v1 başlığını oluşturur, kasayı açar ve rastgele 24 bayt kurtarma anahtarını bir kez döndürür. Swift yalnız yerel gösterim için tutar. `unlock_vault` kilitli kasada seçilen yöntemi doğrular. Başarıda `Unlocked` durumuna geçer. Hata durumu değiştirmez.
 - Yeni parola en az 8 karakter ve küçük harf, büyük harf, rakam, simge sınıflarından en az ikisini içerir. Rust, Argon2id (65 536 KiB, t=3, p=4) ile KEK türetir. `change_vault_passphrase` mevcut parolayı veya kurtarma anahtarını yeniden doğrular, yeni tuz ve nonce ile yalnız parola üzerinden MEK sarmasını atomik yeniler. Durum, kurtarma sarması, DEK ve içerik değişmez.
 - Swift parolayı UTF-8 baytları, diğer sırları ham baytlar olarak iletir. Uygulamanın denetimindeki geçici tamponlar başarı, hata ve iptalde çağrı sonunda, kurtarma çıktısı gösterim kapanınca silinir. Sırlar günlüğe, panoya, buluta veya tercihlere yazılmaz. UniFFI ve Swift'in yönettiği kopyalar için silme garantisi varsayılmaz. **Ham MEK ve DEK Rust'tan çıkmaz.** KEK işlem sonunda, MEK ve açık DEK'ler en geç kilitte `ZeroizeOnDrop` ile silinir.
-- `lock_vault` yinelenebilir. Elle kilitleme, arka plana geçiş veya açılıştan itibaren 300 000 ms dolması (0 ise hemen) tüm pencerelerde erişimi keser. Kilit yeni işlemleri durdurur, devam eden işlemlerin sonuçlarını gizler, kasadaki belge oturumlarını geçersiz kılar ve çözülmüş önbellekleri temizler. Kilit sırasında bekleyen değişiklikler anahtarlar silinmeden önce şifreli kurtarma kaydına alınır. Yazma hatası bildirilir ve kilidi engellemez. Sonraki erişimde kasa ve belge yeniden açılır.
+- `lock_vault` yinelenebilir. Elle kilitleme, arka plana geçiş veya kasanın 300 000 ms kullanılmaması (0 ise hemen) tüm pencerelerde erişimi keser. Süre, kilit açılınca başlar ve kasadaki bir notun içeriğini okuyan veya değiştiren her başarılı işlemle (açma, sayfa okuma, çizim, silme, geri alma, kaydetme) yeniden başlar. `vault_status` ve not listesi süreyi uzatmaz. Süresi dolmuş bir kasayı hiçbir işlem geri açmaz. Kilit yeni işlemleri durdurur, devam eden işlemlerin sonuçlarını gizler, kasadaki belge oturumlarını geçersiz kılar ve çözülmüş önbellekleri temizler. Kilit sırasında bekleyen değişiklikler anahtarlar silinmeden önce şifreli kurtarma kaydına alınır. Yazma hatası bildirilir ve kilidi engellemez. Sonraki erişimde kasa ve belge yeniden açılır.
 
 **Kurtarma ve biyometri**
 
@@ -761,6 +798,64 @@ fn template_shapes(template_spec_json: String) -> Result<Vec<TemplateShape>, Ink
 | Diskte bozuk zarf veya çelişen şifreleme işaretleri | `CorruptPackage` |
 | Desteklenmeyen okuyucu sürümü | `UnsupportedMinReader` |
 | Disk/SQLite hatası, bellek bütçesi aşımı, diğer anahtar türetme hatası | Sırasıyla `StorageIo`, `OomBudgetExceeded`, `CryptoAuthFailed` |
+
+### 4.5. PDF içe aktarma ve erişim (T-029)
+
+Yeni çağrılar §4.2'deki `DocumentSessionApi` ile aynı `DocumentSession` nesnesindedir. Mevcut imzalar ve kayıtlar değişmez. Bu bölüm yalnız normal (şifresiz, `is_vault_encrypted = false`) notlar içindir; kasada PDF notu bu kapsamda sunulmaz.
+
+```rust
+#[derive(Debug, Clone, PartialEq)] // uniffi::Record
+pub struct PdfPageSpecRecord {
+    pub width_pt: f32,       // CropBox + dönüş sonrası görünen genişlik (pt)
+    pub height_pt: f32,      // CropBox + dönüş sonrası görünen yükseklik (pt)
+    pub rotation_deg: u16,   // 0, 90, 180, 270
+}
+
+fn create_document_from_pdf(
+    &self,
+    title: String,
+    folder_id: Option<String>,
+    pdf_path: String,
+    pages: Vec<PdfPageSpecRecord>,
+) -> Result<DocumentMetaRecord, InkCoreError>;
+
+fn document_pdf_path(
+    &self,
+    doc_id: String,
+    pdf_hash: String,
+) -> Result<String, InkCoreError>;
+```
+
+**Girdi doğrulaması.**
+
+- `title` kırpıldığında boş olamaz; `folder_id` verilirse çalışma alanında bulunmalıdır.
+- `pdf_path`, kullanıcının özgün dosyasını değil uygulamanın kendi oluşturduğu geçici kopyayı göstermelidir. Yol boş veya NUL içeremez, sembolik bağ / reparse point veya dizin olamaz, normal dosya olmalıdır. Dosya boyutu `1..=536 870 912` bayt (`512 MiB`) aralığında olmalı ve ilk `1024` bayt içinde `%PDF-` başlığı bulunmalıdır. Rust bu dosyayı değiştirmez ve silmez; geçici kopyanın temizliği çağıran tarafa aittir.
+- `pages` en az `1`, en çok `10 000` öğe içerir. Her öğede `width_pt` ve `height_pt` sonlu `f32` olmalı ve `1.0..=14 400.0` punto aralığında kalmalıdır (`0`, negatif, `NaN`, `±Inf` veya sınırı aşan değerler reddedilir). `rotation_deg` yalnızca `0`, `90`, `180` veya `270` olabilir.
+
+**Akışlı kopyalama, paket sırası ve kesinti temizliği.**
+
+1. Rust §4.3'teki gibi benzersiz yeni bir `<doc_id>.lnote` hedefi ayırır ve yazmaya başlamadan önce bu kimliği `meta.sqlite` içindeki özel içe aktarım günlüğüne (`pending_package_imports`) kaydeder.
+2. Yeterli disk alanı (`dosya boyutu + üstveri + 50 MiB` tabanı) doğrulandıktan sonra kaynak PDF dosyasının tamamı belleğe alınmadan sabit tamponla (`64 KiB`) `<doc_id>.lnote/pdfs/` içindeki geçici dosyaya akışla kopyalanır. Akış boyunca üst boyut sınırı, `%PDF-` başlığı ve SHA-256 özeti denetlenir; `sync_all` sonrasında atomik olarak `pdfs/<sha256>.pdf` adına taşınır. Aynı paket içinde aynı özet zaten doğrulanan biçimde varsa yeniden yazılmaz; aynı PDF ile ikinci kez not oluşturulduğunda ayrı bir `doc_id` ve bağımsız `.lnote` paketi oluşur.
+3. Her sayfa `i` için `PdfPagePointer { pdf_hash, page_index: i }`, boş `layer-1` ve `template_override = None` ile 1. nesil `pages/p<id>.v1.lpage`, `basenote.v1.json` ve atomik `manifest.lnm` (`minReader = 2`, `pdfCount = 1`) yazılır.
+4. Paket diske oturduktan sonra tek bir `BEGIN IMMEDIATE` SQLite işleminde `documents` satırı, tüm `pages` satırları (`pdf_hash`, `pdf_page_index` dahil) yazılır ve `pending_package_imports` kaydı kaldırılır. Oturum açılır ve `DocumentMetaRecord` döndürülür.
+5. Yayımlamadan (4. adım) önceki hatada yalnız bu içe aktarımın henüz yayımlanmamış paketi silinir; günlük kaydı ancak paket gerçekten kalktıktan sonra temizlenir. Ani kesintiden sonraki açılışta Rust bekleyen kayıtları süreçler arası özel kilit altında yeniden okur. Kilit alınamazsa (içe aktarım sürüyorsa) hiçbir şey yapmaz. Manifesti, temel notu, sayfaları ve PDF özeti doğrulanan paket silinmez, yarım kalan 4. adım tamamlanır ve not görünür olur. Yalnız `pdfs/` içeren, yani üstverisi hiç yazılmamış paket kaldırılır. Emin olunamayan her durumda dosyalara dokunulmaz.
+   Çağıran, içe aktarımı geçici kopyasını silerek iptal eder; kopyalama bunu en geç 1 MiB içinde fark eder. Yayımlanan not iptalle silinmez.
+6. Not kalıcı olarak silindiğinde (`delete_trashed_documents` / `purge_expired_trash`) tüm `.lnote` paketiyle birlikte `pdfs/<sha256>.pdf` de diskten silinir.
+
+**PDF yolunu çözme (`document_pdf_path`).**
+
+- `doc_id` oturumda açık olmalıdır. `pdf_hash` 64 küçük harf onaltılık karakter olmalı ve açık belgenin etkin sayfalarından en az birinin `pdf_pointer` alanında geçmelidir; aksi halde `InvalidArgument` döner.
+- Kilitli kasa belgesi §4.4 kurallarına uyar (`CryptoAuthFailed`).
+- Rust `<paket>/pdfs/<pdf_hash>.pdf` yolunu sembolik bağ olmaksızın normal dosya olarak açar, boyut sınırını ve akışlı SHA-256 özetini `pdf_hash` ile karşılaştırır. Uzun okuma belge kilidinin dışında yapılır. Aynı açık belgede dosyanın boyutu ve değişiklik zamanı değişmedikçe özet yeniden hesaplanmaz. Eksik dosya, sembolik bağ veya özet uyuşmazlığı `CorruptPackage` verir; doğrulama geçerse dosyanın mutlak yerel yolu döndürülür.
+
+**§7 hata eşlemesi.**
+
+| Durum | `InkCoreError` |
+|---|---|
+| Boş başlık, eksik klasör, geçersiz/bağ kaynak yolu, boş/`> 512 MiB`/PDF olmayan kaynak, geçersiz sayfa ölçüsü/dönüşü/sayısı, açık olmayan belge, geçersiz veya belgede bulunmayan `pdf_hash` | `InvalidArgument` |
+| Paket içindeki `pdfs/<sha256>.pdf` eksik, sembolik bağ veya SHA-256 özeti uyuşmuyor | `CorruptPackage` |
+| Disk alanı yetersizliği, dosya sistemi veya SQLite hatası | `StorageIo` |
+| Kilitli kasa belgesine erişim | `CryptoAuthFailed` |
 
 ---
 
