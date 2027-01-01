@@ -204,7 +204,7 @@ final class EditorSessionTests: XCTestCase {
         pages.undo()
         XCTAssertEqual([first?.ids.count, second?.ids.count], [1, 1])
 
-        // Both leave the screen. Page 2 is evicted while page 1 stays as lastEditedID.
+        // Both leave the screen. History reloads the saved ink on demand.
         pages.release(note.pages[0].id)
         pages.release(note.pages[1].id)
         let secondEvicted = await eventually { second == nil }
@@ -254,6 +254,8 @@ final class EditorSessionTests: XCTestCase {
         // Re-apply via redo, switch back to page 2, evict page 1, and fail its reload.
         weak var reloadedFirst = pages.show(note.pages[0]).session
         pages.redo()
+        // The offscreen target can have been released since undo finished.
+        await pages.flush()
         pages.redo()
         await pages.flush()
         pages.release(note.pages[0].id)
@@ -313,6 +315,49 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertTrue(undoneSaved)
         let stored = try await note.strokes(onPage: note.pages[0].id)
         XCTAssertTrue(stored.isEmpty)
+    }
+
+    func testRapidScrollBoundsEnginesAndKeepsCurrentPageAcrossLayouts() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 1000)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let scroll = PageStackScrollView(pages: pages)
+        let delegate = PageScrollView.Coordinator()
+        scroll.delegate = delegate
+        scroll.frame = CGRect(x: 0, y: 0, width: 768, height: 1200)
+        scroll.layoutIfNeeded()
+        scroll.zoomScale = scroll.minimumZoomScale
+        for index in note.pages.indices {
+            scroll.jump(to: index)
+            XCTAssertLessThanOrEqual(scroll.visibleCount, PageLayoutEngine.pageLimit)
+            if index.isMultiple(of: 10) { await Task.yield() }
+        }
+        let ready = await eventually { pages.show(note.pages[999]).session.isReady }
+        XCTAssertTrue(ready)
+        let peak = await pages.engineBudget.peak
+        XCTAssertGreaterThan(peak, 0)
+        XCTAssertLessThanOrEqual(peak, PageLayoutEngine.pageLimit + 1)
+
+        scroll.jump(to: 501)
+        let page = pages.show(note.pages[501])
+        for mode in [ViewportMode.horizontalContinuous, .singlePage, .verticalContinuous] {
+            scroll.setMode(mode)
+            scroll.layoutIfNeeded()
+            XCTAssertEqual(scroll.currentIndex, 501)
+            XCTAssertTrue(pages.show(note.pages[501]) === page)
+        }
+        scroll.frame.size = CGSize(width: 1200, height: 768)
+        scroll.layoutIfNeeded()
+        XCTAssertEqual(scroll.currentIndex, 501)
+        scroll.setZoomLocked(true)
+        XCTAssertEqual(scroll.pinchGestureRecognizer?.isEnabled, false)
+        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
+        scroll.setZoomLocked(false)
+        XCTAssertEqual(scroll.pinchGestureRecognizer?.isEnabled, true)
+        scroll.setReading(true)
+        XCTAssertEqual(scroll.panGestureRecognizer.minimumNumberOfTouches, 1)
+        XCTAssertFalse(page.touchView.isUserInteractionEnabled)
     }
 
     func testUndoAndRedoRevealOnlyOffscreenChanges() async throws {
@@ -401,6 +446,34 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertFalse(pages.canRedo)
     }
 
+    func testRevisitingAParkedPageUsesUnsavedInkEvenWhenDiskIsUnavailable() async throws {
+        let bench = try await Bench()
+        let note = TestNote(pageCount: 2)
+        let pages = bench.makePages(of: note)
+        defer { pages.close() }
+        let session = pages.show(note.pages[0]).session
+        let loaded = await eventually { session.isReady }
+        XCTAssertTrue(loaded)
+        await note.fail(with: .storage("full"))
+        XCTAssertTrue(session.draw(wave(y: 70)))
+        let ids = session.ids
+        pages.release(session.page.id)
+        let parked = await eventually { !session.isReady && pages.hasSaveFailed }
+        XCTAssertTrue(parked)
+        let restored = pages.show(note.pages[0]).session
+        let shown = await eventually { restored.isReady && restored.picture.count == 1 }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(restored.ids, ids)
+        pages.undo()
+        XCTAssertTrue(restored.ids.isEmpty)
+        pages.redo()
+        await note.fail(with: nil)
+        let saved = await pages.flush()
+        XCTAssertTrue(saved)
+        let stored = await note.stored
+        XCTAssertEqual(stored.map(\.id), ids)
+    }
+
     func testMemoryWarningReleasesThePageThatIsAliveOnlyForUndo() async throws {
         let bench = try await Bench()
         let note = TestNote(pageCount: 2)
@@ -430,7 +503,13 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertEqual(memory.performEviction().invokedHandlerCount, 1)
         let isGone = await eventually { first == nil }
         XCTAssertTrue(isGone, "The page off screen still holds its memory")
-        XCTAssertFalse(pages.canUndo)
+        XCTAssertTrue(pages.canUndo)
+        pages.undo()
+        await pages.flush()
+        let undone = await note.strokes["page 1"]?.count
+        XCTAssertEqual(undone, 0)
+        pages.redo()
+        await pages.flush()
         XCTAssertNotNil(second)
         let stored = await note.strokes["page 1"]?.count
         XCTAssertEqual(stored, 1)

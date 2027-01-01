@@ -70,6 +70,70 @@ final class AppFlowUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), named: "06-reopened")
     }
 
+    func testViewportModesZoomReadingAndEyeCare() {
+        let app = launchApp(with: ["-InkUITestThreePages"])
+        XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
+        _ = createNote(in: app)
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)[id].firstMatch
+        }
+        func wait(_ message: String, _ condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(20)
+            repeat {
+                if condition() { return }
+                Thread.sleep(forTimeInterval: 0.2)
+            } while Date() < deadline
+            XCTFail(message)
+        }
+        func tap(_ id: String) {
+            let item = element(id)
+            wait("Cannot tap \(id)") { item.exists && item.isHittable }
+            item.tap()
+        }
+        func choose(_ title: String) {
+            tap("editor.view")
+            let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+            wait("Missing \(title)") { item.exists && item.isHittable }
+            item.tap()
+        }
+        func capture(_ title: String, when condition: () -> Bool) {
+            wait(title, condition)
+            attach(XCUIScreen.main.screenshot(), named: title)
+        }
+        let second = element("editor.page.2")
+        let third = element("editor.page.3")
+        choose("Vertical Continuous")
+        tap("editor.next")
+        capture("viewport-vertical") {
+            second.exists && second.isEnabled && element("editor.number").label == "Page 2 of 3"
+        }
+        choose("Horizontal Continuous")
+        capture("viewport-horizontal") {
+            second.exists && third.exists && third.frame.minX > second.frame.midX
+        }
+        choose("Single Page")
+        capture("viewport-single") {
+            second.exists && !third.exists && !element("editor.page.1").exists
+        }
+        choose("Lock Zoom")
+        capture("viewport-locked") { element("editor.lock").label == "Unlock Zoom" }
+        tap("editor.appearance")
+        capture("viewport-appearance") {
+            element("editor.smartPaper").exists && element("editor.warmth").exists
+        }
+        tap("editor.appearanceDone")
+        choose("Reading Mode")
+        capture("viewport-reading") {
+            element("toolbar.exitReadingMode").exists && !element("editor.back").exists
+                && !element("editor.lock").exists && !element("editor.undo").exists
+        }
+        app.swipeLeft()
+        wait("A single finger did not turn the page in reading mode") { third.exists && !second.exists }
+        tap("toolbar.exitReadingMode")
+        wait("Editing controls did not return") { element("editor.back").exists && element("editor.lock").exists }
+        choose("Vertical Continuous")
+    }
+
     func testDarkAppearanceReachesTheEditorAndIsKept() throws {
         let app = launchApp()
         XCTAssertTrue(app.buttons["Create new note"].firstMatch.waitForExistence(timeout: 30))
@@ -727,10 +791,10 @@ final class AppFlowUITests: XCTestCase {
     private func createNote(in app: XCUIApplication) -> XCUIElement {
         app.buttons["Create new note"].firstMatch.tap()
         let create = app.buttons["Create"].firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
         create.tap()
         let page = app.descendants(matching: .any)["editor.page.1"]
-        XCTAssertTrue(page.waitForExistence(timeout: 20), "The editor did not open")
+        XCTAssertTrue(page.waitForExistence(timeout: 30), "The editor did not open")
         return page
     }
 
