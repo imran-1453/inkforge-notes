@@ -12,6 +12,7 @@ struct ActiveToolState: Sendable {
     var brush: BrushConfigC
     var eraser: InkEraser
     var touchOptions: InkTouchOptions
+    var laserFadeDuration: TimeInterval = 1.5
 }
 
 /// Shared editor tool state for the whole app: pen case, toolbar layout, eraser preferences,
@@ -19,12 +20,12 @@ struct ActiveToolState: Sendable {
 @MainActor
 @Observable
 final class EditorTools {
-    /// Tools that reach the canvas in step 1 (`laser`, `maskingTape`, `lasso`, `ruler` wait for later).
+    /// Tools that reach the canvas in step 1 (`maskingTape`, `lasso`, `ruler` wait for later).
     static let supportedToolKinds: Set<PenSlotKind> = [
         .fountain, .ballpoint, .pencil, .highlighter,
-        .technical, .calligraphy, .watercolor, .dashed, .eraser,
+        .technical, .calligraphy, .watercolor, .dashed, .laser, .eraser,
     ]
-    static let supportedEraserModes: [EraserMode] = [.stroke, .precision]
+    static let supportedEraserModes: [EraserMode] = EraserMode.allCases
 
     struct LoadedPreferences: Sendable {
         var toolbar: ToolbarLayoutPayload?
@@ -125,6 +126,7 @@ final class EditorTools {
 
         var touchOptions = InkTouchOptions()
         touchOptions.isEraserSelected = isEraser
+        touchOptions.usesLassoEraser = eraser.mode == .lasso
         touchOptions.isHoldToEraseEnabled = penCase.eraserPreferences.hold_to_erase_enabled
         touchOptions.allowsFingerHoldToErase = false
         touchOptions.holdToEraseSensitivity = penCase.eraserPreferences.hold_to_erase_sensitivity
@@ -146,7 +148,11 @@ final class EditorTools {
             brush = config
             touchOptions.brushFlags = config.flags
         }
-        return ActiveToolState(brush: brush, eraser: eraser, touchOptions: touchOptions)
+        if brush.brush_kind == 8 { touchOptions.isHoldToEraseEnabled = false }
+        return ActiveToolState(
+            brush: brush, eraser: eraser, touchOptions: touchOptions,
+            laserFadeDuration: TimeInterval(penCase.activeSlot.laser_fade_duration_sec)
+        )
     }
 
     // MARK: - Wiring & Persistence

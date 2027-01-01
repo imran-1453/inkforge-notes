@@ -43,6 +43,7 @@ public struct CanvasResources: Sendable {
             _ = try pipelines.pipelineState(for: InkPipelineKey(shader, blend: .sourceOver))
             _ = try pipelines.pipelineState(for: InkPipelineKey(shader, blend: .maximum))
         }
+        _ = try pipelines.pipelineState(for: InkPipelineKey(.ephemeral(debugPredictedTint: false)))
         _ = try pipelines.pipelineState(for: InkPipelineKey(.compositor(.sourceOver)))
         _ = try pipelines.pipelineState(for: InkPipelineKey(.compositor(.erase)))
     }
@@ -55,7 +56,10 @@ public struct LiveInk {
     /// Index of the first vertex or stamp.
     public let first: Int
 
-    public init(content: StrokeGeometry.Content, buffer: any MTLBuffer, first: Int = 0) {
+    let isLaser: Bool
+
+    public init(content: StrokeGeometry.Content, buffer: any MTLBuffer, first: Int = 0, isLaser: Bool = false) {
+        self.isLaser = isLaser
         self.content = content
         self.buffer = buffer
         self.first = first
@@ -352,7 +356,7 @@ final class LazyMetalCanvasView: UIView {
         switch ink.content {
         case .ribbon(let vertexCount):
             guard vertexCount > 0 else { return }
-            shader = .ribbon(.ribbon)
+            shader = ink.isLaser ? .ephemeral(debugPredictedTint: false) : .ribbon(.ribbon)
         case .stamps(let count, let largestRadii, let atlasID):
             guard count > 0 else { return }
             tip = resources.tips.texture(forAtlasID: atlasID)
@@ -370,6 +374,12 @@ final class LazyMetalCanvasView: UIView {
             &frameUniforms, length: MemoryLayout<FrameUniforms>.stride,
             index: InkBufferIndex.uniforms
         )
+        if ink.isLaser {
+            var style = StrokeStyleUniforms(laserCoreRatio: 0.3)
+            encoder.setFragmentBytes(
+                &style, length: MemoryLayout<StrokeStyleUniforms>.stride, index: InkBufferIndex.style
+            )
+        }
         if let tip {
             encoder.setFragmentTexture(tip, index: InkTextureIndex.brush)
         }

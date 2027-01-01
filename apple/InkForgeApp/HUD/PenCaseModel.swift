@@ -284,6 +284,8 @@ public final class PenCaseModel {
         if payload.slots[idx].tool_kind == PenSlotKind.eraser.rawValue {
             let radius = Self.clamp(widthPt, Self.eraserRadiusRange)
             eraserPreferences.radius_pt = radius; clamped = Self.clamp(radius, Self.widthRange)
+        } else if payload.slots[idx].tool_kind == PenSlotKind.laser.rawValue {
+            clamped = Self.clamp(widthPt, 2...14)
         } else { clamped = Self.clamp(widthPt, Self.widthRange) }
         payload.slots[idx].base_width_pt = clamped
         if let p = presetIndex, (0..<3).contains(p) { payload.slots[idx].quick_thickness_presets_pt[p] = clamped }
@@ -376,6 +378,15 @@ public final class PenCaseModel {
     @discardableResult public func setEraseHighlighterOnly(_ enabled: Bool) -> Bool { mutateEraser { $0.erase_highlighter_only = enabled } }
     @discardableResult public func setHoldToEraseEnabled(_ enabled: Bool) -> Bool { mutateEraser { $0.hold_to_erase_enabled = enabled } }
     @discardableResult public func setHoldToEraseSensitivity(_ sensitivity: UInt8) -> Bool { mutateEraser { $0.hold_to_erase_sensitivity = min(sensitivity, 100) } }
+    func setLaserTail(_ enabled: Bool, forSlot id: String) {
+        _ = mutateSlot(id: id) { $0.laser_tail_enabled = enabled }
+    }
+
+    func setLaserFade(_ seconds: Float, forSlot id: String) {
+        guard seconds.isFinite else { return }
+        _ = mutateSlot(id: id) { $0.laser_fade_duration_sec = Self.clamp(seconds, 0.5...5) }
+    }
+
     private func mutateSlot(id: String?, _ body: (inout PenSlotPayload) -> Void) -> Bool {
         guard let idx = payload.slots.firstIndex(where: { $0.slot_id == (id ?? payload.active_slot_id) }) else { return false }
         clearNotice()

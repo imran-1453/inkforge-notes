@@ -30,20 +30,28 @@ struct PenToolSettingsContent: View {
     var body: some View {
         let widthStep: Double = (kind == .highlighter || kind == .watercolor) ? 0.5 : 0.1
         VStack(alignment: .leading, spacing: 14) {
-            BrushPreviewCanvas(slot: slot, globalStability: model.payload.global_stability, engine: previewEngine)
+            if kind == .laser {
+                LaserPreview(slot: slot)
+            } else {
+                BrushPreviewCanvas(slot: slot, globalStability: model.payload.global_stability, engine: previewEngine)
+            }
             ToolPrecisionSlider(
                 title: "Thickness",
                 value: Binding(get: { Double(slot.base_width_pt) }, set: { _ = model.setThickness(Float($0), forSlot: slot.slot_id) }),
-                in: Double(PenCaseModel.widthRange.lowerBound)...Double(PenCaseModel.widthRange.upperBound),
+                in: kind == .laser ? 2...14 : Double(PenCaseModel.widthRange.lowerBound)...Double(PenCaseModel.widthRange.upperBound),
                 step: widthStep, formattedValue: String(format: "%.1f pt", slot.base_width_pt),
                 accessibilityIdentifierPrefix: "toolPopup.thickness", accentTheme: accentTheme
             )
-            ToolPrecisionSlider(
-                title: "Opacity",
-                value: Binding(get: { Double(slot.opacity * 100) }, set: { _ = model.setOpacity(Float($0 / 100.0), forSlot: slot.slot_id) }),
-                in: 0...100, step: 1, formattedValue: "\(Int((slot.opacity * 100).rounded()))%",
-                accessibilityIdentifierPrefix: "toolPopup.opacity", accentTheme: accentTheme
-            )
+            if kind == .laser {
+                laserControls
+            } else {
+                ToolPrecisionSlider(
+                    title: "Opacity",
+                    value: Binding(get: { Double(slot.opacity * 100) }, set: { _ = model.setOpacity(Float($0 / 100.0), forSlot: slot.slot_id) }),
+                    in: 0...100, step: 1, formattedValue: "\(Int((slot.opacity * 100).rounded()))%",
+                    accessibilityIdentifierPrefix: "toolPopup.opacity", accentTheme: accentTheme
+                )
+            }
             kindSpecificControls
             Divider().overlay(InkTheme.dividerSubtle)
             colorSection
@@ -118,6 +126,35 @@ struct PenToolSettingsContent: View {
         }
     }
 
+    @ViewBuilder
+    private var laserControls: some View {
+        let tail = slot.laser_tail_enabled
+        HStack(spacing: 8) {
+            preparedToolItems([false, true], id: \.self) { enabled in
+                Button {
+                    model.setLaserTail(enabled, forSlot: slot.slot_id)
+                } label: {
+                    Text(enabled ? "Tail" : "Dot").font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: InkTheme.HIG.minimumTapTarget)
+                        .toolChoiceSurface(selected: enabled == tail, accentTheme: accentTheme)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(enabled ? "Laser tail" : "Laser dot")
+                .accessibilityAddTraits(enabled == tail ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityIdentifier(enabled ? "toolPopup.laser.tail" : "toolPopup.laser.dot")
+            }
+        }
+        if tail {
+            ToolPrecisionSlider(
+                title: "Fade Duration",
+                value: Binding(get: { Double(slot.laser_fade_duration_sec) },
+                               set: { model.setLaserFade(Float($0), forSlot: slot.slot_id) }),
+                in: 0.5...5, step: 0.1, formattedValue: String(format: "%.1f s", slot.laser_fade_duration_sec),
+                accessibilityIdentifierPrefix: "toolPopup.laser.fade", accentTheme: accentTheme
+            )
+        }
+    }
+
     private var colorSection: some View {
         let swatches = model.quickColorsByTool[slot.tool_kind] ?? PenCaseModel.defaultQuickColorsByTool()[slot.tool_kind] ?? []
         let accent = accentTheme.override.primaryColor
@@ -155,5 +192,33 @@ struct PenToolSettingsContent: View {
                 }
             }
         }
+    }
+}
+
+private struct LaserPreview: View {
+    let slot: PenSlotPayload
+
+    var body: some View {
+        let color = InkPackedColor.color(from: slot.rgba_packed)
+        let width = CGFloat(slot.base_width_pt)
+        let duration = Double(slot.laser_fade_duration_sec)
+        let tail = slot.laser_tail_enabled
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+            let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: duration) / duration
+            ZStack {
+                if tail {
+                    Capsule().fill(LinearGradient(colors: [color.opacity(0), color], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 144, height: width).offset(x: -72)
+                }
+                Circle().fill(InkTheme.paperPureWhite.color).frame(width: width, height: width)
+                    .overlay(Circle().stroke(color, lineWidth: width / 2))
+            }
+            .offset(x: tail ? 72 : 0)
+            .shadow(color: color, radius: width)
+            .opacity(1 - phase)
+        }
+        .frame(maxWidth: .infinity, minHeight: 66)
+        .background(InkTheme.surfaceGrouped, in: RoundedRectangle(cornerRadius: InkTheme.Radius.settingsGroup))
+        .accessibilityHidden(true)
     }
 }
