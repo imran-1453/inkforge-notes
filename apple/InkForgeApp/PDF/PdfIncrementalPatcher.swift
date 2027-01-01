@@ -57,10 +57,14 @@ enum PdfIncrementalPatcher {
         }
         func ascii(_ text: String) throws { try write(Data(text.utf8)) }
 
-        try write(original)
+        for start in stride(from: 0, to: original.count, by: 1 << 20) {
+            try Task.checkCancellation()
+            try write(original[start..<min(start + (1 << 20), original.count)])
+        }
         try ascii("\n")
         var offsets: [(Int, Int)] = []
         for patch in patches {
+            try Task.checkCancellation()
             guard patch.objectNumber > (offsets.last?.0 ?? 0), patch.objectNumber < trailer.size,
                   (1...16_384).contains(patch.width), (1...16_384).contains(patch.height),
                   !patch.streamData.isEmpty else { throw PdfPatchError.invalidArguments }
@@ -104,6 +108,7 @@ enum PdfIncrementalPatcher {
         try writer.synchronize()
         try writer.close()
 
+        try Task.checkCancellation()
         guard let result = try? Data(contentsOf: temp, options: .alwaysMapped), result.count == cursor,
               result.prefix(original.count) == original,
               PdfImageShrinker.verify(result, start: start, previous: trailer, patches: patches),

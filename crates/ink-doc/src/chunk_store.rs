@@ -25,6 +25,12 @@ pub const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_COMPRESSED_CHUNK_BYTES: u64 =
     (MAX_DECOMPRESSED_CHUNK_BYTES + (MAX_DECOMPRESSED_CHUNK_BYTES >> 8) + 1024) as u64;
 
+/// Hard upper bound (512 MiB) on any single imported PDF blob (`CONTRACTS.md` §4.5).
+pub const MAX_IMPORT_PDF_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Streaming I/O buffer size (64 KiB) used when hashing and copying PDF files.
+const PDF_STREAM_BUF_BYTES: usize = 64 * 1024;
+
 /// Computes the canonical lowercase 64-character SHA-256 hex digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> Sha256Hex {
@@ -171,6 +177,141 @@ pub fn put_pdf_dedup(package_dir: &Path, pdf_bytes: &[u8]) -> Result<Sha256Hex, 
     atomic_io::ensure_disk_space(package_dir, pdf_bytes.len() as u64)?;
     atomic_io::write_atomic(&target, pdf_bytes)?;
     Ok(hash)
+}
+
+/// Streams a local PDF file into `pdfs/<sha256>.pdf` using a bounded 64 KiB buffer, enforcing
+/// size (`1..=MAX_IMPORT_PDF_BYTES`), `%PDF-` header presence, symlink rejection, and SHA-256
+/// deduplication.
+///
+/// The caller's `source_path` is read-only and never modified or removed.
+pub fn put_pdf_from_file_dedup(
+    package_dir: &Path,
+    source_path: &Path,
+) -> Result<Sha256Hex, DocError> {
+    let (mut src, declared_len) = path_guard::open_file(source_path)?.ok_or_else(|| {
+        DocError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("PDF source file not found: '{}'", source_path.display()),
+        ))
+    })?;
+    if declared_len == 0 || declared_len > MAX_IMPORT_PDF_BYTES {
+        return Err(DocError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("PDF source size {declared_len} bytes is outside 1..={MAX_IMPORT_PDF_BYTES}"),
+        )));
+    }
+
+    path_guard::check_package_dir(package_dir, "pdfs")?;
+    crate::packager::reject_vault_header(package_dir)?;
+    atomic_io::ensure_disk_space(package_dir, declared_len)?;
+
+    let pdfs_dir = package_dir.join("pdfs");
+    fs::create_dir_all(&pdfs_dir)?;
+
+    let tmp_path = pdfs_dir.join(format!(".import.pdf.tmp.{}", ulid::Ulid::new()));
+    let stream_res: Result<(Sha256Hex, u64), DocError> = (|| {
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        let mut buf = vec![0u8; PDF_STREAM_BUF_BYTES];
+        let mut hasher = Sha256::new();
+        let mut header_prefix = Vec::with_capacity(1024);
+        let mut total: u64 = 0;
+
+        let mut next_check = 0;
+        loop {
+            // An open descriptor survives unlink on Unix. The importer revokes its
+            // private temporary source on cancellation, so poll by name every MiB.
+            if total >= next_check {
+                if path_guard::metadata_without_links(source_path)?.is_none() {
+                    return Err(DocError::Io(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "PDF import cancelled",
+                    )));
+                }
+                next_check = total + 1024 * 1024;
+            }
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let next_total = total.saturating_add(n as u64);
+            if next_total > MAX_IMPORT_PDF_BYTES {
+                return Err(DocError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "PDF source exceeded {MAX_IMPORT_PDF_BYTES} byte limit while streaming"
+                    ),
+                )));
+            }
+            let chunk = &buf[..n];
+            if header_prefix.len() < 1024 {
+                let take = (1024 - header_prefix.len()).min(chunk.len());
+                header_prefix.extend_from_slice(&chunk[..take]);
+            }
+            hasher.update(chunk);
+            dst.write_all(chunk)?;
+            total = next_total;
+        }
+
+        if total != declared_len || !header_prefix.windows(5).any(|w| w == b"%PDF-") {
+            return Err(DocError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source file does not contain a valid %PDF- header",
+            )));
+        }
+
+        dst.sync_all()?;
+        drop(dst);
+        let digest = hasher.finalize();
+        Ok((format!("{digest:x}"), total))
+    })();
+
+    let (hash, streamed_len) = match stream_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    let target = pdfs_dir.join(format!("{hash}.pdf"));
+    let already_intact = match path_guard::open_file(&target) {
+        Ok(Some((file, len))) => len == streamed_len && pdf_matches(file, len, &hash),
+        Ok(None) | Err(DocError::Io(_)) => false,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+    if already_intact {
+        let _ = fs::remove_file(&tmp_path);
+        return Ok(hash);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DocError::Io(err));
+    }
+    atomic_io::sync_dir(&pdfs_dir)?;
+    Ok(hash)
+}
+
+/// Verifies that `pdfs/<pdf_hash>.pdf` exists as a plain regular file (no links), stays within
+/// `1..=MAX_IMPORT_PDF_BYTES`, and matches its SHA-256 digest by streaming, then returns its path.
+pub fn verify_pdf_file(package_dir: &Path, pdf_hash: &str) -> Result<PathBuf, DocError> {
+    let target = pdf_path(package_dir, pdf_hash)?;
+    path_guard::check_package_dir(package_dir, "pdfs")?;
+    crate::packager::reject_vault_header(package_dir)?;
+    let (file, len) =
+        path_guard::open_file(&target)?.ok_or_else(|| DocError::MissingPdf(pdf_hash.to_owned()))?;
+    if len == 0 || len > MAX_IMPORT_PDF_BYTES || !pdf_matches(file, len, pdf_hash) {
+        return Err(DocError::ChunkChecksumMismatch {
+            hash: pdf_hash.to_owned(),
+        });
+    }
+    Ok(target)
 }
 
 /// Removes unreferenced `.zst` files in `chunks/` and `.pdf` files in `pdfs/`.

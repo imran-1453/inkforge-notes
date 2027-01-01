@@ -874,10 +874,13 @@ public final class WorkspaceViewModel {
     public var selectedNoteIDs: Set<String> = []
     public var isSettingsPresented: Bool = false
     public var isQuickCreatePresented: Bool = false
+    public var isPdfImporterPresented: Bool = false
     public var isMoveSheetPresented: Bool = false
+    public let pdfImporter = PdfImportCoordinator()
     public var selectedSettingsCategory: WorkspaceSettingsCategory = .appearanceAndIcons
     var pendingDeletion: [String]?
     public var alertMessage: String?
+    var pendingPdfImportError: String?
     public var iconStatusMessage: String?
     public private(set) var isChangingAppIcon = false
 
@@ -988,6 +991,7 @@ public final class WorkspaceViewModel {
     public var canUseVault: Bool { library == nil || vault != nil }
     public var canChooseTemplate: Bool { library == nil || library is any TemplatedNoteCreating }
     public var canChooseNoteDefaults: Bool { canChooseTemplate }
+    public var canImportPdf: Bool { library is any PdfNoteImporting }
     public var canAdjustPaperTone: Bool { true }
     public var canChangeAppIcon: Bool { iconApplicator.supportsAlternateIcons }
     /// Cloud sync (T-034, T-035) and Wi-Fi transfer (T-036).
@@ -1392,6 +1396,38 @@ public final class WorkspaceViewModel {
     var selectedFolderID: String? {
         if case .folder(let id) = selectedSection { return id }
         return nil
+    }
+
+    public func importPdf(from url: URL) {
+        guard let pdfLibrary = library as? any PdfNoteImporting else {
+            alertMessage = "PDF import is not available."
+            return
+        }
+        // Offer PDFs as normal notes only (never into the encrypted vault in this phase).
+        let destinationFolderID: String? = if case .folder(let id) = selectedSection { id } else { nil }
+        pdfImporter.startImport(
+            from: url,
+            folderID: destinationFolderID,
+            library: pdfLibrary,
+            onComplete: { [weak self] note in
+                guard let self else { return }
+                self.stored.notes.insert(note, at: 0)
+                self.showStored()
+                if self.selectedSection == .vault || self.selectedSection == .trash {
+                    self.selectedSection = .allNotes
+                }
+                self.openNote(note)
+            },
+            onFailure: { [weak self] message in
+                self?.pendingPdfImportError = message
+            }
+        )
+    }
+
+    func presentPendingPdfErrorIfNeeded() {
+        guard let message = pendingPdfImportError else { return }
+        pendingPdfImportError = nil
+        alertMessage = message
     }
 
     // MARK: - Vault

@@ -44,18 +44,54 @@ public protocol NoteLibrary: Sendable {
     func openNote(id: String) async throws -> any NoteDocument
 }
 
+public struct NotePdfPage: Sendable, Equatable, Hashable {
+    public let pdfHash: String
+    public let pageIndex: Int
+
+    public init(pdfHash: String, pageIndex: Int) {
+        self.pdfHash = pdfHash
+        self.pageIndex = pageIndex
+    }
+}
+
 public struct NotePage: Sendable, Equatable, Identifiable {
     public let id: String
     /// Page points.
     public let size: CGSize
     /// `nil` is plain white paper.
     public let paper: PaperTemplate?
+    /// Non-nil when this page renders a PDF page from the note package.
+    public let pdf: NotePdfPage?
 
-    public init(id: String, size: CGSize, paper: PaperTemplate? = nil) {
+    public init(id: String, size: CGSize, paper: PaperTemplate? = nil, pdf: NotePdfPage? = nil) {
         self.id = id
         self.size = size
         self.paper = paper
+        self.pdf = pdf
     }
+}
+
+/// Display page geometry (CropBox + rotation) supplied when importing a PDF as a note.
+public struct ImportedPdfPage: Sendable, Equatable {
+    public let widthPt: Float
+    public let heightPt: Float
+    public let rotationDeg: UInt16
+
+    public init(widthPt: Float, heightPt: Float, rotationDeg: UInt16) {
+        self.widthPt = widthPt
+        self.heightPt = heightPt
+        self.rotationDeg = rotationDeg
+    }
+}
+
+/// A library that can create a normal note from an app-owned temporary PDF copy.
+public protocol PdfNoteImporting: NoteLibrary {
+    func createPdfNote(
+        title: String,
+        folderID: String?,
+        pdfFileURL: URL,
+        pages: [ImportedPdfPage]
+    ) async throws -> WorkspaceNote
 }
 
 /// A finished stroke as it is stored: enough to draw, erase and save it again unchanged.
@@ -109,6 +145,12 @@ public protocol PaperNoteDocument: NoteDocument {
 
     /// Steps through this editor's saved template transactions, leaving ink unchanged.
     func stepPaper(redo: Bool) async throws -> [NotePage]
+}
+
+/// A note whose pages may be backed by PDF files stored inside the note package.
+public protocol PdfBackedNoteDocument: NoteDocument {
+    /// Returns the verified local file URL of `pdfs/<pdfHash>.pdf` inside this note's package.
+    func pdfURL(forHash pdfHash: String) async throws -> URL
 }
 
 public enum NoteLibraryError: Error, Sendable, Equatable {

@@ -668,6 +668,7 @@ final class EditorPage {
     let session: EditorSession
     let canvas: PageCanvasView
     let touchView = InkTouchView(frame: .zero)
+    fileprivate var pdfBackground: PdfTileLayerView?
     fileprivate var changes: AnyCancellable?
     private var readiness: AnyCancellable?
 
@@ -681,6 +682,12 @@ final class EditorPage {
                 touchView?.accessibilityTraits.insert(.notEnabled)
             }
         }
+    }
+
+    fileprivate func clearPdfBackground() {
+        pdfBackground?.releaseResources()
+        pdfBackground?.removeFromSuperview()
+        pdfBackground = nil
     }
 }
 
@@ -727,6 +734,9 @@ final class EditorPages: ObservableObject {
     private let pageIndices: [String: Int]
     private var alive: [String: EditorPage] = [:]
     private var onScreen: Set<String> = []
+    private var pdfAdapters: [String: any PdfEngineAdapter] = [:]
+    private var pdfAdapterTasks: [String: Task<any PdfEngineAdapter, any Error>] = [:]
+    private var pdfLoadError: (any Error)?
     var revealHistoryPage: ((String) -> Void)?
 
     init(
@@ -765,6 +775,7 @@ final class EditorPages: ObservableObject {
     }
 
     var loadError: (any Error)? {
+        if let pdfLoadError { return pdfLoadError }
         for (id, page) in alive where onScreen.contains(id) {
             if case .failed(let error) = page.session.loadState { return error }
         }
@@ -809,6 +820,7 @@ final class EditorPages: ObservableObject {
                 guard case .ready = session.loadState, alive[target.id]?.session === session else {
                     if !onScreen.contains(target.id), case .saved = session.saveState,
                        alive[target.id]?.session === session {
+                        alive[target.id]?.clearPdfBackground()
                         session.close()
                         alive[target.id] = nil
                     }
@@ -878,6 +890,13 @@ final class EditorPages: ObservableObject {
     // MARK: - Pages
 
     func retryLoading() {
+        if pdfLoadError != nil {
+            pdfLoadError = nil
+            pdfAdapters.removeAll()
+            for id in alive.keys {
+                showPaper(onPage: id)
+            }
+        }
         for page in alive.values {
             if case .failed = page.session.loadState {
                 page.session.open()
@@ -900,7 +919,7 @@ final class EditorPages: ObservableObject {
         let session = EditorSession(document: document, page: notePage, resources: resources)
         session.engineBudget = engineBudget
         let canvas = PageCanvasView(resources: resources)
-        canvas.setTone(tone)
+        canvas.setTone(displayTone(of: notePage))
         let page = EditorPage(session: session, canvas: canvas)
         page.touchView.handler = session
         page.touchView.contactFilter = contactFilter
@@ -961,6 +980,7 @@ final class EditorPages: ObservableObject {
     private func discardIfSaved(_ id: String, _ page: EditorPage) {
         guard !onScreen.contains(id), id != loadingHistoryPageID, alive[id] === page,
               !page.session.isDrawing, case .saved = page.session.saveState else { return }
+        page.clearPdfBackground()
         page.session.close()
         alive[id] = nil
     }
@@ -971,6 +991,11 @@ final class EditorPages: ObservableObject {
             guard await page.session.flush(), !onScreen.contains(id), !historyBusy,
                   alive[id] === page, !page.session.isDrawing else { continue }
             discardIfSaved(id, page)
+        }
+        if !onScreen.contains(where: { id in notePages.first(where: { $0.id == id })?.pdf != nil }) {
+            for task in pdfAdapterTasks.values { task.cancel() }
+            pdfAdapterTasks.removeAll()
+            pdfAdapters.removeAll()
         }
         if memory.shouldShowUserLowMemoryBanner(
             openWindowCount: openWindowCount, alreadyShownForDocument: hasShownLowMemoryNotice
@@ -996,7 +1021,11 @@ final class EditorPages: ObservableObject {
     /// Call `flush()` first.
     func close() {
         pendingStep?.cancel()
+        for task in pdfAdapterTasks.values { task.cancel() }
+        pdfAdapterTasks.removeAll()
+        pdfAdapters.removeAll()
         for page in alive.values {
+            page.clearPdfBackground()
             page.session.close()
         }
         alive = [:]
@@ -1020,7 +1049,15 @@ final class EditorPages: ObservableObject {
 // MARK: - Paper
 
 extension EditorPages: TemplateSwitching {
-    var canChangePaper: Bool { document is any PaperNoteDocument }
+    var canChangePaper: Bool {
+        guard document is any PaperNoteDocument, notePages.contains(where: { $0.pdf == nil }) else {
+            return false
+        }
+        if let currentPageID, let current = notePages.first(where: { $0.id == currentPageID }) {
+            return current.pdf == nil
+        }
+        return true
+    }
 
     var currentPaper: PaperTemplate {
         notePages.first { $0.id == currentPageID }?.paper ?? .blank
@@ -1067,14 +1104,46 @@ extension EditorPages: TemplateSwitching {
     func setTone(_ newTone: PaperTone) {
         guard tone != newTone else { return }
         tone = newTone
-        for page in alive.values { page.canvas.setTone(newTone) }
+        for page in alive.values { page.canvas.setTone(displayTone(of: page.session.page)) }
+    }
+
+    /// A PDF page stays white, so its ink must not turn white either.
+    private func displayTone(of page: NotePage) -> PaperTone {
+        page.pdf == nil ? tone : PaperTone()
     }
 
     private func showPaper(onPage id: String) {
-        guard let index = pageIndices[id], notePages.indices.contains(index) else { return }
+        guard let index = pageIndices[id], notePages.indices.contains(index),
+              let editorPage = alive[id]
+        else { return }
         let notePage = notePages[index]
+        if let pdf = notePage.pdf {
+            editorPage.canvas.setPaper([])
+            if let adapter = pdfAdapters[pdf.pdfHash] {
+                attachPdfBackground(adapter: adapter, pdf: pdf, pageSize: notePage.size, to: editorPage)
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let adapter = try await self.loadPdfAdapter(forHash: pdf.pdfHash)
+                    guard !Task.isCancelled,
+                          let current = self.alive[id],
+                          self.notePages[index].pdf == pdf
+                    else { return }
+                    self.attachPdfBackground(adapter: adapter, pdf: pdf, pageSize: notePage.size, to: current)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.pdfLoadError = error
+                    self.sessionChanges += 1
+                }
+            }
+            return
+        }
+        editorPage.clearPdfBackground()
         guard let paper = notePage.paper else {
-            alive[id]?.canvas.setPaper([])
+            editorPage.canvas.setPaper([])
             return
         }
         Task { [weak self] in
@@ -1083,6 +1152,47 @@ extension EditorPages: TemplateSwitching {
                   self.notePages.indices.contains(index), self.notePages[index].paper == paper
             else { return }
             alive[id]?.canvas.setPaper(shapes)
+        }
+    }
+
+    private func attachPdfBackground(
+        adapter: any PdfEngineAdapter,
+        pdf: NotePdfPage,
+        pageSize: CGSize,
+        to editorPage: EditorPage
+    ) {
+        editorPage.clearPdfBackground()
+        let view = PdfTileLayerView(
+            adapter: adapter,
+            pageIndex: pdf.pageIndex,
+            pageSize: pageSize,
+            frame: editorPage.canvas.paperView.bounds
+        )
+        editorPage.canvas.paperView.addSubview(view)
+        editorPage.pdfBackground = view
+    }
+
+    private func loadPdfAdapter(forHash pdfHash: String) async throws -> any PdfEngineAdapter {
+        if let existing = pdfAdapters[pdfHash] { return existing }
+        if let task = pdfAdapterTasks[pdfHash] { return try await task.value }
+        guard let pdfDoc = document as? any PdfBackedNoteDocument else {
+            throw NoteLibraryError.damaged
+        }
+        let task = Task<any PdfEngineAdapter, any Error> {
+            let url = try await pdfDoc.pdfURL(forHash: pdfHash)
+            return try await Task.detached(priority: .userInitiated) {
+                try ApplePdfKitAdapter(url: url)
+            }.value
+        }
+        pdfAdapterTasks[pdfHash] = task
+        do {
+            let adapter = try await task.value
+            pdfAdapterTasks[pdfHash] = nil
+            pdfAdapters[pdfHash] = adapter
+            return adapter
+        } catch {
+            pdfAdapterTasks[pdfHash] = nil
+            throw error
         }
     }
 }

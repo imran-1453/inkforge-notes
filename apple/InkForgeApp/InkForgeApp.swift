@@ -22,6 +22,7 @@ struct InkForgeApp: App {
 
 private struct LaunchView: View {
     let environment: AppEnvironment
+    @State private var pendingPdfURLs: [URL] = []
 
     var body: some View {
         Group {
@@ -34,7 +35,11 @@ private struct LaunchView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(InkTheme.surfaceGrouped.ignoresSafeArea())
             case .ready(let services):
-                WindowRootView(environment: environment, services: services)
+                WindowRootView(
+                    environment: environment,
+                    services: services,
+                    pendingPdfURLs: $pendingPdfURLs
+                )
             case .failed(let message):
                 ContentUnavailableView {
                     Label("InkForge Notes Could Not Start", systemImage: "exclamationmark.triangle")
@@ -50,6 +55,10 @@ private struct LaunchView: View {
                 }
             }
         }
+        .onOpenURL { url in
+            guard url.isFileURL, url.pathExtension.lowercased() == "pdf" else { return }
+            pendingPdfURLs.append(url)
+        }
         .task { await environment.start() }
     }
 }
@@ -57,6 +66,7 @@ private struct LaunchView: View {
 private struct WindowRootView: View {
     let environment: AppEnvironment
     let services: AppServices
+    @Binding var pendingPdfURLs: [URL]
 
     @State private var router: AppDocumentRouter?
 
@@ -78,10 +88,35 @@ private struct WindowRootView: View {
         .onChange(of: environment.workspaceRevision) {
             router?.workspace.reload()
         }
+        .onChange(of: pendingPdfURLs) { _, _ in
+            consumePendingPdfIfReady()
+        }
+        .onChange(of: router?.workspace.pdfImporter.isImporting) { _, _ in
+            consumePendingPdfIfReady()
+        }
+        .onChange(of: router?.isOpening) { _, _ in
+            consumePendingPdfIfReady()
+        }
+        .onChange(of: router?.workspace.alertMessage) { _, _ in
+            consumePendingPdfIfReady()
+        }
+        .onChange(of: router?.openedNote?.id) { _, _ in
+            consumePendingPdfIfReady()
+        }
         .task {
             if router == nil {
                 router = AppDocumentRouter(environment: environment, services: services)
+                consumePendingPdfIfReady()
             }
         }
+    }
+
+    private func consumePendingPdfIfReady() {
+        guard let router, router.openedNote == nil, !router.isOpening,
+              !router.workspace.pdfImporter.isImporting,
+              router.workspace.pendingPdfImportError == nil, router.workspace.alertMessage == nil,
+              let url = pendingPdfURLs.first else { return }
+        router.workspace.importPdf(from: url)
+        if router.workspace.pdfImporter.isImporting { pendingPdfURLs.removeFirst() }
     }
 }

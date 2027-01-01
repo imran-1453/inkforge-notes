@@ -30,6 +30,13 @@ struct NotePictureKey: Hashable, Sendable {
 struct NotePicturePage: Sendable {
     let page: NotePage
     let strokes: [StoredStroke]
+    let pdfURL: URL?
+
+    init(page: NotePage, strokes: [StoredStroke], pdfURL: URL? = nil) {
+        self.page = page
+        self.strokes = strokes
+        self.pdfURL = pdfURL
+    }
 
     /// Release the temporary library with the document once the first page has been read.
     static func read(noteID: String, in folder: URL) async throws -> Self {
@@ -39,7 +46,13 @@ struct NotePicturePage: Sendable {
         guard let page = document.pages.first else { throw NoteLibraryError.damaged }
         try Task.checkCancellation()
         let strokes = try await document.strokes(onPage: page.id)
-        return Self(page: page, strokes: strokes)
+        let pdfURL: URL?
+        if let pdf = page.pdf, let pdfDoc = document as? any PdfBackedNoteDocument {
+            pdfURL = try? await pdfDoc.pdfURL(forHash: pdf.pdfHash)
+        } else {
+            pdfURL = nil
+        }
+        return Self(page: page, strokes: strokes, pdfURL: pdfURL)
     }
 }
 
@@ -51,7 +64,7 @@ struct NotePictureRenderer: Sendable {
     func render(_ content: NotePicturePage) async throws -> CGImage {
         let page = content.page
         let shapes: [PaperShape]
-        if let paper = page.paper {
+        if page.pdf == nil, let paper = page.paper {
             shapes = try await RustPaperTemplateSource().shapes(for: paper.fitted(to: page.size))
         } else {
             shapes = []
@@ -76,11 +89,22 @@ struct NotePictureRenderer: Sendable {
         else { throw CanvasRenderError.allocationFailed }
         canvas.setFillColor(gray: 1, alpha: 1)
         canvas.fill(pixels)
-        canvas.saveGState()
-        canvas.translateBy(x: 0, y: pixels.height)
-        canvas.scaleBy(x: snapshot.scale, y: -snapshot.scale)
-        PaperDrawing.draw(shapes, in: canvas, clippedTo: CGRect(origin: .zero, size: page.size))
-        canvas.restoreGState()
+        if let pdf = page.pdf, let pdfURL = content.pdfURL,
+           let adapter = try? ApplePdfKitAdapter(url: pdfURL),
+           let pdfImage = try? adapter.renderTile(
+               pageIndex: pdf.pageIndex,
+               cropRectPt: CGRect(origin: .zero, size: page.size),
+               scale: snapshot.scale,
+               smartDarkInvert: false
+           ) {
+            canvas.draw(pdfImage, in: pixels)
+        } else {
+            canvas.saveGState()
+            canvas.translateBy(x: 0, y: pixels.height)
+            canvas.scaleBy(x: snapshot.scale, y: -snapshot.scale)
+            PaperDrawing.draw(shapes, in: canvas, clippedTo: CGRect(origin: .zero, size: page.size))
+            canvas.restoreGState()
+        }
         canvas.draw(image, in: pixels)
         // Guard the cache after compositing the transparent GPU readback onto the
         // original template. A black template is allowed to produce a black card.

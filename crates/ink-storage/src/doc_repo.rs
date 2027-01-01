@@ -180,16 +180,91 @@ pub fn create_document_with_page(
     new_doc: &NewDocument,
     first_page: &PageRow,
 ) -> Result<DocumentRow, StorageError> {
-    if first_page.document_id != new_doc.id || new_doc.page_count != 1 {
+    create_document_with_pages(conn, new_doc, std::slice::from_ref(first_page))
+}
+
+/// Creates a document row and all of its initial page rows in one `BEGIN IMMEDIATE` transaction,
+/// clearing any matching `pending_package_imports` journal row atomically on commit.
+pub fn create_document_with_pages(
+    conn: &mut Connection,
+    new_doc: &NewDocument,
+    pages: &[PageRow],
+) -> Result<DocumentRow, StorageError> {
+    let expected_count = i32::try_from(pages.len())
+        .map_err(|_| StorageError::InvalidArgument("page count overflows i32".to_owned()))?;
+    if pages.is_empty()
+        || new_doc.page_count != expected_count
+        || pages.iter().any(|p| p.document_id != new_doc.id)
+    {
         return Err(StorageError::InvalidArgument(
-            "first page must belong to a one-page document".to_owned(),
+            "pages must be non-empty, match page_count, and belong to the document".to_owned(),
         ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let created = insert_document(&tx, new_doc)?;
-    write_page_row(&tx, first_page)?;
+    for page in pages {
+        write_page_row(&tx, page)?;
+    }
+    if pending_imports_table_exists(&tx)? {
+        tx.execute(
+            "DELETE FROM pending_package_imports WHERE id = ?1",
+            params![new_doc.id],
+        )?;
+    }
     tx.commit()?;
     Ok(created)
+}
+
+fn pending_imports_table_exists(conn: &Connection) -> Result<bool, StorageError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_package_imports')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(exists)
+}
+
+/// Records `doc_id` in the private `pending_package_imports` crash-recovery journal before
+/// writing a new package to disk.
+pub fn record_pending_package_import(
+    conn: &mut Connection,
+    doc_id: &str,
+) -> Result<(), StorageError> {
+    if doc_id.trim().is_empty() {
+        return Err(StorageError::InvalidArgument(
+            "document id must not be empty".to_owned(),
+        ));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS pending_package_imports (id TEXT PRIMARY KEY)")?;
+    tx.execute(
+        "INSERT OR REPLACE INTO pending_package_imports(id) VALUES (?1)",
+        params![doc_id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Removes `doc_id` from the private `pending_package_imports` journal if the table exists.
+pub fn clear_pending_package_import(conn: &Connection, doc_id: &str) -> Result<(), StorageError> {
+    if pending_imports_table_exists(conn)? {
+        conn.execute(
+            "DELETE FROM pending_package_imports WHERE id = ?1",
+            params![doc_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Lists all document IDs still recorded in `pending_package_imports` (returns empty if the
+/// journal table has never been created).
+pub fn list_pending_package_imports(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    if !pending_imports_table_exists(conn)? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT id FROM pending_package_imports ORDER BY id ASC")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
 fn insert_document(

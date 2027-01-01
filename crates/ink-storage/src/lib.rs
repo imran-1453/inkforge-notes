@@ -58,7 +58,41 @@ pub struct StorageEngine {
     db: MetaDatabase,
 }
 
+/// A separate rollback-journal database gives imports a shared OS lock and recovery
+/// an exclusive one, without holding the workspace WAL writer during file I/O.
+/// Closing the connection (including process death) releases the transaction.
+#[derive(Debug)]
+pub struct PackageImportLease {
+    _connection: Connection,
+}
+
+impl PackageImportLease {
+    pub fn acquire(path: &Path, recovery: bool) -> Result<Self, StorageError> {
+        let conn = Connection::open(path)?;
+        if recovery {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            conn.execute_batch("BEGIN EXCLUSIVE")?;
+        } else {
+            conn.execute_batch("BEGIN DEFERRED; SELECT count(*) FROM sqlite_master;")?;
+        }
+        Ok(Self { _connection: conn })
+    }
+}
+
 impl StorageEngine {
+    fn durable_import<T>(
+        &mut self,
+        write: impl FnOnce(&mut Connection) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let conn = self.conn_mut();
+        let previous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let result = write(conn);
+        // A successful publication must never be reported as rolled back.
+        let _ = conn.pragma_update(None, "synchronous", previous);
+        result
+    }
+
     /// Opens (or creates) a WAL-enabled `meta.sqlite` database at `path`, runs migrations,
     /// and idempotently seeds factory-default UI preferences.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
@@ -166,6 +200,26 @@ impl StorageEngine {
         first_page: &PageRow,
     ) -> Result<DocumentRow, StorageError> {
         doc_repo::create_document_with_page(self.db.conn_mut(), new_doc, first_page)
+    }
+
+    pub fn create_document_with_pages(
+        &mut self,
+        new_doc: &NewDocument,
+        pages: &[PageRow],
+    ) -> Result<DocumentRow, StorageError> {
+        self.durable_import(|conn| doc_repo::create_document_with_pages(conn, new_doc, pages))
+    }
+
+    pub fn record_pending_package_import(&mut self, doc_id: &str) -> Result<(), StorageError> {
+        self.durable_import(|conn| doc_repo::record_pending_package_import(conn, doc_id))
+    }
+
+    pub fn clear_pending_package_import(&self, doc_id: &str) -> Result<(), StorageError> {
+        doc_repo::clear_pending_package_import(self.db.conn(), doc_id)
+    }
+
+    pub fn list_pending_package_imports(&self) -> Result<Vec<String>, StorageError> {
+        doc_repo::list_pending_package_imports(self.db.conn())
     }
 
     pub fn get_document(&self, doc_id: &str) -> Result<Option<DocumentRow>, StorageError> {

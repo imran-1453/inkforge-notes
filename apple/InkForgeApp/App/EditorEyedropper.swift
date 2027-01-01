@@ -83,6 +83,7 @@ struct EyedropperPage: Sendable {
     private let renderer: any StrokeRendering
     private let ink: (strokes: [StoredStroke], geometry: [StrokeGeometry])
     private let paper: [PaperShape]
+    private let isPdf: Bool
 
     @MainActor
     init(page: EditorPage, frame: CGRect, scale: CGFloat) {
@@ -92,6 +93,7 @@ struct EyedropperPage: Sendable {
         renderer = page.canvas.renderer
         ink = page.session.store.eyedropperSnapshot()
         paper = page.canvas.paperShapes
+        isPdf = page.session.page.pdf != nil
     }
 
     /// Called off the main actor. Never try to invert a gamut-clamped display colour.
@@ -116,6 +118,8 @@ struct EyedropperPage: Sendable {
                 }
             }
         }
+        // A PDF page shows its real colors, so the picked pixel is right.
+        if isPdf { return nil }
         if paper.isEmpty { return .max }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,

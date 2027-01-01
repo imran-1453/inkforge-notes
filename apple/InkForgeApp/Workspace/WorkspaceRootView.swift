@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Adaptive Workspace root supporting iPadOS (`NavigationSplitView` for full screen, Stage Manager,
 /// and Split View) and compact iPhone width (`NavigationStack` + thumb-zone `PhoneQuickCreatePill`).
@@ -55,6 +56,45 @@ public struct WorkspaceRootView: View {
         .onChange(of: viewModel.vault?.status) { viewModel.reload() }
         .sheet(isPresented: $viewModel.isMoveSheetPresented) {
             MoveSelectedNotesSheet(viewModel: viewModel)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.pdfImporter.isImporting },
+                set: { isPresented in
+                    if !isPresented { viewModel.pdfImporter.cancel() }
+                }
+            ),
+            onDismiss: { viewModel.presentPendingPdfErrorIfNeeded() }
+        ) {
+            if let prompt = viewModel.pdfImporter.passwordPrompt {
+                PdfPasswordSheet(
+                    fileName: prompt.fileName,
+                    errorMessage: prompt.errorMessage,
+                    isUnlocking: prompt.isUnlocking,
+                    onSubmit: { viewModel.pdfImporter.submitPassword($0) },
+                    onCancel: { viewModel.pdfImporter.cancel() }
+                )
+            } else {
+                PdfImportProgressSheet(
+                    fileName: viewModel.pdfImporter.fileName,
+                    stage: viewModel.pdfImporter.stage,
+                    onCancel: { viewModel.pdfImporter.cancel() }
+                )
+            }
+        }
+        .fileImporter(
+            isPresented: $viewModel.isPdfImporterPresented,
+            allowedContentTypes: [.pdf],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    viewModel.importPdf(from: url)
+                }
+            case .failure(let error):
+                viewModel.alertMessage = "Could not open the selected file. \(error.localizedDescription)"
+            }
         }
         .alert(
             "Workspace Notice",
@@ -179,6 +219,9 @@ public struct WorkspaceRootView: View {
                 }
             }
         } else if !isCompact && !viewModel.isSelectionMode {
+            if viewModel.canImportPdf && viewModel.selectedSection != .vault {
+                importPdfToolbarButton
+            }
             Button {
                 viewModel.isQuickCreatePresented = true
             } label: {
@@ -186,7 +229,28 @@ public struct WorkspaceRootView: View {
                     .inkMinimumTapTarget()
             }
             .accessibilityLabel("Create new note")
+        } else if isCompact && !viewModel.isSelectionMode && viewModel.canImportPdf && viewModel.selectedSection != .vault {
+            importPdfToolbarButton
         }
+    }
+
+    private var importPdfToolbarButton: some View {
+        Button {
+            #if DEBUG && targetEnvironment(simulator)
+            if let testPath = UserDefaults.standard.string(forKey: "InkUITestImportPdf"),
+               !testPath.isEmpty {
+                viewModel.importPdf(from: URL(fileURLWithPath: testPath))
+                return
+            }
+            #endif
+            viewModel.isPdfImporterPresented = true
+        } label: {
+            Label("Import PDF", systemImage: "doc.badge.plus")
+                .inkMinimumTapTarget()
+        }
+        .disabled(viewModel.pdfImporter.isImporting)
+        .accessibilityLabel("Import PDF")
+        .accessibilityIdentifier("workspace.importPdf")
     }
 
     private var deletionTitle: String {

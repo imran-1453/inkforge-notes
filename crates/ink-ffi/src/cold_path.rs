@@ -3,10 +3,12 @@
 //! Owned by Dev B (Süleyman). See `docs/CONTRACTS.md` §4 & §8.6 and `docs/specs/05..08`.
 //! Never invoke functions in this module from the 240 Hz drawing/render thread.
 
+mod pdf;
 mod template;
 mod vault;
 use ink_doc::SealedPackage;
 use ink_storage::vault::VaultSession;
+pub use pdf::PdfPageSpecRecord;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -420,6 +422,7 @@ impl TemplateHistory {
 }
 
 struct OpenDocumentState {
+    verified_pdfs: pdf::VerifiedPdfs,
     pending_default: Option<TemplateValue>,
     template_history: HashMap<String, TemplateHistory>,
     package_dir: PathBuf,
@@ -557,6 +560,7 @@ impl DocumentSession {
 
         basenote.order_key.clone_from(&doc_row.order_key);
         let state = OpenDocumentState {
+            verified_pdfs: HashMap::new(),
             package_dir: pkg_dir,
             active_generation: manifest.active_generation.unwrap_or(1),
             basenote,
@@ -697,6 +701,7 @@ impl DocumentSession {
             doc_row.title.clone_from(&basenote.title);
         }
         let mut new_state = OpenDocumentState {
+            verified_pdfs: HashMap::new(),
             package_dir: pkg_dir,
             active_generation,
             basenote,
@@ -1329,7 +1334,8 @@ fn open_workspace_db(workspace_dir: &str) -> Result<(PathBuf, StorageEngine), Co
     fs::create_dir_all(&dir).map_err(|e| ColdCoreError::StorageIo {
         detail: format!("failed to create workspace dir: {e}"),
     })?;
-    let engine = StorageEngine::open(dir.join("meta.sqlite"))?;
+    let mut engine = StorageEngine::open(dir.join("meta.sqlite"))?;
+    pdf::cleanup_pending_imports(&dir, &mut engine)?;
     Ok((dir, engine))
 }
 
