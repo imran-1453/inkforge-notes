@@ -378,6 +378,18 @@ public final class PenCaseModel {
     @discardableResult public func setEraseHighlighterOnly(_ enabled: Bool) -> Bool { mutateEraser { $0.erase_highlighter_only = enabled } }
     @discardableResult public func setHoldToEraseEnabled(_ enabled: Bool) -> Bool { mutateEraser { $0.hold_to_erase_enabled = enabled } }
     @discardableResult public func setHoldToEraseSensitivity(_ sensitivity: UInt8) -> Bool { mutateEraser { $0.hold_to_erase_sensitivity = min(sensitivity, 100) } }
+    func setScribbleToEraseEnabled(_ enabled: Bool) {
+        _ = mutateEraser { $0.scribble_to_erase_enabled = enabled }
+    }
+
+    func setPencilSqueezeAction(_ action: PencilSqueezeAction) {
+        _ = mutateEraser { $0.pencil_squeeze_action = action.rawValue }
+    }
+
+    func setPencilDoubleTapAction(_ action: PencilDoubleTapAction) {
+        _ = mutateEraser { $0.pencil_double_tap_action = action.rawValue }
+    }
+
     func setLaserTail(_ enabled: Bool, forSlot id: String) {
         _ = mutateSlot(id: id) { $0.laser_tail_enabled = enabled }
     }

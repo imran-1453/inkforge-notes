@@ -51,9 +51,9 @@ final class RustNoteLibraryTests: XCTestCase {
         let document = try await library.openNote(id: note.id)
         XCTAssertEqual(document.pages.first?.paper, expected)
 
-        reopened.eraserPrefs.hold_to_erase_enabled = true
+        reopened.tools.penCase.setHoldToEraseEnabled(false)
         reopened.resetPaperPreferences()
-        XCTAssertTrue(reopened.eraserPrefs.hold_to_erase_enabled)
+        XCTAssertFalse(reopened.tools.penCase.eraserPreferences.hold_to_erase_enabled)
         XCTAssertEqual(makeModel().defaultPaperSize, .a4)
         XCTAssertEqual(makeModel().defaultPaperTemplate, .blank)
     }

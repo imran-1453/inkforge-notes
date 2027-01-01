@@ -13,6 +13,7 @@ struct ActiveToolState: Sendable {
     var eraser: InkEraser
     var touchOptions: InkTouchOptions
     var laserFadeDuration: TimeInterval = 1.5
+    var scribblesErase = true
 }
 
 /// Shared editor tool state for the whole app: pen case, toolbar layout, eraser preferences,
@@ -151,7 +152,8 @@ final class EditorTools {
         if brush.brush_kind == 8 { touchOptions.isHoldToEraseEnabled = false }
         return ActiveToolState(
             brush: brush, eraser: eraser, touchOptions: touchOptions,
-            laserFadeDuration: TimeInterval(penCase.activeSlot.laser_fade_duration_sec)
+            laserFadeDuration: TimeInterval(penCase.activeSlot.laser_fade_duration_sec),
+            scribblesErase: penCase.eraserPreferences.scribble_to_erase_enabled
         )
     }
 

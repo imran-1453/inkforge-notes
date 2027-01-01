@@ -470,6 +470,14 @@ final class EditorSessionTests: XCTestCase {
             )
         }
         XCTAssertTrue(session.draw(circle))
+        XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [0], "handwriting must stay as it is")
+        session.undo()
+
+        // The pen rests for half a second before it lifts.
+        var lift = circle[40]
+        lift.timestamp_sec += 0.5
+        lift.phase = SamplePhase.ended.rawValue
+        XCTAssertTrue(session.draw(circle + [lift]))
         XCTAssertEqual(session.store.strokes.map(\.shapeFlags), [1])
 
         var scribble: [RawTouchSample] = []
@@ -483,6 +491,11 @@ final class EditorSessionTests: XCTestCase {
             }
         }
         let ids = session.ids
+        session.scribblesErase = false
+        XCTAssertTrue(session.draw(scribble))
+        XCTAssertEqual(session.ids.count, 2, "the user can turn scribble-to-erase off")
+        session.undo()
+        session.scribblesErase = true
         XCTAssertTrue(session.draw(scribble))
         XCTAssertEqual(session.ids, [], "the circle and the scribble must both be gone")
         session.undo()

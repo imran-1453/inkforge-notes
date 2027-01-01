@@ -595,6 +595,16 @@ public final class InkEngineHandle: @unchecked Sendable {
         }
     }
 
+    /// Counts from the next stroke end on (`ink_engine_set_scribble_to_erase`).
+    func setScribbleToErase(_ enabled: Bool) throws {
+        try withRawHandle { ptr in
+            let status = InkStatus(ffiRaw: ink_engine_set_scribble_to_erase(ptr, enabled ? 1 : 0))
+            guard status.isOk else {
+                throw MetalRingError.ffiError(status)
+            }
+        }
+    }
+
     /// Cancels the active stroke without modifying the previously committed export stroke (`ink_stroke_cancel`).
     public func cancelStroke() throws {
         try withRawHandle { ptr in
