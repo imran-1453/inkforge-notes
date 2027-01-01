@@ -26,7 +26,7 @@ final class EditorToolsTests: XCTestCase {
         XCTAssertEqual(tools.penCase.activeSlot.slot_id, "slot-fountain-black")
         XCTAssertTrue(tools.penCase.slots.contains { $0.tool_kind == PenSlotKind.lasso.rawValue })
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.lasso))
-        XCTAssertFalse(EditorTools.supportedToolKinds.contains(.laser))
+        XCTAssertTrue(EditorTools.supportedToolKinds.contains(.laser))
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.maskingTape))
         XCTAssertFalse(EditorTools.supportedToolKinds.contains(.ruler))
 

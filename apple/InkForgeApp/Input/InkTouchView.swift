@@ -4,6 +4,7 @@ import UIKit
 /// What the selected tool and the eraser preferences mean for touches.
 public struct InkTouchOptions: Sendable, Equatable {
     public var isEraserSelected = false
+    var usesLassoEraser = false
     /// `BrushConfigC.flags` of the selected tool.
     public var brushFlags: UInt32 = 0
     /// `EraserPreferences.hold_to_erase_enabled`
@@ -191,6 +192,7 @@ final class InkStrokeMachine {
         let start: RawTouchSample
         var newest: RawTouchSample
         let isOneShotEraser: Bool
+        var isLasso: Bool
         let eraserForce: Float
         /// Only until the contact leaves its first point: later the writer would lose a real line.
         var mayTurnIntoEraser: Bool
@@ -264,6 +266,7 @@ final class InkStrokeMachine {
             start: start,
             newest: newest,
             isOneShotEraser: options.isOneShotEraser,
+            isLasso: isEraser && options.usesLassoEraser,
             eraserForce: options.eraserForce,
             mayTurnIntoEraser: mayTurnIntoEraser
         )
@@ -346,7 +349,7 @@ final class InkStrokeMachine {
     private func interruptStroke(at time: TimeInterval) {
         guard let stroke else { return }
         let age = time - stroke.start.timestamp_sec
-        if stroke.contact.source == .pencil, age > Self.keepAfter {
+        if !stroke.isLasso, stroke.contact.source == .pencil, age > Self.keepAfter {
             finishStroke([])
         } else {
             cancelStroke()
@@ -406,6 +409,7 @@ final class InkStrokeMachine {
     private func turnIntoEraser() {
         guard var eraser = stroke, eraser.mayTurnIntoEraser else { return }
         eraser.mayTurnIntoEraser = false
+        eraser.isLasso = options.usesLassoEraser
         cancelStroke()
         var start = eraser.newest
         start.phase = SamplePhase.began.rawValue

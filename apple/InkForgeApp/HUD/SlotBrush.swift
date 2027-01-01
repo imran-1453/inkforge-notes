@@ -70,6 +70,11 @@ public enum SlotBrush: Sendable {
 
     /// Maps `EraserPreferencesPayload` to the live editor's `InkEraser` config.
     public static func eraser(from prefs: EraserPreferencesPayload) -> InkEraser {
+        if prefs.mode == EraserMode.lasso.rawValue {
+            var lasso = InkEraser(mode: .lasso)
+            lasso.highlighterOnly = prefs.erase_highlighter_only
+            return lasso
+        }
         let mode: InkEraser.Mode = prefs.erase_highlighter_only ? .wholeHighlighterStrokes
             : (prefs.mode == EraserMode.precision.rawValue ? .partsOfStrokes : .wholeStrokes)
         return InkEraser(mode: mode, radius: sanitize(prefs.radius_pt, fallback: 18.0, range: eraserRadiusRange))
